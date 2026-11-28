@@ -356,7 +356,9 @@ function fixture({
     if (url === 'https://api.deepseek.com/responses') {
       if (body.text?.format?.schema?.properties?.sources) {
         const { sources } = JSON.parse(body.input[1].content);
-        const decision = activityDecision ?? {
+        const decision = (typeof activityDecision === 'function'
+          ? activityDecision(sources)
+          : activityDecision) ?? {
           result: 'relevant',
           sources: sources.map((s) => s.i),
           reason: '官网经营证据',
@@ -1173,6 +1175,72 @@ for (const [fault, category, status] of [
     });
   });
 
+test('直读已取得经营原文时不为无关缺页追加浏览器', async () => {
+  const fixture = officialSitesFixture({ webResults: ({ atlas, beacon }) => [atlas, beacon] });
+  const visits = [];
+  const nativeImpl = new NativeAcquisition({
+    env,
+    fetchImpl: fixture.app.fetchImpl,
+    readPage: async ({ href }) => ({
+      html: [fixture.atlas, fixture.beacon].includes(href)
+        ? fixture.html(href) + '<a href="/contact">Contact</a>'
+        : '',
+    }),
+    readScraplingPage: async (url) => {
+      visits.push(url);
+      return { status: 'empty' };
+    },
+  });
+  await withApp({ ...fixture.app, nativeImpl }, async (base) => {
+    const job = await runWebsiteJob(base, 2, 'static-with-missing-contact');
+    assert.equal(job.inserted, 2);
+    assert.deepEqual(visits, []);
+  });
+});
+
+test('连续超时按站退避且整轮补抓预算耗尽后仍收录两个直读官网', async () => {
+  const fixture = officialSitesFixture();
+  const dead = [1, 2, 3].map((i) => 'https://timeout.example.org/store/' + i + '/');
+  const other = [1, 2, 3, 4].map((i) => 'https://blocked-' + i + '.example.org/');
+  const urls = [...dead, ...other, fixture.atlas, fixture.beacon];
+  const visits = [];
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/search')) return json({ results: urls.map((url) => ({ url, title: url })) });
+    if (url.endsWith('/extract')) return json({ results: [] });
+    return fixture.app.fetchImpl(url, options);
+  };
+  const nativeImpl = new NativeAcquisition({
+    env,
+    fetchImpl,
+    readPage: async ({ href }) => ({
+      html: [fixture.atlas, fixture.beacon].includes(href)
+        ? fixture.html(href)
+        : '<noscript>Enable JavaScript</noscript>',
+    }),
+    readScraplingPage: async (url) => {
+      visits.push(url);
+      return { status: 'timeout', failure_reason: 'page_timeout' };
+    },
+  });
+  await withApp({ env, fetchImpl, nativeImpl }, async (base) => {
+    const job = await runWebsiteJob(base, 2, 'browser-budget');
+    assert.equal(job.inserted, 2);
+    assert.ok(visits.length <= 4, '实际补抓 ' + visits.join(','));
+    assert.ok(visits.filter((v) => v.startsWith('https://timeout.example.org')).length <= 2);
+    assert.ok(
+      job.rows
+        .flatMap((r) => r.collection_attempts || [])
+        .some((a) => a.failure_reason === 'round_browser_budget'),
+    );
+    assert.deepEqual(
+      (await (await fetch(base + '/api/v1/leads/real/list')).json()).leads
+        .map((l) => l.website)
+        .sort(),
+      [fixture.atlas, fixture.beacon],
+    );
+  });
+});
+
 test('单个企业研究应答丢失后继续处理两个独立候选', async () => {
   const fixture = officialSitesFixture({
     webResults: ({ cedar, atlas, beacon }) => [cedar, atlas, beacon],
@@ -1399,6 +1467,7 @@ for (const [browserStatus, browserReason] of [
           ['external', 'unknown', 'provider_request_unknown'],
         ],
       );
+      assert.equal(job.rows[0].review_kind, 'collection_failed');
       const [request] = job.rows[0].paid_requests;
       assert.deepEqual([request.kind, request.status], ['web_extract', 'unknown']);
       assert.equal(job.rows[0].collection_attempts[2].paid_request_id, request.id);
@@ -2026,6 +2095,30 @@ test('自然搜索中的承包商目录商家档案保持待核实，客户库�
         .map(({ requested_url }) => requested_url),
       [profile, root],
     );
+  });
+});
+
+test('协会会员页的产品与名称不能绑定到协会域名', async () => {
+  const profile = 'https://members.example.org/members/north/';
+  const name = 'North Window Products';
+  const supply = 'We supply custom roller blinds for residential windows and commercial buildings.';
+  const candidates = new Map([[profile, { name, identity: name, supply }]]);
+  const pages = new Map([
+    [
+      profile,
+      '<h1>Member Profile</h1><h2>' +
+        name +
+        '</h2><p>' +
+        supply +
+        '</p><a href="/members/">Back to member directory</a>',
+    ],
+  ]);
+  await withWebsiteCustodyJob(candidates, pages, 1, (job, leads) => {
+    assert.deepEqual(
+      leads.map((l) => l.website),
+      [],
+    );
+    assert.equal(job.rows[0].result, 'review');
   });
 });
 
@@ -4815,6 +4908,116 @@ test('缺少主营供货引文时补抓，保留直接取得的主体与经营�
     svc.close();
   }
 });
+test('建筑窗饰与舞台和医用目录混售时只采信独立成品证据', async () => {
+  for (const [name, architecture, specialization, shouldInsert] of [
+    [
+      'North Drapery Co',
+      'Custom Drapery and window treatments for commercial buildings.',
+      'Stage Curtains & Rigging. Cubicle Curtains.',
+      true,
+    ],
+    [
+      'South Shade Supply',
+      'We supply window treatments for government and military facilities.',
+      'Stage Curtains. Cubicle Curtains.',
+      true,
+    ],
+    [
+      'Stage Only Supply',
+      'We supply stage curtains to theaters across the United States.',
+      'Stage Curtains. Cubicle Curtains.',
+      false,
+    ],
+  ]) {
+    const identity = name + ' is a wholesale supplier based in the United States.';
+    const catalog = (value) => ({ ...policyFact(value, value), window_use: 'window_covering' });
+    const f = fixture({
+      pageText: [identity, architecture, 'Roller Shades', 'Horizontal Blinds', specialization].join(
+        '\n',
+      ),
+      modelOverrides: {
+        company_name: policyFact(name, identity),
+        entity_type: policyFact('business', identity),
+        actual_country: policyFact('United States', identity),
+        admission_facts: [policyFact('complete_supply', architecture)],
+        products: [
+          catalog('Roller Shades'),
+          catalog('Horizontal Blinds'),
+          catalog('Stage Curtains'),
+        ],
+      },
+    });
+    const svc = f.make({ readScraplingPage: async () => ({ status: 'unavailable' }) });
+    try {
+      const result = await svc.research(
+        { ...input, product_scope: 'all', query_mode: 'auto' },
+        { source_url: site, operation_id: 'mixed-catalog-admission' },
+        { admissionVersion: 'website-admission-v1' },
+      );
+      assert.equal(f.records.length, shouldInsert ? 1 : 0, result.reason);
+      assert.equal(
+        result.research.facts.find((fact) => fact.value === 'Stage Curtains').window_use,
+        'unknown',
+      );
+      if (shouldInsert) {
+        assert.equal(result.新增, 1);
+        assert.equal(f.records[0].fields.客户名称, name);
+        assert.equal(result.research.product_match, 'matched');
+      }
+    } finally {
+      svc.close();
+    }
+  }
+});
+
+test('复核批准同一条自产原文可支持成品入库，产品和引文必须相同', async () => {
+  for (const [label, approvedKind, differingQuote, shouldInsert] of [
+    ['制造证据等同', 'manufactured_products', false, true],
+    ['原产品证据', 'products', false, true],
+    ['仅有采购证据', 'demand_products', false, false],
+    ['不同原文', 'manufactured_products', true, false],
+  ]) {
+    const identity = 'Acme Screens is a wholesale supplier based in the United States.';
+    const sale = 'We manufacture and supply roller shades for office windows.';
+    const other = 'We also manufacture roller shades for bedroom windows.';
+    const demand = 'We are purchasing roller shades for residential windows.';
+    const fact = (quote) => ({
+      ...policyFact('roller shades', quote),
+      window_use: 'window_covering',
+    });
+    const f = fixture({
+      pageText: [identity, sale, other, demand].join(' '),
+      activityDecision: (sources) => ({
+        result: 'relevant',
+        reason: label,
+        sources: [sources.find((s) => s.kind === approvedKind).i],
+      }),
+      modelOverrides: {
+        company_name: policyFact('Acme Screens', identity),
+        entity_type: policyFact('business', identity),
+        actual_country: policyFact('United States', identity),
+        admission_facts: [policyFact('complete_supply', sale)],
+        products: [fact(sale)],
+        manufactured_products: [fact(differingQuote ? other : sale)],
+        demand_products: [fact(demand)],
+      },
+    });
+    const svc = f.make({ readScraplingPage: async () => ({ status: 'unavailable' }) });
+    try {
+      const result = await svc.research(
+        { ...input, product_scope: 'all', query_mode: 'auto' },
+        { source_url: site, operation_id: 'approved-manufactured-catalog' },
+        { admissionVersion: 'website-admission-v1' },
+      );
+      assert.equal(f.records.length, shouldInsert ? 1 : 0, label + ' ' + result.reason);
+      assert.equal(result.research.product_match, shouldInsert ? 'matched' : 'unknown', label);
+      if (shouldInsert) assert.equal(f.records[0].fields.客户名称, 'Acme Screens');
+    } finally {
+      svc.close();
+    }
+  }
+});
+
 test('新版官网采集记录跨站和非公网来源，禁止交给外部补采', async () => {
   const { make, calls } = fixture();
   const overseas = 'https://other-domain.example.org/';

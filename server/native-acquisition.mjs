@@ -877,12 +877,38 @@ export class NativeAcquisition {
       )
         return false;
       browserVisited.add(original);
-      const result = await this.readScraplingPage(original, {
+      const jobId = op?.input.item?.job_id;
+      const reservation =
+        jobId && this.store.reserveBrowser(jobId, domain, op.input.input.target_count || 1);
+      if (reservation?.reason) {
+        record({
+          requested_url: original,
+          final_url: null,
+          method: 'scrapling',
+          status: 'deferred',
+          reason,
+          failure_reason: reservation.reason,
+        });
+        return false;
+      }
+      const started = performance.now();
+      const deadline = reservation && AbortSignal.timeout(reservation.remaining);
+      const browserSignal =
+        deadline && signal ? AbortSignal.any([deadline, signal]) : deadline || signal;
+      let result = await this.readScraplingPage(original, {
         reason,
         python: this.env.SCRAPLING_PYTHON,
-        signal,
+        signal: browserSignal,
         onQueue: onCollectionQueue && ((state) => onCollectionQueue(state, original)),
       }).catch(() => ({ status: 'failed', failure_reason: 'worker_failed' }));
+      if (deadline?.aborted && !signal?.aborted)
+        result = { status: 'timeout', failure_reason: 'page_timeout' };
+      if (reservation)
+        this.store.finishBrowser(
+          reservation.id,
+          Math.ceil(performance.now() - started),
+          result.status,
+        );
       const final = websiteUrl(result.final_url);
       const content = typeof result.content === 'string' ? result.content : '';
       const sameSite = final && domainKey(final.href) === domain;
@@ -1027,6 +1053,11 @@ export class NativeAcquisition {
     // Supplement failed or dynamically rendered pages, bounded to the same five URLs.
     while (!isBusinessDirectory()) {
       if (unified) {
+        if (
+          researchPages.size &&
+          [...failures].every((url) => /(?:^|\/)contact(?:-us)?\/?$/i.test(new URL(url).pathname))
+        )
+          break;
         for (const original of failures) await recoverBrowser(original, 'missing_page_body');
         if (queue.length) {
           await readPlanned();

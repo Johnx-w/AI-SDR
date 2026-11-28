@@ -956,6 +956,13 @@ export class BatchJobs {
       }
       const acceptedRow = job.rows.at(-1);
       if (output.collection_attempts) acceptedRow.collection_attempts = output.collection_attempts;
+      if (acceptedRow.result === 'review') {
+        const attempts = output.collection_attempts || [];
+        acceptedRow.review_kind =
+          attempts.length && attempts.every((attempt) => attempt.status !== 'ok')
+            ? 'collection_failed'
+            : 'missing_evidence';
+      }
       if (output.collection_gaps) acceptedRow.collection_gaps = output.collection_gaps;
       if (output.research_trace) acceptedRow.research_trace = output.research_trace;
       if (written) acceptedRow.stored = true;

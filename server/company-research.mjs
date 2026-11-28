@@ -403,7 +403,10 @@ export function parseCompanyResearch(
         !['products', 'manufactured_products', 'demand_products'].includes(f.field) ||
         approvedSources.some(
           (s) =>
-            s.field === f.field &&
+            (s.field === f.field ||
+              (f.field === 'products' &&
+                s.field === 'manufactured_products' &&
+                supportsWindowUse(s))) &&
             s.value === f.value &&
             s.source_url === f.source_url &&
             s.quote === f.quote,

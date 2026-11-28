@@ -308,6 +308,10 @@ const productDetail = /\/motorized-shad(?:es|ing)(?:\.html?)?\/?$/i;
 const productIndex =
   /\/(?:products?|collections?|shop|services?|blinds(?:-range)?|shutters|curtains|awnings)\/?$/i;
 
+function productIndexPath(path) {
+  return path.replace(/\/page\/\d+\/?$/i, '');
+}
+
 export function websitePagePriority(url, includeProducts = false) {
   const scope = websiteScope(url);
   const path = scope?.path || '';
@@ -316,7 +320,13 @@ export function websitePagePriority(url, includeProducts = false) {
     if (imprint.test(path)) return 7;
     if (legalPage.test(path)) return 6;
     if (productDetail.test(path)) return 5;
-    if (productIndex.test(path)) return 4;
+    if (scope && productIndex.test(productIndexPath(path))) {
+      const pageParams = new URL(scope.url).searchParams;
+      const paginated =
+        path !== productIndexPath(path) ||
+        [...pageParams.keys()].some((name) => /^(?:page|paged|pagenumber|offset)$/i.test(name));
+      return paginated ? 1 : 4;
+    }
   }
   if (/contact|联系我们|聯絡/i.test(url)) return 3;
   if (/about/i.test(url)) return 2;
@@ -345,7 +355,7 @@ export function planWebsitePages(sourceUrl, content = '', { includeProducts = fa
         (includeProducts &&
           (imprint.test(next.path) ||
             productDetail.test(next.path) ||
-            productIndex.test(next.path))) ||
+            productIndex.test(productIndexPath(next.path)))) ||
         /^\/(?:cities|locations)\/?$/i.test(next.path)) &&
       !/\/(?:wp-content|wp-includes|wp-json)\//i.test(next.path) &&
       !/\.(pdf|jpe?g|png|gif|webp|svg|ico|zip|css|js|json|xml|woff2?)$/i.test(next.path)

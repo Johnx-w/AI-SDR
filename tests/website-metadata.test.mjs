@@ -107,3 +107,31 @@ test('限制站内补全范围，拒绝私有域名与跨站联系页', () => {
   );
   assert.deepEqual(planWebsitePages('https://127.0.0.1/'), []);
 });
+
+test('官网联系页与 About 页优先于重复商品分页，保留主目录与站内约束', () => {
+  for (const [root, catalog, about, contact] of [
+    [
+      'https://curtain-wholesale.example.org',
+      '/collections/curtains',
+      '/pages/about-us',
+      '/pages/contact-us',
+    ],
+    ['https://shade-dealer.example.org', '/shop', '/company/about', '/contact'],
+  ]) {
+    const links = [
+      catalog,
+      catalog + '?page=2',
+      catalog + '?page=3',
+      catalog + '?page=4',
+      about,
+      contact,
+      'https://external.example.org/contact',
+    ];
+    const html = links.map((href) => '<a href="' + href + '">' + href + '</a>').join('');
+    const plan = planWebsitePages(root + '/', html, { includeProducts: true });
+    assert.deepEqual(
+      plan,
+      ['/', catalog, contact, about, catalog + '?page=2'].map((path) => root + path),
+    );
+  }
+});

@@ -34,6 +34,7 @@ export interface AcquisitionDiscoverySource {
   discovered_at: string;
 }
 export interface SearchMetric {
+  paid_requests?: AcquisitionPaidRequest[];
   id: string;
   query: string;
   country: string;
@@ -104,6 +105,10 @@ export interface AcquisitionReviewDecision {
   reason: string;
 }
 export interface AcquisitionPaidRequest {
+  duration_ms?: number;
+  error_category?: string;
+  http_status?: number;
+  upstream_request_id?: string;
   id: string;
   kind: string;
   provider: string;
@@ -120,6 +125,12 @@ export interface AcquisitionCurrentProgress {
   web_usage?: { web_extract_calls: number; web_extract_credits?: number };
 }
 export interface AcquisitionJob {
+  reason?: string;
+  pendingCandidates?: {
+    source_url: string;
+    operation_id: string;
+    progress?: AcquisitionCurrentProgress;
+  }[];
   manualPaused?: boolean;
   sourcePause?: { outreachPlanId?: string; reason: string };
   sourceControlRevision?: number;
@@ -167,6 +178,7 @@ export interface AcquisitionJob {
     source_kind?: 'web' | 'maps';
     discovery_sources?: AcquisitionDiscoverySource[];
     unverified_map_sources?: AcquisitionDiscoverySource[];
+    review_kind?: 'collection_failed' | 'missing_evidence';
     result: string;
     name?: string;
     reason?: string;

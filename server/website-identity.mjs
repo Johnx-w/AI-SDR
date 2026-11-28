@@ -83,6 +83,12 @@ export function thirdPartyCompanySource({ url = '', title = '', text = '' } = {}
       .toLowerCase()
       .replace(/^www\./, '')
       .replace(/\.$/, '') || '';
+  if (
+    /\/members?\//i.test(url) &&
+    /\bmember profile\b/i.test(text) &&
+    /\bback to (?:the )?member directory\b/i.test(text)
+  )
+    return true;
   const platforms = [
     'safer.fmcsa.dot.gov',
     'freightglobal.com',

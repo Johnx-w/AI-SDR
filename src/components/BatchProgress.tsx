@@ -128,6 +128,9 @@ const collectionFailures: Record<string, string> = {
   worker_crashed: '浏览器工作进程退出',
   worker_failed: '浏览器工作进程失败',
   worker_timeout: '工作进程响应超时',
+  site_cooldown: '该官网连续超时或受阻，等待冷却',
+  site_browser_budget: '该官网补抓预算已用尽',
+  round_browser_budget: '本轮补抓预算已用尽',
   page_timeout: '单页超时',
   worker_memory_limit: '内存超限',
   worker_isolation_unavailable: '资源隔离暂不可用',
@@ -203,17 +206,45 @@ function CollectionAttempts({ attempts }: { attempts?: WebsiteCollectionAttempt[
     </details>
   );
 }
+const requestErrors: Record<string, string> = {
+  insufficient_balance: '余额不足',
+  rate_limit: '供应商限流',
+  timeout: '请求超时',
+  connection_interrupted: '连接中断',
+  server_error: '供应商服务端错误',
+  http_rejection: '供应商拒绝请求',
+  response_unreadable: '应答无法解析',
+  transport_unknown: '网络错误原因未知',
+  response_unknown: '应答未知',
+};
 function PaidRequests({ requests }: { requests?: AcquisitionPaidRequest[] }) {
   if (!requests?.length) return null;
   return (
     <details>
       <summary>供应商请求（{requests.length}）</summary>
-      {requests.map(({ id, kind, provider, status, usage }) => (
-        <small key={id}>
-          {paidKinds[kind] || kind} · {provider} · {paidStatuses[status]}
-          {usage && <> · {usage.credits} 额度</>} · <code>{id}</code>
-        </small>
-      ))}
+      {requests.map(
+        ({
+          id,
+          kind,
+          provider,
+          status,
+          usage,
+          error_category,
+          duration_ms,
+          http_status,
+          upstream_request_id,
+        }) => (
+          <small key={id}>
+            {paidKinds[kind] || kind} · {provider} · {paidStatuses[status]}
+            {error_category && <> · {requestErrors[error_category] || error_category}</>}
+            {http_status && <> · HTTP {http_status}</>}
+            {duration_ms !== undefined && <> · {duration_ms} ms</>}
+            {upstream_request_id && <> · 上游编号 {upstream_request_id}</>}
+            {status === 'unknown' && !usage && ' · 用量未知'}
+            {usage && <> · {usage.credits} 额度</>} · <code>{id}</code>
+          </small>
+        ),
+      )}
     </details>
   );
 }
@@ -477,6 +508,9 @@ function DetailRows({
                 </a>
               ) : (
                 <span>{row.name || row.domain || '待核实企业'}</span>
+              )}
+              {row.review_kind && (
+                <small>{row.review_kind === 'collection_failed' ? '采集失败' : '候选缺证'}</small>
               )}
               {row.reason && <small>{row.reason}</small>}
               {row.discovery_sources?.some(({ kind }) => kind === 'maps') && (
@@ -779,6 +813,12 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
         <progress max={job.target} value={job.inserted} aria-label="去重后新增收录进度" />
       </div>
       <p>{job.message}</p>
+      {job.pendingCandidates?.map((candidate) => (
+        <div key={candidate.operation_id}>
+          外部请求待确认 · {candidate.source_url}
+          <PaidRequests requests={candidate.progress?.requests} />
+        </div>
+      ))}
       {job.collectionWait && (
         <p role="status">{collectionWaitReasons[job.collectionWait.reason]}</p>
       )}
@@ -915,6 +955,16 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
             停止任务
           </button>
         )}
+        {job.status === 'partial' && job.reason === 'paid_uncertain' && !job.sourceDeletedAt && (
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={busy}
+            onClick={() => control('resume')}
+          >
+            核对原请求并继续
+          </button>
+        )}
         {job.status === 'paused' && !job.sourceDeletedAt && (
           <>
             <button
@@ -985,6 +1035,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
                         {metric.batch && <> · 第 {metric.batch} 批</>}
                         {metric.error ? ` · ${metric.error}` : ''}
                       </small>
+                      <PaidRequests requests={metric.paid_requests} />
                     </td>
                     <td>
                       {metric.discovered}
