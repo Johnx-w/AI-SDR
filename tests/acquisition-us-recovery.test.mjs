@@ -1,0 +1,395 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { NativeAcquisition } from '../server/native-acquisition.mjs';
+import { withApp } from './helpers/http.mjs';
+import { OutreachMailboxes } from '../server/outreach-mailboxes.mjs';
+
+const pine = { name: 'Pine Blinds LLC', url: 'https://pineblinds.example.org/' };
+const elm = { name: 'Elm Shade Inc.', url: 'https://elmshade.example.org/en-us/' };
+const fir = { name: 'Fir Screens LLC', url: 'https://firscreens.example.org/' };
+const sites = [pine, elm, fir];
+const evidenceText = ({ name }) =>
+  name +
+  ' imports and distributes made-to-measure roller blinds for building windows across the United States.';
+
+function isolation(t, search) {
+  const dir = mkdtempSync(join(tmpdir(), 'us-acquisition-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = {
+    ANYSEARCH_API_KEY: 'fake',
+    WEB_SEARCH_PROVIDER: 'deepseek',
+    WEB_SEARCH_API_KEY: 'fake',
+    RESEARCH_MODEL_API_KEY: 'fake',
+    BATCH_DB_PATH: join(dir, 'jobs.sqlite'),
+    LEAD_LIBRARY_DB_PATH: join(dir, 'leads.sqlite'),
+    CONNECTIONS_PATH: join(dir, 'absent.json'),
+  };
+  const calls = [],
+    reads = [];
+  env.OUTREACH_DB_PATH = join(dir, 'outreach.sqlite');
+  env.OUTREACH_DATA_DIR = dir;
+  let outbound = 0;
+  t.mock.method(OutreachMailboxes.prototype, 'send', async () => {
+    outbound++;
+    throw Error('unexpected send');
+  });
+  const fetchImpl = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    const provider = {
+      'https://api.anysearch.com/v1/search': 'anysearch',
+      'https://api.deepseek.com/v1/tools/search': 'deepseek',
+    }[url];
+    if (provider) {
+      const call = { provider, query: body.query, id: opts.headers['X-Client-Request-Id'] };
+      calls.push(call);
+      const result = await search(call, calls);
+      const status = result.status || 200;
+      return Response.json(
+        status === 200
+          ? provider === 'anysearch'
+            ? { code: 0, data: { results: result.items } }
+            : { results: result.items, usage: { credits: 1 } }
+          : { message: 'fixture quota' },
+        { status, headers: { 'x-request-id': 'vendor-' + call.id } },
+      );
+    }
+    if (url === 'https://api.deepseek.com/v1/tools/fetch') return new Response('', { status: 404 });
+    assert.equal(url, 'https://api.deepseek.com/responses');
+    const { pages, sources } = JSON.parse(body.input[1].content);
+    let result;
+    if (sources)
+      result = { result: 'relevant', sources: sources.map((s) => s.i), reason: '官网经营证据' };
+    else {
+      const site = sites.find((s) => new URL(s.url).host === new URL(pages[0].source_url).host);
+      assert.ok(site);
+      const evidence = (value) => ({
+        value,
+        quote: evidenceText(site),
+        source_url: pages[0].source_url,
+      });
+      result = {
+        company_name: evidence(site.name),
+        entity_type: evidence('business'),
+        actual_country: evidence('United States'),
+        customer_type: evidence('distributor'),
+        admission_facts: [evidence('complete_supply')],
+        products: [{ ...evidence('roller blinds'), window_use: 'window_covering' }],
+      };
+    }
+    return Response.json({
+      status: 'completed',
+      output: [{ content: [{ type: 'output_text', text: JSON.stringify(result) }] }],
+      usage: { input_tokens: 20, output_tokens: 7, total_tokens: 27 },
+    });
+  };
+  const open = async (run) => {
+    const nativeImpl = new NativeAcquisition({
+      env,
+      fetchImpl,
+      readPage: async (url) => {
+        reads.push(url.href);
+        const site = sites.find((s) => new URL(s.url).host === url.host);
+        return site ? { html: '<p>' + evidenceText(site) + '</p>' } : { html: '' };
+      },
+      readScraplingPage: async () => ({ status: 'unavailable' }),
+    });
+    await withApp({ env, nativeImpl, fetchImpl }, async (origin) =>
+      run(origin + '/api/v1', nativeImpl),
+    );
+    assert.equal(outbound, 0);
+  };
+  return { calls, reads, open, env };
+}
+async function start(api, target, budget, key = 'regression') {
+  const res = await fetch(api + '/acquisition/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify({
+      country: 'United States',
+      product_scope: 'all',
+      product: 'window coverings',
+      query_mode: 'auto',
+      acquisition_channel: 'web',
+      target_count: target,
+      ...(budget ? { research_budget: budget } : {}),
+      auto_first_touch: false,
+      auto_follow_up: false,
+    }),
+  });
+  assert.equal(res.status, 202);
+  return (await res.json()).id;
+}
+async function settled(api, id) {
+  for (let i = 0; i < 300; i++) {
+    const job = await (await fetch(api + '/acquisition/jobs/' + id)).json();
+    if (!['running', 'queued', 'stopping'].includes(job.status)) return job;
+    await delay(10);
+  }
+  assert.fail('isolated job did not finish');
+}
+const profile = (i, title, snippet) => ({
+  url: 'https://profiles.example.org/company/' + i,
+  title,
+  snippet,
+});
+
+test('仅获客任务从两个明确官网独立取证，法律主体和冲突网址留待核实', async (t) => {
+  const raw = [
+    profile('fir', 'Fir Screens LLC', "Fir Screens Inc.'s official website is " + fir.url),
+    profile(
+      'oak',
+      'Oak Blinds',
+      "Oak Blinds's official website is " +
+        fir.url +
+        '\nCorrection: the official site is https://other.example.org',
+    ),
+    profile(
+      'pine',
+      'Pine Blinds LLC - Import Records | Supplier Directory',
+      "Pine Blinds LLC's official website is " + pine.url,
+    ),
+    profile('elm/231', 'Elm Shade Inc.', "Elm Shade Inc.'s official website is " + elm.url),
+  ];
+  const h = isolation(t, () => ({ items: raw }));
+  await h.open(async (api) => {
+    const id = await start(api, 2, raw.length);
+    const job = await settled(api, id);
+    assert.deepEqual(
+      job.rows
+        .filter((r) => r.result === 'review')
+        .map((r) => r.source_url)
+        .sort(),
+      raw
+        .slice(0, 2)
+        .map((r) => r.url)
+        .sort(),
+    );
+    assert.equal(job.inserted, 2);
+    assert.deepEqual(
+      job.rows.filter((r) => r.inserted_new).map((r) => [r.source_url, r.discovery_profile_url]),
+      [
+        [pine.url, raw[2].url],
+        [elm.url, raw[3].url],
+      ],
+    );
+    assert.ok(!h.reads.some((u) => u.startsWith(fir.url) || u.includes('profiles.example.org')));
+    const { leads } = await (await fetch(api + '/leads/real/list')).json();
+    assert.deepEqual(leads.map((l) => l.name).sort(), [elm.name, pine.name].sort());
+    for (const l of leads) {
+      const { lead } = await (await fetch(api + '/leads/real/' + l.id)).json();
+      assert.equal(lead.market, 'United States');
+      assert.ok(
+        lead.facts.some(
+          (f) =>
+            f.field === 'company_name' &&
+            f.snapshot_id &&
+            new URL(f.source_url).host === new URL(l.website).host,
+        ),
+      );
+    }
+    assert.equal(
+      job.searchStats[0].paid_requests[0].upstream_request_id,
+      'vendor-' + h.calls[0].id,
+    );
+    t.diagnostic(
+      JSON.stringify({
+        inserted: job.inserted,
+        review: job.review,
+        leads: leads.map((l) => l.name),
+        outbound: 0,
+      }),
+    );
+  });
+});
+
+test('档案指向名称不同的官网时保留官网核验记录并等待人工处理', async (t) => {
+  const raw = profile(
+    'fir',
+    'Fir Screens Inc.',
+    "Fir Screens Inc.'s official website is " + fir.url,
+  );
+  const h = isolation(t, () => ({ items: [raw] }));
+  await h.open(async (api) => {
+    const job = await settled(api, await start(api, 1, 1));
+    assert.equal(job.inserted, 0);
+    assert.equal(job.rows[0].result, 'review');
+    assert.ok(h.reads.includes(fir.url));
+    assert.deepEqual((await (await fetch(api + '/leads/real/list')).json()).leads, []);
+  });
+});
+
+const direct = ({ name, url }) => ({ title: name, url });
+const post = (url, body = {}) =>
+  fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+test('千家仅获客任务跨批次、暂停重启沿用回退，双路额度耗尽后逐主体读回缺口', async (t) => {
+  const startTime = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: startTime });
+  const arrived = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const h = isolation(t, async (call, calls) => {
+    switch (calls.length) {
+      case 1:
+        return { items: [direct(pine)] };
+      case 2:
+        return { status: 402 };
+      case 3:
+        arrived.resolve();
+        await release.promise;
+        return { items: [direct(pine), direct(elm), direct(fir)] };
+      case 4:
+        return { status: 402 };
+      case 5:
+        return {
+          items: [profile('maple', 'Maple LLC', "Maple Inc.'s official website is " + fir.url)],
+        };
+      default:
+        assert.fail('extra search');
+    }
+  });
+  let id, revision;
+  await h.open(async (api) => {
+    id = await start(api, 1000);
+    await arrived.promise;
+    const url = api + '/acquisition/jobs/' + id;
+    t.mock.timers.setTime(startTime + 6 * 60 * 60 * 1000 + 1);
+    try {
+      const response = await post(url + '/pause');
+      assert.equal(response.status, 200);
+      revision = (await response.json()).sourceControlRevision;
+    } finally {
+      release.resolve();
+    }
+    const job = await settled(api, id);
+    assert.equal(job.status, 'paused');
+    assert.equal(job.manualPaused, true);
+    assert.equal(job.inserted, 1);
+    // Wait for the in-flight query to save the supplier receipts before shutdown.
+    for (let i = 0; i < 200; i++) {
+      const state = await (await fetch(url)).json();
+      if (state.searchStats.at(-1).paid_requests?.length === 2) return;
+      await delay(10);
+    }
+    assert.fail('missing fallback receipts');
+  });
+  await h.open(async (api) => {
+    const url = api + '/acquisition/jobs/' + id;
+    assert.equal((await post(url + '/resume', { sourceControlRevision: revision })).status, 200);
+    const job = await settled(api, id);
+    assert.deepEqual(
+      [job.status, job.reason, job.target, job.inserted, job.remainingTarget, job.queued],
+      ['partial', 'search_quota_exhausted', 1000, 3, 997, 0],
+    );
+    assert.ok(job.batch.number >= 2);
+    assert.deepEqual(
+      h.calls.map((c) => c.provider),
+      ['anysearch', 'anysearch', 'deepseek', 'deepseek'],
+    );
+    assert.equal(h.calls[1].query, h.calls[2].query);
+    assert.notEqual(h.calls[2].query, h.calls[3].query);
+    const ledger = job.searchStats.flatMap((s) => s.paid_requests);
+    assert.deepEqual(
+      ledger.map((r) => [r.id, r.upstream_request_id, r.http_status]),
+      h.calls.map((c, i) => [c.id, 'vendor-' + c.id, [200, 402, 200, 402][i]]),
+    );
+    assert.equal(new Set(ledger.map((r) => r.id)).size, 4);
+    assert.ok(job.searchStats.some((s) => s.duplicates > 0));
+    const { leads } = await (await fetch(api + '/leads/real/list')).json();
+    const ids = job.rows.filter((row) => row.inserted_new).map((row) => row.record_id);
+    assert.deepEqual(ids.sort(), leads.map((l) => l.id).sort());
+    assert.equal(new Set(ids).size, 3);
+    for (const l of leads)
+      assert.ok(
+        (await (await fetch(api + '/leads/real/' + l.id)).json()).lead.facts.some(
+          (f) => f.field === 'company_name' && f.snapshot_id,
+        ),
+      );
+    assert.equal(job.input.auto_first_touch, false);
+    assert.equal(job.input.auto_follow_up, false);
+    t.diagnostic(
+      JSON.stringify({
+        target: job.target,
+        batches: job.batch.number,
+        inserted: job.inserted,
+        remaining: job.remainingTarget,
+        duplicates: job.searchStats.reduce((a, s) => a + s.duplicates, 0),
+        requests: ledger.map(({ provider, http_status }) => [provider, http_status]),
+        unique: ids.length,
+        outbound: 0,
+      }),
+    );
+    // A fresh round starts with its own primary supplier, even in the same store.
+    const nextId = await start(api, 1, 1, 'new-round');
+    await settled(api, nextId);
+    assert.equal(h.calls.length, 5);
+    assert.equal(h.calls[4].provider, 'anysearch');
+  });
+});
+
+test('同词回退应答丢失后仅凭原编号对账并处理返回候选', async (t) => {
+  const h = isolation(t, (call, calls) => {
+    if (calls.length === 1 || calls.length === 3) return { status: 402 };
+    if (calls.length === 2) throw Error('response lost');
+    assert.fail('uncertain paid request was resent');
+  });
+  let id;
+  await h.open(async (api) => {
+    id = await start(api, 1000);
+    const job = await settled(api, id);
+    assert.equal(job.reason, 'paid_uncertain');
+    assert.equal(job.inserted, 0);
+    assert.deepEqual(
+      h.calls.map((c) => c.provider),
+      ['anysearch', 'deepseek', 'deepseek'],
+    );
+  });
+  await h.open(async (api, native) => {
+    const url = api + '/acquisition/jobs/' + id;
+    assert.equal((await post(url + '/resume')).status, 409);
+    const lookups = [];
+    native.providers.web.reconcile = async ({ id }) => {
+      lookups.push(id);
+      return { status: 'completed', response: { results: [direct(elm)], usage: { credits: 1 } } };
+    };
+    assert.equal((await post(url + '/resume')).status, 200);
+    const job = await settled(api, id);
+    assert.deepEqual(
+      [job.reason, job.inserted, job.remainingTarget],
+      ['search_quota_exhausted', 1, 999],
+    );
+    assert.deepEqual(lookups, [h.calls[1].id]);
+    assert.equal(h.calls.length, 3);
+    assert.equal(job.searchStats[0].paid_requests[1].status, 'completed');
+    assert.equal((await (await fetch(api + '/leads/real/list')).json()).leads[0].name, elm.name);
+  });
+});
+
+test('原 AnySearch 请求迟到的 402 对账回执不再向已耗尽的 DeepSeek 派单', async (t) => {
+  const h = isolation(t, (_, calls) => {
+    if (calls.length === 1) throw Error('response lost');
+    return { status: 402 };
+  });
+  await h.open(async (api, native) => {
+    const id = await start(api, 1000);
+    const job = await settled(api, id);
+    assert.equal(job.reason, 'paid_uncertain');
+    native.providers.anySearch.reconcile = async ({ id }) => {
+      assert.equal(id, h.calls[0].id);
+      return { status: 'failed', http_status: 402, upstream_request_id: 'delayed-receipt' };
+    };
+    assert.equal((await post(api + '/acquisition/jobs/' + id + '/resume')).status, 200);
+    const done = await settled(api, id);
+    assert.equal(done.reason, 'search_quota_exhausted');
+    const [receipt] = done.searchStats[0].paid_requests;
+    assert.deepEqual([receipt.http_status, receipt.upstream_request_id], [402, 'delayed-receipt']);
+    assert.equal(h.calls.length, 3);
+  });
+});

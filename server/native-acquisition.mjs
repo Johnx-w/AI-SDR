@@ -148,30 +148,66 @@ function companyWebsiteSourceUrl(value, evidence = {}) {
   return companyWebsiteSource(value, evidence).url;
 }
 
-// A company profile can point discovery to a website. Only the destination's
-// own pages can supply the identity and business evidence used for admission.
+// Keep legal suffixes when comparing a directory claim with an operator.
+function profileName(value) {
+  return String(value || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
 function profileWebsite(result) {
   const profile = websiteUrl(result?.url);
-  if (!profile || !/\/(?:compan(?:y|ies)|suppliers?|profiles?)\/[^/]+\/?$/i.test(profile.pathname))
+  if (
+    !profile ||
+    !/\/(?:compan(?:y|ies)|suppliers?|profiles?)\/[^/]+(?:\/-?\d+)?\/?$/i.test(profile.pathname)
+  )
     return null;
-  const name = subjectName(result.title?.split(/\s+[-–—|]\s+/)[0]);
+  const name = result.title?.split(/\s+[-–—|]\s+/)[0]?.trim();
+  const ambiguous = { profile, name };
   if (!name) return null;
   const sites = new Set();
-  for (const line of (result.content || '').split('\n')) {
+  const lines = [result.content, result.raw_content].filter(Boolean).join('\n').split('\n');
+  for (const line of lines) {
     const statement =
       /^(?:Answer:\s*)?(.+?)(?:['’]s official website is| can be found on (?:their|its) website at)\s+(.+)$/i.exec(
         line.trim(),
       );
-    if (!statement || subjectName(statement[1]) !== name) continue;
-    const match = /^(?:https:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})\/?[,.]?(?:\s+(.*))?$/i.exec(
-      statement[2],
-    );
-    if (!match || /\bor\b|(?:[a-z0-9-]+\.)+[a-z]{2,}/i.test(match[2] || '')) return null;
+    if (!statement) continue;
+    if (profileName(statement[1]) !== profileName(name)) return ambiguous;
+    const match =
+      /^(?:https:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[a-z0-9_~%/-]*)?)[,.]?(?:(?:,\s*|\s+and\s+|\s+)(?:and\s+)?LinkedIn(?:,\s+and Twitter\/X \(@[\w.]+\))?\.?)?$/i.exec(
+        statement[2],
+      );
+    if (!match) return ambiguous;
     const site = companyWebsiteSourceUrl('https://' + match[1]);
-    if (!site || domainKey(site.href) === domainKey(profile.href)) return null;
+    if (!site || domainKey(site.href) === domainKey(profile.href)) return ambiguous;
     sites.add(site.href);
   }
-  return sites.size === 1 ? [...sites][0] : null;
+  if (!sites.size) return null;
+  if (sites.size !== 1) return ambiguous;
+  const [site] = sites;
+  for (const line of lines) {
+    if (
+      /\b(?:incorrect|correction|instead|formerly|no longer|not (?:its|their|the|an?) (?:official )?(?:web)?site)\b/i.test(
+        line,
+      )
+    )
+      return ambiguous;
+    if (
+      /\b(?:compet(?:es|itors?)|alternatives to)\b/i.test(line) &&
+      !/\b(?:website|official|https?:\/\/)/i.test(line)
+    )
+      continue;
+    for (const link of line.matchAll(
+      /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[a-z0-9_~%/-]*)?/gi,
+    )) {
+      const other = websiteUrl(/^https?:/i.test(link[0]) ? link[0] : 'https://' + link[0]);
+      if (!other || other.href !== site) return ambiguous;
+    }
+  }
+  return { profile, name, site: websiteUrl(site) };
 }
 
 export function selectWebsiteCandidates(
@@ -193,9 +229,11 @@ export function selectWebsiteCandidates(
       text: [result?.content, result?.raw_content].filter(Boolean).join(' '),
     });
     const official = followProfileWebsites && profileWebsite(result);
-    const url = official
-      ? websiteUrl(official)
-      : source.url || (retainSupplierProfiles ? source.profileUrl : null);
+    const url =
+      official?.site ||
+      official?.profile ||
+      source.url ||
+      (retainSupplierProfiles ? source.profileUrl : null);
     if (!url) {
       filtered.push({ url: result?.url || '', reason: source.reason });
       continue;
@@ -210,12 +248,16 @@ export function selectWebsiteCandidates(
     seen.add(candidateKey);
     candidates.push({
       source_url: url.href,
-      source_title: result.title || '',
+      source_title: official?.site ? official.name : result.title || '',
       source_kind: 'website',
       domain,
-      ...(official
-        ? { discovery_profile_url: result.url }
-        : source.profileUrl
+      ...(official?.site
+        ? {
+            discovery_profile_url: result.url,
+            discovery_profile_name: official.name,
+            discovery_profile_title: result.title,
+          }
+        : official || source.profileUrl
           ? { third_party_profile_url: url.href }
           : {}),
     });
@@ -569,7 +611,12 @@ export class NativeAcquisition {
     input,
     search,
     seen = [],
-    { admissionVersion = this.admissionVersion, identityVersion, discoveryRequestId } = {},
+    {
+      admissionVersion = this.admissionVersion,
+      identityVersion,
+      discoveryRequestId,
+      exhaustedProviders = new Set(),
+    } = {},
   ) {
     input = { ...input, ...validateTarget(input) };
     const conditionsKey = exclusionConditionsKey(input);
@@ -604,7 +651,10 @@ export class NativeAcquisition {
     const firstRequest = Object.values(op?.paid_requests || {})[0];
     const useAnySearch = firstRequest
       ? firstRequest.provider === 'anysearch'
-      : input.country === 'United States' && web.provider === 'deepseek' && anySearch?.configured;
+      : !exhaustedProviders.has('anysearch') &&
+        input.country === 'United States' &&
+        web.provider === 'deepseek' &&
+        anySearch?.configured;
     let provider = useAnySearch ? anySearch : web;
     const send = (service) =>
       op
@@ -621,6 +671,13 @@ export class NativeAcquisition {
           ? error.paidRequest.status === 'failed' && error.paidRequest.http_status === 402
           : error.upstreamStatus === 402;
         if (!useAnySearch || web.provider !== 'deepseek' || !quotaRejected) throw error;
+        // An earlier unknown request may reconcile after the fallback also ran out.
+        // Replay its saved response if present, but do not buy a new fallback request.
+        if (
+          exhaustedProviders.has(web.provider) &&
+          !Object.values(op?.paid_requests || {}).some((entry) => entry.provider === web.provider)
+        )
+          throw error;
         provider = web;
         data = await send(provider);
       }
@@ -1448,6 +1505,7 @@ export class NativeAcquisition {
       }
       if (
         item.third_party_profile_url === candidateUrl ||
+        (item.discovery_profile_url && !item.discovery_profile_name) ||
         !companyWebsiteSourceUrl(item.source_url, { title: item.source_title })
       ) {
         const reason =
@@ -1563,7 +1621,7 @@ export class NativeAcquisition {
         })
       )
         return await reviewThirdParty();
-      if (scopedIdentity && !review && !item.directory_id) {
+      if (scopedIdentity && !review && !item.directory_id && !item.discovery_profile_url) {
         const known = this.previouslyVerifiedSubject(page, item, op, researchTarget);
         if (known) {
           check();
@@ -1682,6 +1740,24 @@ export class NativeAcquisition {
           research.company_identity.status,
         ) &&
         research.company_identity.status !== 'identity_conflict';
+      if (
+        item.discovery_profile_name &&
+        (!identityVerified ||
+          ![
+            research.company_identity.name,
+            research.company_identity.website_name,
+            ...research.company_identity.aliases,
+          ].some((name) => profileName(name) === profileName(item.discovery_profile_name)))
+      ) {
+        return this.store.complete(
+          op,
+          this.output(op, {
+            research,
+            outcome: 'review',
+            reason: '独立官网尚未证实档案所指经营主体',
+          }),
+        ).output;
+      }
       if (
         item.directory_id &&
         (!research.actual_country ||
@@ -2102,7 +2178,7 @@ export class NativeAcquisition {
       if (!['pending', 'unknown'].includes(entry.status)) continue;
       if (
         entry.kind === 'web_search' &&
-        entry.provider === 'anysearch' &&
+        ['anysearch', 'deepseek'].includes(entry.provider) &&
         entry.http_status === 402
       ) {
         entry.status = 'failed';
@@ -2132,6 +2208,9 @@ export class NativeAcquisition {
         this.confirmPaidRequest(op, entry, lookup.response);
       } else if (lookup?.status === 'failed') {
         entry.status = 'failed';
+        if (Number.isInteger(lookup.http_status)) entry.http_status = lookup.http_status;
+        if (lookup.upstream_request_id) entry.upstream_request_id = lookup.upstream_request_id;
+        if (entry.http_status === 402) entry.error_category = 'insufficient_balance';
         this.store.save(op);
       } else {
         if (entry.status !== 'unknown') {

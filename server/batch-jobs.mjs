@@ -103,6 +103,7 @@ export function validateResearchBudget(value, targetCount = 20) {
 const labels = {
   target_reached: '已达到新增目标',
   research_limit: '已达到研究次数上限',
+  search_quota_exhausted: '本轮两个搜索服务的额度均已用尽，已有候选已处理',
   search_limit: '已达到搜索次数上限',
   time_limit: '已达到 6 小时运行上限',
   exhausted: '当前筛选条件下的候选已处理完',
@@ -542,7 +543,7 @@ export class BatchJobs {
           );
       }
       const awaiting =
-        ['exhausted', 'research_limit'].includes(reason) &&
+        ['exhausted', 'research_limit', 'search_quota_exhausted'].includes(reason) &&
         (job.pendingCandidates?.length || job.searchStats?.some((metric) => metric.pendingQuery));
       job.reason = awaiting ? 'paid_uncertain' : reason;
       job.status = reason === 'target_reached' ? 'completed' : 'partial';
@@ -612,7 +613,9 @@ export class BatchJobs {
       const progress = confirmed.get(metric.discoveryRequestId);
       if (!progress) continue;
       metric.paid_requests = progress.requests;
-      metric.usage = progress.requests.find((r) => r.kind === 'web_search')?.usage || null;
+      metric.usage =
+        progress.requests.find((r) => r.kind === 'web_search' && r.status === 'completed')?.usage ||
+        null;
       metric.status = 'reconciled';
       delete metric.error;
       delete metric.pendingQuery;
@@ -1197,6 +1200,25 @@ export class BatchJobs {
           }
         }
         if (!j.current && !j.queue.length) {
+          const exhaustedProviders = new Set();
+          for (const metric of j.searchStats || []) {
+            for (const receipt of metric.paid_requests || []) {
+              if (
+                receipt.kind === 'web_search' &&
+                receipt.status === 'failed' &&
+                receipt.http_status === 402
+              )
+                exhaustedProviders.add(receipt.provider);
+            }
+          }
+          if (
+            !j.pendingSearch &&
+            exhaustedProviders.has('anysearch') &&
+            exhaustedProviders.has('deepseek')
+          ) {
+            this.finish(j, 'search_quota_exhausted');
+            return;
+          }
           const plan = j.queryPlan || searchPlan(j.input);
           j.searchSignatures ||= [];
           const unusedSearch = (candidate) => {
@@ -1289,6 +1311,7 @@ export class BatchJobs {
           let found;
           try {
             found = await this.discover(j.input, search, j.seen, {
+              exhaustedProviders,
               admissionVersion: j.admissionVersion || 'legacy',
               ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
               ...(metric.discoveryRequestId
