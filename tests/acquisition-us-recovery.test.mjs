@@ -235,9 +235,13 @@ test('无官网声明的外部发布者介绍页留待核实，企业自己的�
   const own = {
     ...direct(pine),
     url: 'https://pineblinds.example.org/company/pine',
-    title: 'Pine Blinds LLC - Company Profile | Pine Blinds LLC',
+    title: 'Pine Blinds LLC - Company Profile',
   };
-  const h = isolation(t, () => ({ items: [claim, own, direct(elm)] }));
+  const other = {
+    url: 'https://elmshade.example.org/company/elm',
+    title: 'Company Profile | Elm Shade Inc.',
+  };
+  const h = isolation(t, () => ({ items: [claim, own, other] }));
   await h.open(async (api) => {
     const job = await settled(api, await start(api, 2, 3));
     assert.deepEqual(
@@ -245,7 +249,7 @@ test('无官网声明的外部发布者介绍页留待核实，企业自己的�
       [
         [claim.url, 'review'],
         [own.url, 'inserted'],
-        [elm.url, 'inserted'],
+        [other.url, 'inserted'],
       ],
     );
     const { leads } = await (await fetch(api + '/leads/real/list')).json();

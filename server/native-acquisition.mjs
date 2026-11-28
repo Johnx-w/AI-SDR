@@ -165,8 +165,12 @@ function profileWebsite(result) {
     !/\/(?:compan(?:y|ies)|suppliers?|profiles?)\/[^/]+(?:\/-?\d+)?\/?$/i.test(profile.pathname)
   )
     return null;
-  const titleParts = (result.title || '').split(/\s+[-–—|]\s+/);
-  const name = titleParts[0].trim();
+  const section = /\b(?:company profile|supplier directory|import records)\b/i;
+  const titleParts = (result.title || '')
+    .split(/\s+[-–—|]\s+/)
+    .map((part) => part.replace(section, '').trim())
+    .filter(Boolean);
+  const name = titleParts[0];
   const ambiguous = { profile, name };
   if (!name) return null;
   const sites = new Set();
@@ -193,7 +197,7 @@ function profileWebsite(result) {
     const publisher = titleParts.at(-1);
     const publishedProfile =
       titleParts.length > 1 &&
-      /\b(?:company profile|supplier directory|import records)\b/i.test(result.title) &&
+      section.test(result.title) &&
       profileName(publisher) !== profileName(name);
     return publishedProfile ? ambiguous : null;
   }
