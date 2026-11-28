@@ -37,6 +37,7 @@ import {
   planWebsitePages,
   combineWebsiteEvidence,
   websitePagePriority,
+  websiteRegionPath,
   websiteScope,
 } from './website-metadata.mjs';
 import { researchPageText, hasUsableResearchText } from './research-pages.mjs';
@@ -631,6 +632,7 @@ export class NativeAcquisition {
       onAttempt,
       onCollectionQueue,
       evidenceUrl,
+      target,
       op,
       operationId,
       signal,
@@ -655,11 +657,24 @@ export class NativeAcquisition {
     const diskDeferred = new Set();
     const browserVisited = new Set();
     const resolved = new Set();
+    const matchedPages = new Set();
+    const regionPath = unified ? websiteRegionPath(initial.href) : undefined;
+    const evidenceRegion = (url) => {
+      const region = regionPath && websiteRegionPath(url);
+      return !region || region === regionPath;
+    };
     const enqueue = (url, content) => {
-      const candidates = planWebsitePages(url, content, { includeProducts: unified });
+      const candidates = planWebsitePages(url, content, {
+        includeProducts: unified,
+        target,
+        matchedPages,
+        regionPath,
+      });
       if (unified) {
         const priority = (next) =>
-          next === initial.href || next === evidenceUrl ? 9 : websitePagePriority(next, true);
+          next === initial.href || next === evidenceUrl
+            ? 9
+            : websitePagePriority(next, true, matchedPages, regionPath);
         const pending = [...new Set([...queue, ...candidates])]
           .filter((next) => !visited.has(next) && !resolved.has(next))
           .sort((a, b) => priority(b) - priority(a));
@@ -712,7 +727,7 @@ export class NativeAcquisition {
     };
     const retain = ({ content, raw_content, links, ...attempt }, reused = false) => {
       if (reused && operationId) this.store.referencePageSnapshot(operationId, attempt.snapshot_id);
-      if (attempt.status === 'ok') {
+      if (attempt.status === 'ok' && evidenceRegion(attempt.final_url)) {
         addPage(attempt.final_url, content, attempt.snapshot_id, attempt.requested_url);
         if (raw_content && raw_content !== content)
           pages.push({ url: attempt.final_url, content: raw_content });
@@ -738,7 +753,11 @@ export class NativeAcquisition {
         pinned.get(attempt.snapshot_id) ||
         this.store.snapshotById(attempt.snapshot_id, { verify: true });
       pinned.delete(attempt.snapshot_id);
-      if (stored?.status === 'ok' && domainKey(stored.final_url) === domain) {
+      if (
+        stored?.status === 'ok' &&
+        domainKey(stored.final_url) === domain &&
+        evidenceRegion(stored.final_url)
+      ) {
         visited.add(stored.requested_url);
         retain(stored, true);
       } else collection_attempts.push(attempt);
@@ -751,7 +770,7 @@ export class NativeAcquisition {
       if (attempt.extract_depth) attempted[attempt.extract_depth]?.add(attempt.requested_url);
     }
     for (const page of pinned.values()) {
-      if (page.status === 'ok') visited.add(page.requested_url);
+      if (page.status === 'ok' && evidenceRegion(page.final_url)) visited.add(page.requested_url);
       retain(page, true);
     }
     const record = ({
@@ -811,7 +830,9 @@ export class NativeAcquisition {
         if (unified && !refresh) {
           const cached = this.store
             .pageSnapshots(original, { now })
-            .filter((page) => domainKey(page.final_url) === domain);
+            .filter(
+              (page) => domainKey(page.final_url) === domain && evidenceRegion(page.final_url),
+            );
           if (cached.length) {
             cached.forEach((page) => retain(page, true));
             continue;
@@ -841,7 +862,7 @@ export class NativeAcquisition {
               const next = unified
                 ? websiteRedirectUrl(response.redirect, url)
                 : websiteUrl(response.redirect, url);
-              if (!next || domainKey(next.href) !== domain) {
+              if (!next || domainKey(next.href) !== domain || !evidenceRegion(next.href)) {
                 if (unified) {
                   status = 'blocked';
                   blocked.add(original);
@@ -850,7 +871,10 @@ export class NativeAcquisition {
                     final_url: next?.href ?? null,
                     method: 'node',
                     status,
-                    reason: 'off_site_redirect',
+                    reason:
+                      next && domainKey(next.href) === domain
+                        ? 'other_region_redirect'
+                        : 'off_site_redirect',
                   });
                 }
                 throw new Error('官网跳转到其他域名');
@@ -940,7 +964,7 @@ export class NativeAcquisition {
         );
       const final = websiteUrl(result.final_url);
       const content = typeof result.content === 'string' ? result.content : '';
-      const sameSite = final && domainKey(final.href) === domain;
+      const sameSite = final && domainKey(final.href) === domain && evidenceRegion(final.href);
       const status =
         result.status === 'ok'
           ? !sameSite
@@ -1411,6 +1435,7 @@ export class NativeAcquisition {
       op.stage = 'extract';
       this.store.save(op);
       const page = await this.collect(item.source_url, {
+        target: researchTarget,
         unified,
         check,
         signal,

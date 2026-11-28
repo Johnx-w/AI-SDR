@@ -3,7 +3,7 @@ import { websiteTextExcerpt } from './website-metadata.mjs';
 export function researchPageText(content, limit = 16000) {
   let text = String(content || '')
     .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(script|style|svg)(?=[\s>])[^>]*(?<!\/)>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<\/(?:title|noscript|p|div|li|section|h[1-6])>|<br\s*\/?\s*>/gi, '\n')
     .replace(/<[^>]*>/g, ' ')
     .replace(/&nbsp;|&#160;/g, ' ')

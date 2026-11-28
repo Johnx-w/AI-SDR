@@ -333,6 +333,129 @@ test('部分正文仅在导航提及目标产品，模型核实其他产品也�
   }
 });
 
+test('SVG 自定义元素不会吞掉官网正文及地址页链接', async () => {
+  const about = site + 'pages/about-us';
+  const address = 'Registered address: 123 Commerce Avenue, Chandler, AZ 85226, United States.';
+  const f = fixture({
+    readPage: async ({ href }) => ({
+      html:
+        href === site
+          ? `<svg-icon name="menu"></svg-icon><p>${text}</p>
+             <a href="/pages/about-us">About us</a>
+             <svg><a href="/artwork">Decorative image</a></svg>`
+          : href === about
+            ? `<svg-icon name="location"></svg-icon><p>${address}</p><svg><text>Icon</text></svg>`
+            : '',
+    }),
+  });
+  try {
+    const result = await f.service.collect(site, { unified: true });
+    assert.ok(result.research_pages.some((page) => page.text.includes(text)));
+    assert.ok(
+      result.research_pages.some(
+        (page) => page.source_url === about && page.text.includes(address),
+      ),
+    );
+    assert.equal(f.calls.reads.includes(site + 'artwork'), false);
+  } finally {
+    f.service.close();
+  }
+});
+
+test('地区官网的联系页不会被多个模板政策页挤出五页预算', async () => {
+  const product = site + 'americas/en/products/roman';
+  const contact = site + 'americas/en/contact';
+  const address = 'Example Shades Distribution LLC, 52 Warehouse Road, Miami, FL 33167.';
+  const f = fixture({
+    readPage: async ({ href }) => ({
+      html:
+        href === contact
+          ? `<p>${address}</p>`
+          : `<p>${text}</p>
+             <a href="/americas/en/legal">Legal</a><a href="/americas/en/privacy">Privacy</a>
+             <a href="/americas/en/terms-and-conditions">Terms</a>
+             <a href="/americas/en/contact">Contact</a>
+             <a href="https://unrelated.example.org/contact">Another business</a>`,
+    }),
+  });
+  try {
+    const result = await f.service.collect(product, { unified: true });
+    assert.ok(
+      result.research_pages.some(
+        (page) => page.source_url === contact && page.text.includes(address),
+      ),
+    );
+    assert.equal(f.calls.reads.length, 5);
+    assert.ok(f.calls.reads.every((url) => url.startsWith(site)));
+  } finally {
+    f.service.close();
+  }
+});
+
+test('从企业地区产品页采集保留该地区首页，避免默认区跳转混入其他办公室', async () => {
+  const america = site + 'americas/en/';
+  const asia = site + 'apac/en/';
+  const candidate = america + 'products/roman';
+  const contact = america + 'contact';
+  const address = 'Example Blinds Distribution LLC, 52 Warehouse Road, Miami, FL 33167.';
+  const f = fixture({
+    readPage: async ({ href }) => {
+      if (href === site) return { redirect: asia };
+      if (href === contact) return { html: `<p>${address}</p>` };
+      if (href.startsWith(asia)) return { html: '<p>Example Blinds Asia office, Hong Kong.</p>' };
+      return {
+        html: `<p>${text}</p><a href="${contact}">Contact</a>
+               <a href="${america}services">Services</a>
+               <a href="${america}products">Products</a>
+               <a href="${america}collections">Collections</a>
+               <a href="${asia}contact">Asia Contact</a>`,
+      };
+    },
+  });
+  try {
+    const result = await f.service.collect(candidate, { unified: true });
+    assert.ok(result.research_pages.some((page) => page.source_url === america));
+    assert.ok(result.research_pages.some((page) => page.text.includes(address)));
+    assert.ok(result.research_pages.every((page) => !page.source_url.startsWith(asia)));
+  } finally {
+    f.service.close();
+  }
+});
+
+test('指定卷帘任务收取官网用产品名称链接的系列详情', async () => {
+  const source = site + 'projects';
+  const model = site + 'products/signature';
+  const productEvidence = 'We manufacture and supply custom roller shades for commercial windows.';
+  const f = fixture({
+    readPage: async ({ href }) => ({
+      html:
+        href === model
+          ? `<p>${productEvidence}</p>`
+          : `<p>${text}</p><a href="/contact">Contact</a><a href="/terms">Terms</a>
+             <a href="/products">All products</a><a href="/privacy">Privacy</a>
+             <a href="/products/signature"><b>Custom Roller Shades</b></a>
+             <a href="/products/another">Stage Curtains</a>
+             <a href="https://unrelated.example.org/products/signature">Custom Roller Shades</a>`,
+    }),
+  });
+  try {
+    const result = await f.service.collect(source, {
+      unified: true,
+      target: { product_scope: 'specific', product: 'roller blinds' },
+    });
+    assert.ok(
+      result.research_pages.some(
+        (page) => page.source_url === model && page.text.includes(productEvidence),
+      ),
+    );
+    assert.equal(f.calls.reads.length, 5);
+    assert.equal(f.calls.reads.includes(site + 'products/another'), false);
+    assert.ok(f.calls.reads.every((url) => url.startsWith(site)));
+  } finally {
+    f.service.close();
+  }
+});
+
 test('补采拒绝跨域、未规划及非 HTTPS 返回，仍限制五个页面和正文预算', async () => {
   const links = ['contact', 'about', 'services', 'privacy', 'terms', 'legal']
     .map((path) => `[${path}](/${path})`)
