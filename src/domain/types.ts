@@ -64,14 +64,6 @@ export interface SearchMetric {
     run_reserved_records?: number;
     credits?: number | null;
   } | null;
-  maps?: {
-    status: string;
-    reason?: string;
-    attempts: number;
-    returned: number;
-    resolved: number;
-    usage?: { credits: number };
-  };
 }
 export interface DiscoveryQuery {
   country: string;
@@ -165,18 +157,6 @@ export interface AcquisitionJob {
   review?: number;
   researchUsage?: ResearchUsage;
   searchStats?: SearchMetric[];
-  mapComparison?: {
-    pausedReason?: string;
-    qualifiedNew: {
-      websiteOnly: number;
-      mapsOnly: number;
-      both: number;
-      mapsAndScrapling: number;
-      scraplingOnly: number;
-    };
-    maps: { calls: number; reportedSearches: number; reportedCredits: number };
-    website: { reportedSearches: number; reportedCredits: number };
-  };
   queryPlan?: DiscoveryQuery[];
   message: string;
   createdAt: string;

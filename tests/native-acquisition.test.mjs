@@ -17,7 +17,6 @@ import { BatchJobs } from '../server/batch-jobs.mjs';
 import { createApp } from '../server/app.mjs';
 import { mapFeishuRecord } from '../server/feishu.mjs';
 import { collectScraplingPage } from '../server/scrapling-collector.mjs';
-import { createGooglePlacesDiagnosticProvider } from '../server/maps-discovery.mjs';
 import { withApp } from './helpers/http.mjs';
 
 const site = 'https://acme.example.org/';
@@ -584,13 +583,7 @@ for (const reportAllModelUsage of [true, false])
     });
   });
 
-function mapDiscoveryFixture({
-  lookup,
-  googleResponse,
-  mapSettings,
-  webResults,
-  fakeIdentity = false,
-} = {}) {
+function officialSitesFixture({ webResults, fakeIdentity = false } = {}) {
   const sites = new Map([
     ['https://atlas-shades.example.org/', { name: 'Atlas Shades Limited', number: '08234567' }],
     ['https://beacon-shades.example.org/', { name: 'Beacon Shades Limited', number: '08345678' }],
@@ -604,7 +597,6 @@ function mapDiscoveryFixture({
   const html = (url) =>
     `<p>${identity(sites.get(url))}</p>${url === cedar ? '' : `<p>${supply}</p>`}`;
   const requests = [];
-  const googleRequests = [];
   const fetchImpl = async (url, options) => {
     const request = JSON.parse(options?.body || '{}');
     if (url === 'https://api.tavily.com/search') {
@@ -621,10 +613,6 @@ function mapDiscoveryFixture({
         results: urls.map((url) => ({ url, title: sites.get(url).name })),
         usage: { credits: 1 },
       });
-    }
-    if (url === 'https://places.googleapis.com/v1/places:searchText' && googleResponse) {
-      googleRequests.push({ body: request, headers: options.headers, redirect: options.redirect });
-      return googleResponse();
     }
     if (url === 'https://api.deepseek.com/responses') {
       const { pages, sources } = JSON.parse(request.input[1].content);
@@ -652,8 +640,7 @@ function mapDiscoveryFixture({
     }
     throw new Error('非隔离端点 ' + url);
   };
-  const mapQueries = [];
-  const fixtureEnv = { ...env, ...mapSettings };
+  const fixtureEnv = env;
   const nativeImpl = new NativeAcquisition({
     env: fixtureEnv,
     fetchImpl,
@@ -661,34 +648,13 @@ function mapDiscoveryFixture({
       html: href === atlas ? '<noscript>Enable JavaScript</noscript>' : html(href),
     }),
     readScraplingPage: async (url) => ({ final_url: url, status: 'ok', content: html(url) }),
-    mapsProvider: mapSettings
-      ? createGooglePlacesDiagnosticProvider({ env: fixtureEnv, fetchImpl })
-      : {
-          name: 'permitted_fixture',
-          async search({ query, country }) {
-            mapQueries.push({ query, country });
-            return (
-              lookup?.({ atlas, beacon, showroom, sites, attempt: mapQueries.length }) ?? {
-                places: [
-                  { id: 'venue-a', name: sites.get(atlas).name, website: atlas },
-                  { id: 'venue-b', name: sites.get(beacon).name, website: beacon },
-                  { id: 'venue-c', name: 'Cedar Shades' },
-                  { id: 'venue-a2', name: sites.get(showroom).name, website: showroom },
-                ],
-                usage: { credits: 3 },
-              }
-            );
-          },
-        },
   });
   return {
     app: { env: fixtureEnv, fetchImpl, nativeImpl },
     atlas,
     beacon,
     showroom,
-    mapQueries,
     requests,
-    googleRequests,
     html,
   };
 }
@@ -696,7 +662,7 @@ function mapDiscoveryFixture({
 test('主库写入前中断后按原操作保存准备好的资料，不重复付费研究', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'acquisition-before-local-write-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const fixture = mapDiscoveryFixture({ webResults: ({ atlas, beacon }) => [atlas, beacon] });
+  const fixture = officialSitesFixture({ webResults: ({ atlas, beacon }) => [atlas, beacon] });
   const runtimeEnv = {
     ...env,
     BATCH_DB_PATH: join(dir, 'acquisition.sqlite'),
@@ -813,7 +779,7 @@ for (const interruptedStage of ['extract', 'persist'])
         LEAD_LIBRARY_DB_PATH: join(dir, 'customers.sqlite'),
         RELEASE_MAINTENANCE_PATH: maintenance,
       };
-      const fixture = mapDiscoveryFixture();
+      const fixture = officialSitesFixture();
       const shells = [
         'https://manual-recovery-north.example.org/',
         'https://manual-recovery-south.example.org/',
@@ -987,7 +953,7 @@ test('付费模型应答丢失后继续只核对原请求，取回结果后收�
     BATCH_DB_PATH: join(dir, 'acquisition.sqlite'),
     LEAD_LIBRARY_DB_PATH: join(dir, 'customers.sqlite'),
   };
-  const fixture = mapDiscoveryFixture();
+  const fixture = officialSitesFixture();
   let received;
   let sentRequestId;
   let extractionCalls = 0;
@@ -1087,7 +1053,7 @@ test('付费模型应答丢失后继续只核对原请求，取回结果后收�
 });
 
 test('独立查询在搜索应答丢失后仍能核实并收录两个经营主体', async () => {
-  const fixture = mapDiscoveryFixture({
+  const fixture = officialSitesFixture({
     webResults: ({ atlas, cedar, beacon }) => [atlas, cedar, beacon],
   });
   const requests = [];
@@ -1149,7 +1115,7 @@ for (const [fault, category, status] of [
   ['TimeoutError', 'timeout', 'unknown'],
 ])
   test('DeepSeek 搜索台账按实际响应分类 ' + fault, async () => {
-    const fixture = mapDiscoveryFixture();
+    const fixture = officialSitesFixture();
     const runtimeEnv = { ...env, WEB_SEARCH_PROVIDER: 'deepseek', WEB_SEARCH_API_KEY: 'fixture' };
     const dispatches = [];
     const fetchImpl = async (url, options) => {
@@ -1208,7 +1174,7 @@ for (const [fault, category, status] of [
   });
 
 test('单个企业研究应答丢失后继续处理两个独立候选', async () => {
-  const fixture = mapDiscoveryFixture({
+  const fixture = officialSitesFixture({
     webResults: ({ cedar, atlas, beacon }) => [cedar, atlas, beacon],
   });
   let interrupted;
@@ -1261,7 +1227,7 @@ test('单个企业研究应答丢失后继续处理两个独立候选', async ()
 test('付费搜索失去应答时恢复保持原游标，供应商核对后消费同批候选', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'acquisition-search-recovery-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const fixture = mapDiscoveryFixture();
+  const fixture = officialSitesFixture();
   const runtimeEnv = { ...env, BATCH_DB_PATH: join(dir, 'acquisition.sqlite') };
   let queries = 0;
   let lostQuery;
@@ -1355,7 +1321,7 @@ for (const [browserStatus, browserReason] of [
 ])
   test('资源失败和外部提取未知只延后缺证企业，两个正常官网继续入库：' + browserReason, async () => {
     const shell = 'https://unreadable-recovery.example.org/';
-    const fixture = mapDiscoveryFixture({
+    const fixture = officialSitesFixture({
       webResults: ({ atlas, beacon }) => [shell, atlas, beacon],
     });
     const extractCalls = [];
@@ -1451,7 +1417,7 @@ for (const [browserStatus, browserReason] of [
 test('服务正常停止时收回活跃浏览器，重启补抓未保存的网页并保持原候选', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'acquisition-browser-shutdown-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const fixture = mapDiscoveryFixture({ webResults: ({ atlas }) => [atlas] });
+  const fixture = officialSitesFixture({ webResults: ({ atlas }) => [atlas] });
   const runtimeEnv = { ...env, BATCH_DB_PATH: join(dir, 'acquisition.sqlite') };
   const { fetchImpl } = fixture.app;
   let begin;
@@ -1586,7 +1552,7 @@ test('快照保留期和缓存容量只清理未引用页面，保留在途和�
   }
 });
 
-async function runMapDiscoveryJob(base, target = 3, key = 'maps-discovery-pair') {
+async function runWebsiteJob(base, target = 3, key = 'isolated-websites') {
   return settledAcquisitionJob(base, await startWebsiteJob(base, target, key));
 }
 
@@ -1657,25 +1623,29 @@ function damageSnapshot(path, snapshotId) {
 test('正常官网任务忽略 Places 环境配置，重启后可读回两个网站档案和缺证结果', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'website-only-acquisition-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const { app, atlas, beacon, googleRequests, html } = mapDiscoveryFixture({
-    mapSettings: { GOOGLE_PLACES_API_KEY: 'fixture-places-key', GOOGLE_PLACES_IDS_ONLY: 'true' },
-    googleResponse: () => json({ places: [{ id: 'unexpected-map-diagnostic' }] }),
+  const { app, atlas, beacon, html } = officialSitesFixture({
     webResults: ({ atlas, beacon, cedar }) => [atlas, cedar, beacon],
   });
   app.nativeImpl.close();
+  let placesCalls = 0;
   const options = {
     env: {
       ...app.env,
+      GOOGLE_PLACES_API_KEY: 'fixture-places-key',
+      GOOGLE_PLACES_IDS_ONLY: 'true',
       BATCH_DB_PATH: join(directory, 'jobs.sqlite'),
       ACQUISITION_DB_PATH: join(directory, 'acquisition.sqlite'),
     },
-    fetchImpl: app.fetchImpl,
+    fetchImpl: (url, options) => {
+      if (new URL(url).hostname === 'places.googleapis.com') placesCalls++;
+      return app.fetchImpl(url, options);
+    },
   };
   mockOfficialSites(t, html);
   let completedId;
   await withApp(options, async (base) => {
-    const job = await runMapDiscoveryJob(base, 2);
-    assert.deepEqual(googleRequests, []);
+    const job = await runWebsiteJob(base, 2);
+    assert.equal(placesCalls, 0);
     assert.equal(job.status, 'completed');
     assert.equal(job.inserted, 2);
     assert.equal(job.mapComparison, undefined);
@@ -1690,6 +1660,20 @@ test('正常官网任务忽略 Places 环境配置，重启后可读回两个网
     );
     completedId = job.id;
   });
+  const previous = new DatabaseSync(options.env.BATCH_DB_PATH);
+  try {
+    const old = JSON.parse(
+      previous.prepare('SELECT data FROM jobs WHERE id=?').get(completedId).data,
+    );
+    old.id = 'historical-places-run';
+    old.mapComparisonVersion = 1;
+    old.rows[0].discovery_sources = [{ kind: 'maps', reference: 'legacy-showroom-7' }];
+    previous
+      .prepare('INSERT INTO jobs VALUES(?,?,?,?)')
+      .run(old.id, old.id, 'legacy', JSON.stringify(old));
+  } finally {
+    previous.close();
+  }
   await withApp(
     { ...options, fetchImpl: async (url) => assert.fail(`档案读回发起了请求 ${url}`) },
     async (base) => {
@@ -1698,6 +1682,11 @@ test('正常官网任务忽略 Places 环境配置，重启后可读回两个网
         (await (await fetch(api + '/acquisition/jobs/' + completedId)).json()).inserted,
         2,
       );
+      const historical = await (
+        await fetch(api + '/acquisition/jobs/historical-places-run')
+      ).json();
+      assert.equal(historical.rows[0].discovery_sources[0].reference, 'legacy-showroom-7');
+      assert.equal(historical.inserted, 2);
       const { leads } = await (await fetch(api + '/leads/real/list')).json();
       assert.deepEqual(leads.map(({ name }) => name).sort(), [
         'Atlas Shades Limited',
@@ -1719,7 +1708,7 @@ test('共享身份快照损坏时两个市场均暂停自动入库，重启不�
   const directory = mkdtempSync(join(tmpdir(), 'acquisition-identity-integrity-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   let compare = false;
-  const { app, atlas, beacon, html } = mapDiscoveryFixture({
+  const { app, atlas, beacon, html } = officialSitesFixture({
     webResults: ({ atlas, beacon, cedar, query }) =>
       !compare ? [cedar, atlas] : [/Canada/i.test(query) ? beacon : atlas],
   });
@@ -1756,7 +1745,7 @@ test('共享身份快照损坏时两个市场均暂停自动入库，重启不�
   let recordId;
   let originalId;
   await withApp(options, async (base) => {
-    const original = await runMapDiscoveryJob(base, 1, 'identity-seed-atlas');
+    const original = await runWebsiteJob(base, 1, 'identity-seed-atlas');
     assert.equal(original.inserted, 1);
     assert.equal(original.rows[0].result, 'review');
     originalId = original.id;
@@ -1873,7 +1862,7 @@ test('续跑引用超出缓存期限的损坏身份快照时暂停原操作', as
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.parse('2030-01-01T00:00:00Z') });
   const directory = mkdtempSync(join(tmpdir(), 'acquisition-identity-resume-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const { app, html } = mapDiscoveryFixture();
+  const { app, html } = officialSitesFixture();
   app.nativeImpl.close();
   mockOfficialSites(t, html);
   const modelEntered = Promise.withResolvers();
@@ -1991,7 +1980,7 @@ async function withWebsiteCustodyJob(candidates, pages, target, verify) {
     readScraplingPage: async () => ({ final_url: null, status: 'unavailable' }),
   });
   await withApp({ env, fetchImpl, nativeImpl }, async (base) => {
-    const job = await runMapDiscoveryJob(base, target, 'website-custody');
+    const job = await runWebsiteJob(base, target, 'website-custody');
     const { leads } = await (await fetch(base + '/api/v1/leads/real/list')).json();
     verify(job, leads, researched);
   });
@@ -2146,164 +2135,39 @@ test('经营目录及采购档案待核实，独立官网和带数字与评价�
   });
 });
 
-test('地图和官网从同一任务归并主体，门店保留各自来源，无法定位官网的地点待核实', async () => {
-  const { app, requests, mapQueries, showroom } = mapDiscoveryFixture();
-  await withApp(app, async (base) => {
-    const job = await runMapDiscoveryJob(base);
-    const api = base + '/api/v1';
-    assert.equal(job.inserted, 2, JSON.stringify(job.rows));
-    assert.equal(Boolean(job.input.auto_first_touch), false);
-    assert.equal(mapQueries[0].query, requests[0]);
-    assert.equal(mapQueries[0].country, 'United States');
-    const missing = job.rows.find((row) =>
-      row.discovery_sources?.some(({ reference }) => reference === 'venue-c'),
-    );
-    assert.equal(missing?.result, 'review');
-    assert.equal(missing.source_url, undefined);
-    const { leads } = await (await fetch(api + '/leads/real/list')).json();
-    assert.deepEqual(leads.map(({ name }) => name).sort(), [
-      'Atlas Shades Limited',
-      'Beacon Shades Limited',
-    ]);
-    for (const { id, name } of leads) {
-      const { lead } = await (await fetch(api + '/leads/real/' + id)).json();
-      const sources = lead.acquisitionSources.flatMap(({ discovery_sources }) => discovery_sources);
-      assert.deepEqual(
-        sources.map(({ kind, reference }) => reference || kind).sort(),
-        name === 'Atlas Shades Limited' ? ['venue-a', 'venue-a2'] : ['venue-b', 'web'],
-      );
-    }
-    assert.equal(job.rows.find(({ source_url }) => source_url === showroom).result, 'duplicate');
-    assert.equal(
-      job.rows.find(({ source_url }) => source_url === showroom).research_trace[0].stage,
-      'known_subject',
-    );
-    assert.equal(job.searchStats[0].maps.status, 'completed');
-    assert.equal(job.searchStats[0].maps.usage.credits, 3);
-    assert.deepEqual(job.mapComparison.qualifiedNew, {
-      websiteOnly: 0,
-      mapsOnly: 1,
-      both: 1,
-      mapsAndScrapling: 1,
-      scraplingOnly: 0,
-    });
-  });
-});
-
-test('地图错绑待核实并暂停地图，后续独立官网仍可收录', async () => {
-  const { app, atlas, mapQueries } = mapDiscoveryFixture({
-    lookup: ({ atlas, showroom, sites }) => ({
-      places: [
-        { id: 'wrong-binding', name: 'Wrong Company Limited', website: atlas },
-        { id: 'later-binding', name: sites.get(showroom).name, website: showroom },
-      ],
-    }),
-    webResults: ({ beacon, atlas, search }) => (search === 1 ? [beacon] : [beacon, atlas]),
-  });
-  await withApp(app, async (base) => {
-    const job = await runMapDiscoveryJob(base, 2);
-    assert.equal(job.inserted, 2);
-    assert.equal(mapQueries.length, 1);
-    assert.equal(job.mapComparison.pausedReason, 'binding_mismatch');
-    assert.equal(job.searchStats[1].maps.status, 'paused');
-    assert.deepEqual(
-      job.rows.filter(({ source_url }) => source_url === atlas).map(({ result }) => result),
-      ['review', 'inserted'],
-    );
-    assert.equal(
-      job.rows.find(({ maps_binding }) => maps_binding === 'mismatch').record_id,
-      undefined,
-    );
-    const { record_id } = job.rows.find(
-      ({ source_url, result }) => source_url === atlas && result === 'inserted',
-    );
-    const { lead } = await (await fetch(base + '/api/v1/leads/real/' + record_id)).json();
-    assert.deepEqual(
-      lead.acquisitionSources.flatMap(({ discovery_sources }) =>
-        discovery_sources.map(({ kind }) => kind),
-      ),
-      ['web'],
-    );
-  });
-});
-
-test('地图限流按短等待提示只重试一次，权限不足仅暂停地图', async () => {
-  for (const [status, expectedAttempts, expectedMapsStatus, reason] of [
-    [429, 2, 'completed', undefined],
-    [403, 1, 'unavailable', 'permission_denied'],
-  ]) {
-    const { app, mapQueries } = mapDiscoveryFixture({
-      lookup({ atlas, sites, attempt }) {
-        if (attempt === 1)
-          throw Object.assign(new Error('供应商敏感内容'), { status, retryAfter: '0' });
-        return { places: [{ id: 'verified', name: sites.get(atlas).name, website: atlas }] };
+test('任务在遗留供应商注入存在时只采纳官网查询结果', async () => {
+  const fixture = officialSitesFixture();
+  let calls = 0;
+  const nativeImpl = new NativeAcquisition({
+    env,
+    fetchImpl: fixture.app.fetchImpl,
+    readPage: fixture.app.nativeImpl.readPage,
+    mapsProvider: {
+      name: 'retired',
+      search: async () => {
+        calls++;
+        return { places: [] };
       },
-    });
-    await withApp(app, async (base) => {
-      const job = await runMapDiscoveryJob(base, status === 429 ? 2 : 3);
-      assert.equal(job.inserted, status === 429 ? 2 : 1);
-      assert.equal(mapQueries.length, expectedAttempts);
-      assert.equal(job.searchStats[0].maps.status, expectedMapsStatus);
-      assert.equal(job.searchStats[0].maps.attempts, expectedAttempts);
-      assert.equal(job.searchStats[0].maps.reason, reason);
-      assert.equal(job.rows[0].name, 'Beacon Shades Limited');
-      assert.ok(!JSON.stringify(job).includes('供应商敏感内容'));
-    });
-  }
-});
-
-test('地图供应商超时后保留不确定状态，官网正常结束且不重放地图查询', async () => {
-  const { app, mapQueries } = mapDiscoveryFixture({ lookup: () => new Promise(() => {}) });
-  await withApp(app, async (base) => {
-    const job = await runMapDiscoveryJob(base);
-    assert.equal(job.inserted, 1);
-    assert.equal(job.rows[0].name, 'Beacon Shades Limited');
-    assert.equal(job.searchStats[0].maps.status, 'failed');
-    assert.equal(job.mapComparison.pausedReason, 'request_unknown');
-    assert.equal(mapQueries.length, 1);
+    },
+  });
+  await withApp({ ...fixture.app, nativeImpl }, async (base) => {
+    const job = await runWebsiteJob(base, 1);
+    assert.equal(calls, 0);
+    assert.equal(job.mapComparison, undefined);
+    assert.deepEqual(
+      job.rows.map((row) => row.source_url),
+      [fixture.beacon],
+    );
   });
 });
 
-test('Google 配置只读地点编号，供应商夹带的名称、网站和原始响应不会进入候选或客户档案', async () => {
-  for (const flag of [undefined, 'true']) {
-    const { app, googleRequests } = mapDiscoveryFixture({
-      mapSettings: { GOOGLE_PLACES_API_KEY: 'fixture-places-key', GOOGLE_PLACES_IDS_ONLY: flag },
-      googleResponse: () =>
-        json({
-          places: [
-            {
-              id: 'google-identifier',
-              displayName: 'unlicensed label',
-              websiteUri: 'https://never-store.example.org',
-            },
-          ],
-        }),
-    });
-    await withApp(app, async (base) => {
-      const job = await runMapDiscoveryJob(base, 1);
-      assert.equal(job.inserted, 1);
-      assert.equal(job.rows[0].name, 'Beacon Shades Limited');
-      assert.equal(job.searchStats[0].maps.status, flag ? 'identifiers_only' : 'unavailable');
-      assert.equal(job.searchStats[0].maps.reason, 'website_mapping_unavailable');
-      assert.equal(googleRequests.length, flag ? 1 : 0);
-      if (flag) {
-        assert.equal(googleRequests[0].headers['X-Goog-FieldMask'], 'places.id');
-        assert.equal(googleRequests[0].redirect, 'error');
-      }
-      assert.doesNotMatch(JSON.stringify(job), /unlicensed label|never-store|fixture-places-key/);
-      const { lead } = await (
-        await fetch(base + '/api/v1/leads/real/' + job.rows[0].record_id)
-      ).json();
-      assert.equal(lead.acquisitionSources[0].source_kind, 'web');
-      assert.equal(lead.acquisitionSources[0].discovery_sources, undefined);
-    });
-  }
-});
-
-test('地图和官网均拒绝无法从原文核对的模型身份引文', async () => {
-  const { app } = mapDiscoveryFixture({ fakeIdentity: true });
+test('官网拒绝无法从原文核对的模型身份引文', async () => {
+  const { app } = officialSitesFixture({
+    fakeIdentity: true,
+    webResults: ({ atlas, beacon, cedar }) => [atlas, beacon, cedar],
+  });
   await withApp(app, async (base) => {
-    const job = await runMapDiscoveryJob(base);
+    const job = await runWebsiteJob(base);
     assert.equal(job.inserted, 0);
     assert.deepEqual(
       job.rows.filter(({ source_url }) => source_url).map(({ result }) => result),

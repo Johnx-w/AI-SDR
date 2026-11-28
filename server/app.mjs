@@ -196,7 +196,6 @@ export function createApp({
       discoveryReady: (id) => provider.discoveryReady(id),
       operationProgress: (id) => provider.operationProgress(id),
       identityVersion: provider.identityVersion,
-      mapComparisonEnabled: provider.mapComparisonEnabled,
       assertAutomaticIdentityIntegrity: () => provider.assertAutomaticIdentityIntegrity(),
       readLeads: verifiedLeads,
       readLead: (id) => library().localDetail(id).lead,
