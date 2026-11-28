@@ -282,7 +282,14 @@ export class NativeAcquisition {
     this.readScraplingPage = readScraplingPage;
     this.directories = approvedDirectories(env.ACQUISITION_DIRECTORY_FILE);
     this.admissionVersion = admissionVersion;
-    this.providers = providers || createResearchProviders({ env, fetchImpl });
+    this.requestHeaders = new Map();
+    this.providers =
+      providers ||
+      createResearchProviders({
+        env,
+        fetchImpl,
+        onResponseHeaders: (id, meta) => this.requestHeaders.get(id)?.(meta),
+      });
     this.feishu = feishu || new FeishuClient({ env, fetchImpl });
     this.store =
       store ||
@@ -1926,6 +1933,11 @@ export class NativeAcquisition {
     }
     onDispatch?.();
     this.store.save(op);
+    this.requestHeaders.set(key, ({ upstreamStatus, upstreamRequestId }) => {
+      entry.http_status = upstreamStatus;
+      if (upstreamRequestId) entry.upstream_request_id = upstreamRequestId;
+      this.store.save(op);
+    });
     let response;
     try {
       response = await send(key);
@@ -1934,8 +1946,8 @@ export class NativeAcquisition {
         error.upstreamStatus >= 400 && error.upstreamStatus < 500 && error.upstreamStatus !== 408;
       entry.status = knownFailure ? 'failed' : 'unknown';
       entry.duration_ms = Math.max(0, Date.now() - Date.parse(entry.started_at));
-      entry.http_status = error.upstreamStatus;
-      entry.upstream_request_id = error.upstreamRequestId;
+      entry.http_status ??= error.upstreamStatus;
+      entry.upstream_request_id ??= error.upstreamRequestId;
       entry.error_category =
         error.category ||
         {
@@ -1952,8 +1964,18 @@ export class NativeAcquisition {
       const summary = paidRequestSummaries(op).find(({ id }) => id === key);
       console.warn('获客供应商请求', JSON.stringify({ operation_id: op.id, ...summary }));
       throw Object.assign(knownFailure ? paidFailed() : paidUnknown(), { paidRequest: summary });
+    } finally {
+      this.requestHeaders.delete(key);
     }
+    entry.duration_ms = Math.max(0, Date.now() - Date.parse(entry.started_at));
     this.confirmPaidRequest(op, entry, response);
+    console.info(
+      '获客供应商请求',
+      JSON.stringify({
+        operation_id: op.id,
+        ...paidRequestSummaries(op).find((r) => r.id === key),
+      }),
+    );
     return response;
   }
   confirmPaidRequest(op, entry, response) {

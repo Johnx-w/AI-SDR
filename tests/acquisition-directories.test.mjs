@@ -12,6 +12,11 @@ const markets = [
   ['United Kingdom', 'bbsa', 'North', 'Moor'],
   ['Canada', null, 'Lake', 'Pine'],
 ];
+const expectedWebsites = {
+  Australia: ['https://harbour.example.org/', 'https://coast.example.org/'],
+  'United Kingdom': ['https://north.example.org/', 'https://moor.example.org/'],
+  Canada: ['https://lake.example.org/', 'https://pine.example.org/'],
+};
 const sites = markets.flatMap(([country, id, ...names]) =>
   [...names, 'Travel ' + names[0]].map((name, index) => ({
     country,
@@ -52,6 +57,7 @@ async function run(
     keywordSites = sites,
     product = 'roller blinds',
     pageset = sites,
+    baselineSite,
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'approved-directory-'));
@@ -68,13 +74,14 @@ async function run(
   };
   const queries = [],
     calls = [];
+  let seeding = Boolean(baselineSite);
   const fetchImpl = async (url, options) => {
     calls.push(url);
     if (url.endsWith('/search')) {
       const { query } = JSON.parse(options.body);
       queries.push(query);
       return Response.json({
-        results: keywordSites
+        results: (seeding ? [baselineSite] : keywordSites)
           .filter((s) => query.includes(s.country))
           .map((s) => ({ url: s.website, title: s.name })),
         usage: { credits: 1 },
@@ -144,16 +151,38 @@ async function run(
         target_count: target,
         auto_first_touch: false,
       };
-      const post = async (path, body) => {
+      const post = async (path, body, key = 'directory-isolation') => {
         const res = await fetch(api + path, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'idempotency-key': 'directory-isolation' },
+          headers: { 'content-type': 'application/json', 'idempotency-key': key },
           body: JSON.stringify(body),
         });
         const value = await res.json();
         assert.ok(res.ok, JSON.stringify(value));
         return value;
       };
+      const readJob = async (id) => {
+        for (let i = 0; i < 550; i++) {
+          const job = await (await fetch(api + '/acquisition/jobs/' + id)).json();
+          if (job.status !== 'running') return job;
+          await delay(10);
+        }
+        throw Error('隔离任务未结束');
+      };
+      if (seeding) {
+        const prior = await post(
+          '/acquisition/jobs',
+          { ...body, product: 'blinds', target_count: 1 },
+          'initial-library',
+        );
+        assert.equal((await readJob(prior.id)).inserted, 1);
+        const initial = (await (await fetch(api + '/leads/real/list')).json()).leads;
+        assert.deepEqual(
+          initial.map((l) => l.website),
+          [baselineSite.website],
+        );
+        seeding = false;
+      }
       let id;
       if (scheduled) {
         const plan = await post('/acquisition/schedules', {
@@ -171,12 +200,7 @@ async function run(
           (p) => p.id === plan.id,
         ).lastJobId;
       } else ({ id } = await post('/acquisition/jobs', body));
-      let job;
-      for (let i = 0; i < 550; i++) {
-        job = await (await fetch(api + '/acquisition/jobs/' + id)).json();
-        if (job.status !== 'running') break;
-        await delay(10);
-      }
+      const job = await readJob(id);
       const leads = (await (await fetch(api + '/leads/real/list')).json()).leads;
       const details = await Promise.all(
         leads.map(async (l) => (await (await fetch(api + '/leads/real/' + l.id)).json()).lead),
@@ -192,13 +216,7 @@ for (const [country, id] of markets.slice(0, 2))
     const { job, leads, details, queries } = await run(t, country);
     assert.equal(job.inserted, 2);
     assert.deepEqual(queries, []);
-    assert.deepEqual(
-      leads.map((l) => l.website).sort(),
-      sites
-        .filter((s) => s.country === country && s.qualified)
-        .map((s) => s.website)
-        .sort(),
-    );
+    assert.deepEqual(leads.map((l) => l.website).sort(), expectedWebsites[country].toSorted());
     assert.equal(
       job.rows.filter((r) => r.result === 'review' || r.result === 'rejected').length,
       1,
@@ -221,13 +239,7 @@ test('待授权、目录故障、名额耗尽和无配置市场各自回退关�
     ['Canada', sources, 'absent'],
   ]) {
     const { job, leads, queries } = await run(t, country, config);
-    assert.deepEqual(
-      leads.map((l) => l.website).sort(),
-      sites
-        .filter((s) => s.country === country && s.qualified)
-        .map((s) => s.website)
-        .sort(),
-    );
+    assert.deepEqual(leads.map((l) => l.website).sort(), expectedWebsites[country].toSorted());
     assert.ok(queries.length > 0 && queries.every((q) => q.includes(country)));
     const directory = job.searchStats.find((m) => m.directory_id);
     assert.equal(directory?.status || 'absent', expected);
@@ -262,10 +274,7 @@ test('所有国家的定时任务按实际子市场路由，缺少名录的国�
   const { job, leads } = await run(t, 'worldwide', sources, { scheduled: true, target: 6 });
   assert.deepEqual(
     leads.map((l) => l.website).sort(),
-    sites
-      .filter((s) => s.qualified)
-      .map((s) => s.website)
-      .sort(),
+    Object.values(expectedWebsites).flat().sort(),
   );
   assert.deepEqual(
     job.searchStats
@@ -331,6 +340,10 @@ test('澳洲品牌展厅按名称与城市定位独立主体，跨门店与其�
   }));
   const entries = brandPilotEntries(stores, pageset);
   assert.deepEqual(
+    entries.map(({ city, source_url }) => [city, source_url]),
+    stores.map((s) => [s.city, s.source_url]),
+  );
+  assert.deepEqual(
     entries.map((e) => e.website),
     [retailer.website, retailer.website, workshop.website, travel.website, undefined],
   );
@@ -376,4 +389,28 @@ test('澳洲品牌展厅按名称与城市定位独立主体，跨门店与其�
       }),
     );
   }
+});
+
+test('已有客户跨名录与关键词保留原档案，跨国条目归属独立官网所在市场', async (t) => {
+  const [harbour, coast, , north] = sites;
+  const config = [
+    {
+      ...sources[0],
+      entries: [harbour, coast, north].map((s) => ({
+        name: s.name,
+        website: s.website,
+        role: 'retailer',
+      })),
+    },
+  ];
+  const local = await run(t, 'Australia', config, {
+    baselineSite: harbour,
+    keywordSites: [],
+    target: 2,
+  });
+  assert.deepEqual(local.leads.map((l) => l.website).sort(), expectedWebsites.Australia.toSorted());
+  assert.equal(local.job.inserted, 1);
+  const global = await run(t, 'worldwide', config, { keywordSites: [], target: 3 });
+  assert.equal(global.job.inserted, 3);
+  assert.equal(global.details.find((l) => l.website === north.website).market, 'United Kingdom');
 });

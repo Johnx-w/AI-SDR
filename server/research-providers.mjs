@@ -87,7 +87,7 @@ export function addModelTokens(usage, response) {
 // provider-neutral request fields as the current flow (query/urls, limits etc.).
 // Their JSON response is { results: [{url,title,content?,raw_content?}], usage? }.
 // No response/error text is ever copied into transport failures or logs.
-export function createResearchProviders({ env = {}, fetchImpl = fetch } = {}) {
+export function createResearchProviders({ env = {}, fetchImpl = fetch, onResponseHeaders } = {}) {
   const config = researchProviderConfig(env);
   const webLane = requestLane();
   const modelLane =
@@ -111,6 +111,7 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch } = {}) {
             signal: AbortSignal.timeout(timeout),
           },
           label,
+          requestId && onResponseHeaders ? (meta) => onResponseHeaders(requestId, meta) : undefined,
         ),
       !!requestId,
     );

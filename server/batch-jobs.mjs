@@ -54,6 +54,37 @@ function knownResearchUsage(value) {
   return Object.fromEntries(researchUsageKeys.filter(valid).map((key) => [key, value[key]]));
 }
 
+function accountUsage(job, row, raw) {
+  const usage = knownResearchUsage(raw);
+  if (!usage) return;
+  const total = { ...job.researchUsage };
+  for (const [key, value] of Object.entries(usage))
+    total[key] = (total[key] || 0) + value - (row.research_usage?.[key] || 0);
+  job.researchUsage = total;
+  row.research_usage = usage;
+}
+function accountResult(job, acceptedRow, usage, processedAt, updated = false) {
+  const metric = job.searchStats?.find((entry) => entry.id === acceptedRow.search_id);
+  if (metric) {
+    metric.researched++;
+    if (job.batch) metric.lastProcessedAt = processedAt;
+    const key = {
+      inserted: 'inserted',
+      duplicate: job.identityVersion && !updated ? 'duplicates' : 'updated',
+      rejected: 'rejected',
+      review: 'review',
+      failed: 'failed',
+    }[acceptedRow.result];
+    if (key && !(key === 'inserted' && acceptedRow.inserted_new === false)) metric[key]++;
+    if (acceptedRow.result === 'inserted') {
+      const grade = acceptedRow.assessment?.grade;
+      const bucket = ['A', 'B', 'C'].includes(grade) ? grade : 'unrated';
+      metric.ratings[bucket] = (metric.ratings[bucket] || 0) + 1;
+    }
+  }
+  accountUsage(job, acceptedRow, usage);
+}
+
 export function validateCount(value = 20) {
   if (!Number.isSafeInteger(value) || value < 1)
     throw fail(400, '本次新增客户目标必须是大于零的安全整数');
@@ -181,6 +212,10 @@ export class BatchJobs {
     this.outreachSnapshot = null;
     const stored = this.db.prepare('SELECT data FROM jobs WHERE id=?').get(job.id);
     const latest = stored && JSON.parse(stored.data);
+    if (latest?.stopRequested) {
+      job.stopRequested = true;
+      if (job.status === 'running') job.status = 'stopping';
+    }
     // A checkpoint may finish after a newer source-control decision.
     if ((latest?.sourceControlRevision || 0) > (job.sourceControlRevision || 0)) {
       for (const key of [
@@ -540,6 +575,7 @@ export class BatchJobs {
   hasPendingPayment(job) {
     return Boolean(
       job.pendingCandidates?.length ||
+        job.searchStats?.some((metric) => metric.pendingQuery) ||
         [...(job.searchStats || []), ...job.rows].some((item) =>
           item.paid_requests?.some((r) => ['unknown', 'pending'].includes(r.status)),
         ),
@@ -551,7 +587,7 @@ export class BatchJobs {
     const operations = new Set(
       [
         ...job.searchStats
-          .filter((metric) => pending(metric.paid_requests))
+          .filter((metric) => metric.pendingQuery || pending(metric.paid_requests))
           .map((metric) => metric.discoveryRequestId),
         ...job.rows.filter((row) => pending(row.paid_requests)).map((row) => row.operation_id),
         ...(job.pendingCandidates || []).map((candidate) => candidate.item.operation_id),
@@ -561,7 +597,7 @@ export class BatchJobs {
     for (const id of operations) {
       if (await this.discoveryReady(id)) {
         const progress = this.operationProgress(id);
-        if (progress && !pending(progress.requests)) confirmed.set(id, progress);
+        if (progress?.requests?.length && !pending(progress.requests)) confirmed.set(id, progress);
       }
     }
     if (!confirmed.size) throw fail(409, '供应商尚未确认原请求，未重新派发');
@@ -580,7 +616,7 @@ export class BatchJobs {
       if (progress) {
         row.paid_requests = progress.requests;
         row.web_usage = progress.web_usage;
-        row.research_usage = progress.research_usage;
+        accountUsage(current, row, progress.research_usage);
       }
     }
     current.pendingCandidates = (current.pendingCandidates || []).filter(({ item }) => {
@@ -593,9 +629,15 @@ export class BatchJobs {
         reason: '供应商已对账，任务已结束，候选尚待核实',
         paid_requests: progress.requests,
       });
+      const row = current.rows.at(-1);
+      row.web_usage = progress.web_usage;
+      row.collection_attempts = progress.collection_attempts;
+      accountResult(current, row, progress.research_usage, new Date(this.now()).toISOString());
       current.review = (current.review || 0) + 1;
       return false;
     });
+    if (current.reason === 'paid_uncertain' && !this.hasPendingPayment(current))
+      current.reason = 'research_limit';
     this.save(current);
     return current;
   }
@@ -635,6 +677,7 @@ export class BatchJobs {
       if (!id && !retired) throw fail(409, '当前搜索缺少请求编号，等待核对');
       if (id && !(await this.discoveryReady(id))) {
         metric.pendingQuery = job.pendingSearch;
+        metric.paid_requests = this.operationProgress?.(id)?.requests || metric.paid_requests;
         metric.status = 'uncertain';
         job.pendingSearch = null;
         delete job.pendingMetricId;
@@ -735,7 +778,12 @@ export class BatchJobs {
       if (job.sourceDeletedAt) throw fail(409, '来源任务已删除，不能继续');
       if (automatic && job.manualPaused) return job;
       const revision = job.sourceControlRevision || 0;
-      const resumePending = job.status === 'partial' && job.reason === 'paid_uncertain';
+      const spentSearchBudget =
+        job.input.research_budget !== undefined &&
+        job.researched >= job.input.research_budget &&
+        !job.pendingCandidates?.length;
+      const resumePending =
+        job.status === 'partial' && job.reason === 'paid_uncertain' && !spentSearchBudget;
       const auditOnly =
         ['completed', 'partial'].includes(job.status) &&
         !resumePending &&
@@ -1040,38 +1088,18 @@ export class BatchJobs {
       if (output.collection_gaps) acceptedRow.collection_gaps = output.collection_gaps;
       if (output.research_trace) acceptedRow.research_trace = output.research_trace;
       if (written) acceptedRow.stored = true;
-      const requestIssues = output?.paid_requests?.filter(({ status }) =>
-        ['pending', 'unknown', 'failed'].includes(status),
-      );
-      if (requestIssues?.length) acceptedRow.paid_requests = requestIssues;
+      if (output.paid_requests?.length) acceptedRow.paid_requests = output.paid_requests;
       if (output.web_usage && (job.batch || output.web_usage.web_extract_calls))
         acceptedRow.web_usage = output.web_usage;
-      const metric = job.searchStats?.find((entry) => entry.id === item.search_id);
-      if (metric) {
-        metric.researched++;
-        if (job.batch) metric.lastProcessedAt = new Date(this.now()).toISOString();
-        const key = {
-          inserted: 'inserted',
-          duplicate: job.identityVersion && output?.更新 !== 1 ? 'duplicates' : 'updated',
-          rejected: 'rejected',
-          review: 'review',
-          failed: 'failed',
-        }[acceptedRow.result];
-        if (key && !(key === 'inserted' && acceptedRow.inserted_new === false)) metric[key]++;
-        if (acceptedRow.result === 'inserted') {
-          const grade = acceptedRow.assessment?.grade;
-          const bucket = ['A', 'B', 'C'].includes(grade) ? grade : 'unrated';
-          metric.ratings[bucket] = (metric.ratings[bucket] || 0) + 1;
-        }
-      }
       const latest = this.get(job.id);
-      const usage = knownResearchUsage(output?.research_usage);
-      if (usage) {
-        const total = { ...latest.researchUsage };
-        for (const [key, value] of Object.entries(usage)) total[key] = (total[key] || 0) + value;
-        job.researchUsage = total;
-        acceptedRow.research_usage = usage;
-      }
+      job.researchUsage = latest.researchUsage;
+      accountResult(
+        job,
+        acceptedRow,
+        output?.research_usage,
+        new Date(this.now()).toISOString(),
+        output?.更新 === 1,
+      );
       if (latest.status === 'stopping') job.status = 'stopping';
       job.current = null;
       job.pending = 0;
@@ -1287,7 +1315,7 @@ export class BatchJobs {
           metric.status = 'completed';
           metric.completedAt = new Date(this.now()).toISOString();
           metric.usage = found.usage || null;
-          if (metric.paid_requests) metric.paid_requests = found.paid_requests;
+          if (found.paid_requests) metric.paid_requests = found.paid_requests;
           delete j.pendingMetricId;
           j.pendingSearch = null;
           for (const c of found.review_candidates || []) {

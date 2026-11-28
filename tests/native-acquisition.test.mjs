@@ -1126,6 +1126,7 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
 });
 
 for (const [fault, category, status] of [
+  ['body_timeout', 'timeout', 'unknown'],
   [402, 'insufficient_balance', 'failed'],
   [429, 'rate_limit', 'failed'],
   [503, 'server_error', 'unknown'],
@@ -1145,10 +1146,22 @@ for (const [fault, category, status] of [
               status: fault,
               headers: { 'x-request-id': 'supplier-01', 'retry-after': '0' },
             });
+          if (fault === 'body_timeout')
+            return new Response(
+              new ReadableStream({
+                start(c) {
+                  c.error(new DOMException('body', 'TimeoutError'));
+                },
+              }),
+              { headers: { 'x-request-id': 'body-01' } },
+            );
           if (fault === 'TimeoutError') throw new DOMException('private input', fault);
           throw Object.assign(new TypeError('fetch failed'), { cause: { code: fault } });
         }
-        return json({ results: [{ url: fixture.beacon, title: 'Beacon Shades Limited' }] });
+        return Response.json(
+          { results: [{ url: fixture.beacon, title: 'Beacon Shades Limited' }] },
+          { headers: { 'x-request-id': 'success-02' } },
+        );
       }
       return fixture.app.fetchImpl(url, options);
     };
@@ -1178,14 +1191,24 @@ for (const [fault, category, status] of [
         [request.id, request.provider, request.kind, request.status, request.error_category],
         [dispatches[0], 'deepseek', 'web_search', status, category],
       );
-      assert.equal(request.http_status, typeof fault === 'number' ? fault : undefined);
+      assert.equal(
+        request.http_status,
+        typeof fault === 'number' ? fault : fault === 'body_timeout' ? 200 : undefined,
+      );
       assert.equal(
         request.upstream_request_id,
-        typeof fault === 'number' ? 'supplier-01' : undefined,
+        typeof fault === 'number'
+          ? 'supplier-01'
+          : fault === 'body_timeout'
+            ? 'body-01'
+            : undefined,
       );
       assert.ok(Number.isFinite(request.duration_ms));
       assert.equal(request.usage, undefined);
       assert.equal(job.inserted, 1);
+      const success = job.searchStats[1].paid_requests?.[0];
+      assert.deepEqual([success?.http_status, success?.upstream_request_id], [200, 'success-02']);
+      assert.ok(Number.isFinite(success.duration_ms));
       assert.equal(new Set(dispatches).size, dispatches.length);
       assert.doesNotMatch(JSON.stringify(job), /private upstream body|private input/);
     });

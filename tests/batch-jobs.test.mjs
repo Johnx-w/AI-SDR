@@ -1398,3 +1398,106 @@ test('恢复持久队列时仅调度现行发现来源，已完成的历史行�
   );
   assert.deepEqual(manager.get(job.id).rows[0], historic);
 });
+
+test('候选应答丢失时执行中的停止指令保留，不派发下一项', async (t) => {
+  let release, started;
+  const entered = new Promise((r) => (started = r));
+  const held = new Promise((r) => (release = r));
+  let calls = 0;
+  const { manager } = harness({
+    identityVersion: 'registered-operator-v1',
+    research: async () => {
+      calls++;
+      started();
+      await held;
+      throw Object.assign(Error('lost'), { code: 'ACQUISITION_PAID_UNKNOWN' });
+    },
+  });
+  t.after(() => manager.close());
+  const job = manager.create(
+    { ...input, target_count: 2, research_budget: 2 },
+    'stop-pending-fault',
+  );
+  const work = manager.work(job.id);
+  await entered;
+  manager.stop(job.id);
+  release();
+  await work;
+  assert.equal(calls, 1);
+  assert.equal(manager.get(job.id).reason, 'stopped');
+  assert.equal(manager.get(job.id).pendingCandidates.length, 1);
+});
+
+test('重启后无度量摘要的在途搜索仍能对账，达到预算后只记原请求用量', async (t) => {
+  const { manager } = harness({
+    identityVersion: 'registered-operator-v1',
+    discoveryReady: async () => true,
+    operationProgress: () => ({
+      requests: [{ id: 'paid-01', kind: 'web_search', status: 'completed', usage: { credits: 1 } }],
+    }),
+  });
+  t.after(() => manager.close());
+  for (const status of ['completed', 'partial']) {
+    const job = manager.create(
+      { ...input, target_count: 1, research_budget: 1 },
+      'recovered-' + status,
+    );
+    manager.save({
+      ...job,
+      status,
+      reason: status === 'completed' ? 'target_reached' : 'paid_uncertain',
+      researched: 1,
+      inserted: status === 'completed' ? 1 : 0,
+      searchStats: [
+        {
+          id: 's',
+          status: 'uncertain',
+          discoveryRequestId: 'original',
+          pendingQuery: { country: 'United States', query: 'one' },
+        },
+      ],
+    });
+    assert.equal(manager.view(manager.get(job.id)).pendingPayment, true);
+    await manager.resume(job.id);
+    await manager.work(job.id);
+    const after = manager.get(job.id);
+    assert.equal(after.searchStats[0].status, 'reconciled');
+    assert.equal(after.reason, status === 'completed' ? 'target_reached' : 'research_limit');
+    assert.equal(after.searchStats[0].usage.credits, 1);
+  }
+});
+
+test('结束后核对候选逐笔计入原查询和轮次，仅有旧用量而无编号的候选保持挂起', async (t) => {
+  const usage = { model_calls: 1, cache_hits: 0, input_chars: 40, input_tokens: 12 };
+  const { manager } = harness({
+    identityVersion: 'registered-operator-v1',
+    discoveryReady: async () => true,
+    operationProgress: (id) => ({
+      research_usage: usage,
+      requests: id === 'old' ? [] : [{ id: 'paid', kind: 'model_extraction', status: 'completed' }],
+    }),
+  });
+  t.after(() => manager.close());
+  const job = manager.create({ ...input, target_count: 1 }, 'audit-candidates');
+  manager.save({
+    ...job,
+    status: 'completed',
+    reason: 'target_reached',
+    inserted: 1,
+    pendingCandidates: ['old', 'new'].map((operation_id) => ({
+      item: { operation_id, search_id: 's' },
+    })),
+    searchStats: [{ id: 's', review: 0, researched: 0 }],
+  });
+  const result = await manager.resume(job.id);
+  assert.deepEqual(
+    result.pendingCandidates.map((c) => c.item.operation_id),
+    ['old'],
+  );
+  assert.equal(result.searchStats[0].review, 1);
+  assert.equal(result.searchStats[0].researched, 1);
+  assert.equal(result.rows.at(-1).research_usage.input_tokens, 12);
+  assert.equal(result.researchUsage.model_calls, 1);
+  await assert.rejects(manager.resume(job.id), /尚未确认/);
+  assert.equal(manager.get(job.id).researchUsage.input_tokens, 12);
+});
