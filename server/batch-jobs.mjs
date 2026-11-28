@@ -581,7 +581,7 @@ export class BatchJobs {
         ),
     );
   }
-  async auditFinishedRequests(job) {
+  async auditFinishedRequests(job, { searchOnly = false } = {}) {
     const pending = (requests) =>
       requests?.some(({ status }) => ['unknown', 'pending'].includes(status));
     const operations = new Set(
@@ -589,8 +589,14 @@ export class BatchJobs {
         ...job.searchStats
           .filter((metric) => metric.pendingQuery || pending(metric.paid_requests))
           .map((metric) => metric.discoveryRequestId),
-        ...job.rows.filter((row) => pending(row.paid_requests)).map((row) => row.operation_id),
-        ...(job.pendingCandidates || []).map((candidate) => candidate.item.operation_id),
+        ...(searchOnly
+          ? []
+          : [
+              ...job.rows
+                .filter((row) => pending(row.paid_requests))
+                .map((row) => row.operation_id),
+              ...(job.pendingCandidates || []).map((candidate) => candidate.item.operation_id),
+            ]),
       ].filter(Boolean),
     );
     const confirmed = new Map();
@@ -654,6 +660,10 @@ export class BatchJobs {
         job.current = candidate.item;
         job.pendingCandidates = job.pendingCandidates.filter((item) => item !== candidate);
         this.save(job);
+        return;
+      }
+      if (job.input.research_budget !== undefined && job.researched >= job.input.research_budget) {
+        await this.auditFinishedRequests(job, { searchOnly: true });
         return;
       }
       for (const metric of job.searchStats) {

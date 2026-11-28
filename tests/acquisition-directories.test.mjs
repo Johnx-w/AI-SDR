@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -327,18 +327,18 @@ test('澳洲品牌展厅按名称与城市定位独立主体，跨门店与其�
     quote: 'We offer walking tours.',
   };
   const pageset = [retailer, workshop, coast, travel];
-  const stores = [
-    [retailer, 'Brighton'],
-    [retailer, 'Preston'],
-    [workshop, 'Geelong'],
-    [travel, 'Perth'],
-    [workshop, 'Darwin'],
-  ].map(([s, city], i) => ({
-    name: s.name,
-    city,
-    source_url: 'https://showrooms.example.org/store/' + i,
-  }));
+  const ledger = JSON.parse(
+    readFileSync(
+      new URL('./fixtures/acquisition-synthetic-showrooms.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const stores = ledger.map(({ name, city, source_url }) => ({ name, city, source_url }));
   const entries = brandPilotEntries(stores, pageset);
+  assert.deepEqual(
+    entries.map((e) => e.website ?? null),
+    ledger.map((s) => s.verified_website),
+  );
   assert.deepEqual(
     entries.map(({ city, source_url }) => [city, source_url]),
     stores.map((s) => [s.city, s.source_url]),

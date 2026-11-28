@@ -1,0 +1,42 @@
+[
+  {
+    "name": "River Coverings Pty Ltd",
+    "city": "Brighton",
+    "source_url": "https://showrooms.example.org/store/0",
+    "verified_website": "https://river.example.org/",
+    "truth": "multi_brand",
+    "purchasing_authority": "unverified"
+  },
+  {
+    "name": "River Coverings Pty Ltd",
+    "city": "Preston",
+    "source_url": "https://showrooms.example.org/store/1",
+    "verified_website": "https://river.example.org/",
+    "truth": "multi_brand",
+    "purchasing_authority": "unverified"
+  },
+  {
+    "name": "Fern Works Pty Ltd",
+    "city": "Geelong",
+    "source_url": "https://showrooms.example.org/store/2",
+    "verified_website": "https://fern.example.org/",
+    "truth": "local_manufacture",
+    "purchasing_authority": "unverified"
+  },
+  {
+    "name": "River Coverings Pty Ltd",
+    "city": "Perth",
+    "source_url": "https://showrooms.example.org/store/3",
+    "verified_website": "https://walking.example.org/",
+    "truth": "unrelated",
+    "purchasing_authority": "unverified"
+  },
+  {
+    "name": "Fern Works Pty Ltd",
+    "city": "Darwin",
+    "source_url": "https://showrooms.example.org/store/4",
+    "verified_website": null,
+    "truth": "no_verified_site",
+    "purchasing_authority": "unverified"
+  }
+]

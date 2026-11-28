@@ -1501,3 +1501,49 @@ test('结束后核对候选逐笔计入原查询和轮次，仅有旧用量而�
   await assert.rejects(manager.resume(job.id), /尚未确认/);
   assert.equal(manager.get(job.id).researchUsage.input_tokens, 12);
 });
+
+test('预算耗尽同时挂起搜索与模型时独立核清搜索，保留原候选', async (t) => {
+  let calls = 0;
+  const { manager } = harness({
+    identityVersion: 'registered-operator-v1',
+    status: async () => ({ paidUnknown: true }),
+    discoveryReady: async (id) => {
+      assert.equal(id, 'search-op');
+      calls++;
+      return true;
+    },
+    operationProgress: () => ({
+      requests: [
+        { id: 'paid-search', kind: 'web_search', status: 'completed', usage: { credits: 1 } },
+      ],
+    }),
+  });
+  t.after(() => manager.close());
+  const job = manager.create(
+    { ...input, target_count: 1, research_budget: 1 },
+    'mixed-budget-pending',
+  );
+  manager.save({
+    ...job,
+    status: 'partial',
+    reason: 'paid_uncertain',
+    researched: 1,
+    searchStats: [
+      {
+        id: 's',
+        status: 'uncertain',
+        pendingQuery: { country: input.country, query: 'fixed' },
+        discoveryRequestId: 'search-op',
+      },
+    ],
+    pendingCandidates: [{ item: { operation_id: 'model-op', search_id: 's' } }],
+  });
+  await manager.resume(job.id);
+  await manager.work(job.id);
+  const result = manager.get(job.id);
+  assert.equal(result.searchStats[0].status, 'reconciled');
+  assert.equal(result.searchStats[0].usage.credits, 1);
+  assert.equal(result.pendingCandidates[0].item.operation_id, 'model-op');
+  await assert.rejects(manager.resume(job.id), /尚未确认/);
+  assert.equal(calls, 1);
+});
