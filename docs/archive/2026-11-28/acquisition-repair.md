@@ -65,3 +65,17 @@ node scripts/verify-acquisition-pair.mjs <checkout> tests/fixtures/acquisition-r
 
 现场配对须提供研究模型密钥；仅从环境读取。固定回放将 ACQUISITION_REPLAY_DB 指向对应输出目录的 jobs.sqlite，再用新目录运行；末参 off 可复跑浏览器消融。每组 result.json、jobs.sqlite 和 leads.sqlite 分别保留调用计量、执行快照和独立档案。此次运行保存在本机临时目录 acquisition-repair-paired-20261128。
 
+## 固定基线评审与最终复验
+
+以 `23fddbc6a63789fdb18ba29e62d40fa59ee65746` 的三点差异为依据，两位评审独立检查 Standards 与 Spec。复核终点为代码提交 `f99f7f1`。
+
+| 评审 | 原发现 | 红灯与修后结果 |
+| --- | --- | --- |
+| Standards（4 项） | 停止操作被旧检查点覆盖；预算耗尽后无法结清搜索；空请求数组错误解除历史挂起；候选对账未归集原查询与模型计量 | 停止竞态由调用 2 次变为 1 次。旧候选保留，原查询及轮次只记一次。再次注入搜索与模型同时未知、研究预算已耗尽，结果从仍为 uncertain 变成搜索结清 1 credit、模型继续挂起，第二次核对没有再查询已结清搜索。原评审独立复核通过。 |
+| Spec（4 项） | 重启后丢失达标轮次的对账入口；成功 HTTP 应答缺编号和耗时；收到 200 后正文中断的错误类别失真；展厅来源未保留逐店凭据 | 重启没有度量摘要仍可核对，客户数不变；成功应答关联同一请求，保留真实 HTTP 与上游编号；正文超时/断连分别分类。逐店台账保留 Brighton 和 Preston 不同来源，企业档案只计同一个经营主体。原评审独立复核通过。 |
+
+`npm run format:check`、`npm run build` 成功。Windows 全量 `npm test` 共 1439 项，通过 1427、跳过 12、失败 0。六个获客专题文件共 238 项全部通过。另提供固定 Python/Chromium 后，采集专题 13 项中通过 11 项、跳过 2 项 Linux 专属隔离检查。全量中的发布切换/回退及 Linux cgroup 等环境条件以测试标记为准。
+
+通过本机 Chromium 访问构建后的正常任务页，保存「所有国家」定时计划，从澳洲「仅获客」启动任务并显示 2/2；两家档案与独立预期吻合、1 家待核实。再从英国任务页提交目标 3 并注入两类故障，最后入库 2、缺口 1。执行页同时显示部分完成、候选缺证、采集失败、供应商请求待核对及原请求操作。两轮结束后触达计划 0、跟进活动与发送中 0、SMTP 替身调用 0。隔离库的计划编号 `cca726ad-8cea-4750-8e73-c44d3cbec58a`，两次任务编号依次为 `9be600e1-a967-411a-a0e9-78fb826fdaac`、`2c4f8feb-0586-46e0-8a06-5c5aa5e0bf6a`。另从预有 Harbour 档案的澳洲库验证只新增 Coast；全球目录中的英国企业档案读回实际市场为 United Kingdom。
+
+本机可用 `node .codex-tmp/verify-repair-ui.mjs` 复跑页面专项，设置 REPAIR_CHROME 为本机 Headless Shell 可执行文件。日志在临时目录 `acq-repair-ui.log`，与六文件专项日志 `acq-repair-f99f7f1-special.log` 分开。门禁日志前缀为 `acq-repair-f99f7f1-`。源代码提交依次为 `f2b9b5a`、`b930b0b`、`c48f4bc`、`91a0da3`、`eab36fe`、`1802f3c`、`f1e2c3c`、`f99f7f1`，最后两次为评审修复。交付前再次只读确认生产仍为开工基线、健康端点 HTTP 200。
