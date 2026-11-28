@@ -672,10 +672,7 @@ export class NativeAcquisition {
     const firstRequest = Object.values(op?.paid_requests || {})[0];
     const useAnySearch = firstRequest
       ? firstRequest.provider === 'anysearch'
-      : !exhaustedProviders.has('anysearch') &&
-        input.country === 'United States' &&
-        web.provider === 'deepseek' &&
-        anySearch?.configured;
+      : !exhaustedProviders.has('anysearch') && web.provider === 'deepseek' && anySearch;
     let provider = useAnySearch ? anySearch : web;
     const send = (service) =>
       op
