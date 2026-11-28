@@ -86,7 +86,8 @@ export function productiveSearch(job, plan, unusedSearch) {
   const totals = new Map();
   const bySearch = new Map();
   for (const metric of job.searchStats) {
-    if (!['completed', 'failed'].includes(metric.status)) continue;
+    if (metric.directory_id || !['completed', 'failed', 'uncertain'].includes(metric.status))
+      continue;
     const key = lane(metric);
     const total = totals.get(key) || { inserted: 0, researched: 0, seconds: 0 };
     total.inserted += metric.inserted;

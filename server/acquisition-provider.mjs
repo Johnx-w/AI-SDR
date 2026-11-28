@@ -68,6 +68,7 @@ export function createAcquisitionProvider({
     supplementRecord: (...args) => service().supplementRecord(...args),
     pendingSupplement: (...args) => service().pendingSupplement(...args),
     assessmentHistory: (...args) => service().assessmentHistory(...args),
+    directoryFor: (...args) => service().directoryFor?.(...args),
     discover: (...args) => service().discover(...args),
     research: (...args) => service().research(...args),
     reviewEvidence: (id) => {

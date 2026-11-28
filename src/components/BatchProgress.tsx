@@ -1025,7 +1025,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
                     <td>
                       {metric.query}
                       <small>
-                        官网搜索 ·{' '}
+                        {metric.directory_id ? '行业名录 · ' + metric.directory_id : '官网搜索'} ·{' '}
                         {metric.country ||
                           (job.input.country === WORLDWIDE_COUNTRY
                             ? WORLDWIDE_LABEL

@@ -1,3 +1,4 @@
+import { approvedDirectories, nextDirectory, readDirectory } from './acquisition-directories.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { acquisitionConfig } from './acquisition-config.mjs';
 import { addModelTokens, createResearchProviders } from './research-providers.mjs';
@@ -279,6 +280,7 @@ export class NativeAcquisition {
     this.fetch = fetchImpl;
     this.readPage = readPage;
     this.readScraplingPage = readScraplingPage;
+    this.directories = approvedDirectories(env.ACQUISITION_DIRECTORY_FILE);
     this.admissionVersion = admissionVersion;
     this.providers = providers || createResearchProviders({ env, fetchImpl });
     this.feishu = feishu || new FeishuClient({ env, fetchImpl });
@@ -518,6 +520,9 @@ export class NativeAcquisition {
         status: 503,
       });
   }
+  directoryFor(input, country, metrics) {
+    return nextDirectory(this.directories, input, country, metrics);
+  }
   async discover(
     input,
     search,
@@ -535,6 +540,7 @@ export class NativeAcquisition {
     )
       throw Object.assign(new Error('搜索国家不在当前支持的市场范围内'), { status: 400 });
     this.ensureConfigured();
+    if (search.directory_id) return readDirectory(this.directories, search);
     const byUrl = identityVersion === acquisitionIdentityVersion;
     const known = byUrl
       ? []
@@ -1053,12 +1059,11 @@ export class NativeAcquisition {
     // Supplement failed or dynamically rendered pages, bounded to the same five URLs.
     while (!isBusinessDirectory()) {
       if (unified) {
-        if (
-          researchPages.size &&
-          [...failures].every((url) => /(?:^|\/)contact(?:-us)?\/?$/i.test(new URL(url).pathname))
-        )
-          break;
-        for (const original of failures) await recoverBrowser(original, 'missing_page_body');
+        for (const original of failures) {
+          if (researchPages.size && /(?:^|\/)contact(?:-us)?\/?$/i.test(new URL(original).pathname))
+            continue;
+          await recoverBrowser(original, 'missing_page_body');
+        }
         if (queue.length) {
           await readPlanned();
           continue;
@@ -1448,7 +1453,7 @@ export class NativeAcquisition {
         })
       )
         return await reviewThirdParty();
-      if (scopedIdentity && !review) {
+      if (scopedIdentity && !review && !item.directory_id) {
         const known = this.previouslyVerifiedSubject(page, item, op, researchTarget);
         if (known) {
           check();
@@ -1567,6 +1572,24 @@ export class NativeAcquisition {
           research.company_identity.status,
         ) &&
         research.company_identity.status !== 'identity_conflict';
+      if (
+        item.directory_id &&
+        (!research.actual_country ||
+          ![
+            research.company_identity?.name,
+            research.company_identity?.website_name,
+            ...(research.company_identity?.aliases || []),
+          ].some((name) => name && subjectName(name) === subjectName(item.directory_name)))
+      ) {
+        return this.store.complete(
+          op,
+          this.output(op, {
+            research,
+            outcome: 'review',
+            reason: '独立官网尚未核实该名录经营主体或实际经营国家',
+          }),
+        ).output;
+      }
       const hardMismatch =
         !(
           unified &&
@@ -1670,6 +1693,7 @@ export class NativeAcquisition {
           operation_id: id,
           source_url: item.source_url,
           source_kind: item.source_kind || 'website',
+          ...(item.directory_id ? { directory_id: item.directory_id } : {}),
           name: research.company_identity.name,
           registration,
           ...(op.content_key && registration ? { content_key: op.content_key } : {}),

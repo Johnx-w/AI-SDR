@@ -104,6 +104,7 @@ export class BatchJobs {
     discover,
     research,
     status,
+    directoryFor,
     discoveryReady,
     operationProgress,
     readLeads,
@@ -137,6 +138,7 @@ export class BatchJobs {
     this.discover = discover;
     this.research = research;
     this.remoteStatus = status;
+    this.directoryFor = directoryFor;
     this.discoveryReady = discoveryReady;
     this.operationProgress = operationProgress;
     this.readLeads = readLeads;
@@ -494,7 +496,11 @@ export class BatchJobs {
             planKey,
             Math.max(
               0,
-              job.cursor - (job.pendingSearch && !job.pendingSearch.searchRegion ? 1 : 0),
+              job.cursor -
+                ((job.nextKeyword || job.pendingSearch) &&
+                !(job.nextKeyword || job.pendingSearch).searchRegion
+                  ? 1
+                  : 0),
             ),
             JSON.stringify(job.queue),
           );
@@ -668,7 +674,7 @@ export class BatchJobs {
       const revision = job.sourceControlRevision || 0;
       const resumePending = job.status === 'partial' && job.reason === 'paid_uncertain';
       if (job.status !== 'paused' && !resumePending)
-        throw fail(409, '只有暂停或等待对账的任务可以继续');
+        throw fail(409, '只有暂停任务或等待对账的任务可以继续');
       if (resumePending && this.blockingJob(job.input, job.scheduleId))
         throw fail(409, '请等待当前获客任务结束');
       if (job.scope !== this.scope) throw fail(409, '任务所属客户库已变化，请切回原客户库再继续');
@@ -966,10 +972,10 @@ export class BatchJobs {
       if (output.collection_gaps) acceptedRow.collection_gaps = output.collection_gaps;
       if (output.research_trace) acceptedRow.research_trace = output.research_trace;
       if (written) acceptedRow.stored = true;
-      const unresolved = output?.paid_requests?.filter(({ status }) =>
-        ['pending', 'unknown'].includes(status),
+      const requestIssues = output?.paid_requests?.filter(({ status }) =>
+        ['pending', 'unknown', 'failed'].includes(status),
       );
-      if (unresolved?.length) acceptedRow.paid_requests = unresolved;
+      if (requestIssues?.length) acceptedRow.paid_requests = requestIssues;
       if (output.web_usage && (job.batch || output.web_usage.web_extract_calls))
         acceptedRow.web_usage = output.web_usage;
       const metric = job.searchStats?.find((entry) => entry.id === item.search_id);
@@ -1098,6 +1104,7 @@ export class BatchJobs {
           };
           let search =
             j.pendingSearch ||
+            j.nextKeyword ||
             unusedSearch(regionalSearchAfter(j)) ||
             (batch && productiveSearch(j, plan, unusedSearch));
           // Revisit a query only when excluded domains have changed. This can
@@ -1110,6 +1117,18 @@ export class BatchJobs {
             return;
           }
           j.searchStats ||= [];
+          if (batch && !j.pendingSearch) {
+            const directory = this.directoryFor?.(j.input, search.country, j.searchStats);
+            if (directory) {
+              j.nextKeyword = search;
+              search = {
+                country: search.country,
+                query: directory,
+                source_kind: 'directory',
+                directory_id: directory,
+              };
+            } else delete j.nextKeyword;
+          }
           const previous =
             batch &&
             j.pendingSearch &&
@@ -1123,6 +1142,7 @@ export class BatchJobs {
             : {
                 id: `${j.id}:search:${j.searches}`,
                 query: search.query,
+                ...(search.directory_id ? { directory_id: search.directory_id } : {}),
                 country: search.country,
                 ...(batch ? { batch: j.batch.number, language: search.language || 'en' } : {}),
                 ...(search.searchRegion ? { searchRegion: search.searchRegion } : {}),
@@ -1170,6 +1190,12 @@ export class BatchJobs {
                 ? error.message
                 : '本次搜索未取得结果';
             metric.completedAt = new Date(this.now()).toISOString();
+            if (search.directory_id) {
+              metric.error = '名录读取失败，本市场继续关键词搜索';
+              j.pendingSearch = null;
+              checkpoint(j);
+              continue;
+            }
             if (
               metric.discoveryRequestId &&
               ['ACQUISITION_PAID_FAILED', 'ACQUISITION_PAID_UNKNOWN'].includes(error.code)
@@ -1223,7 +1249,11 @@ export class BatchJobs {
           }
           for (const c of found.candidates || []) {
             const domain = domainKey(c.source_url);
-            const candidate = j.identityVersion ? acquisitionUrl(c.source_url) : domain;
+            const urlKey = j.identityVersion ? acquisitionUrl(c.source_url) : domain;
+            const candidate =
+              c.directory_id && urlKey
+                ? JSON.stringify([c.directory_id, c.directory_name, urlKey])
+                : urlKey;
             if (candidate && !j.seen.includes(candidate)) {
               if (!j.seen.includes(candidate)) j.seen.push(candidate);
               j.queue.push({

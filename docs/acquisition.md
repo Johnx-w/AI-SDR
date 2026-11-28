@@ -131,3 +131,45 @@
 `server/data/geography.json` 为 [Countries States Cities Database](https://github.com/dr5hn/countries-states-cities-database) 名称与代码的派生子集，来源提交 `d345fcf530996528b598f17c827f15c5c246cd25`，2026-10-19 获取；派生数据按 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供，全文见 `server/data/GEOGRAPHY-LICENSE.txt`。原城市参考不参与当前选择器。
 
 英国地区依据 [ONS 2025 年 1 月 ITL 1 数据](https://geoportal.statistics.gov.uk/datasets/a1c258da2f404f93ad43b98d04a3c726_0/explore)，主来源采用 [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/)。这里保留既有数据的来源和许可，不宣称重新核实最新行政区划。
+
+## 按市场读取获准名录
+
+单国任务先处理本国与品类相符的已启用来源。所有国家按子市场使用同一入口。每个名录每轮最多读取一次，条目耗尽、来源故障或预算用尽后继续本市场的关键词搜索。名录候选须从独立官网确认名称、实际国家及经营证据。来源名称错绑及无官网记入待核实。多门店、跨来源和关键词命中按现有主体规则唯一入库。品牌展厅仅作隔离试点。
+
+服务进程可设置 `ACQUISITION_DIRECTORY_FILE` 为运营方提供的本地 JSON 快照路径。配置或许可变更后重新启动服务。文件上限 4 MiB，每来源的 `budget` 是允许检查的原始行数，另有 200 行硬上限。仅允许使用授权包含的字段。单个合成配置示例：
+
+```json
+{
+  "sources": [
+    {
+      "id": "synthetic-au",
+      "country": "Australia",
+      "enabled": true,
+      "permission": "approved",
+      "permission_reference": "自制 QA 样本",
+      "products": ["roller blinds"],
+      "roles": ["retailer", "retail_manufacturer"],
+      "budget": 12,
+      "entries": [
+        {
+          "role": "retailer",
+          "name": "Example Blinds Pty Ltd",
+          "website": "https://blinds.example.org"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`permission_reference` 记录授权依据，启用前由来源负责人核对授权范围及有效性。缺少实际授权文件时保持关闭。经营角色仅用于来源筛选，留存候选名称、官网与来源标识。实际客户归属取自独立官网。
+
+| 筛选栏市场                                                                         | 发现来源及本次启用状态                                                       |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| AU                                                                                 | WSAA 零售与零售制造；待书面许可，仅验证合成快照。Luxaflex 门店另行隔离验证。 |
+| GB                                                                                 | BBSA；待适用商用许可，仅验证合成快照。                                       |
+| DE                                                                                 | BVRS 候选，未授权启用。                                                      |
+| JP                                                                                 | 室内装饰行业协会候选，未授权启用。                                           |
+| US、CA、SG、MY、NZ、TH、VN、AE、ZA、GH、PH、PL、NL、IT、BE、BR、CL、AR、CO、MX、KR | 每个市场当前均无已启用名录，继续关键词搜索。                                 |
+
+[WSAA 使用条款](https://www.wsaa.au/terms-and-conditions) · [BBSA 使用条款](https://bbsa.org.uk/terms-of-use/) · [Luxaflex 使用条款](https://www.luxaflex.com.au/disclaimer)

@@ -190,6 +190,7 @@ export function createApp({
       path: env.BATCH_DB_PATH || ':memory:',
       provider: provider.info.provider,
       scope: acquisitionScope(),
+      directoryFor: (...args) => provider.directoryFor(...args),
       discover: (...args) => provider.discover(...args),
       research: (...args) => provider.research(...args),
       status: (id) => provider.status(id),
