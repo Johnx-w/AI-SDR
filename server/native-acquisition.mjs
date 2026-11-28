@@ -6,6 +6,7 @@ import { canonicalJson, researchCacheKey } from './research-reuse.mjs';
 import {
   acquisitionIdentityVersion,
   acquisitionUrl,
+  discoveryUrlKey,
   identityIntegrityCode,
   subjectName,
   verifiedRegistration,
@@ -201,9 +202,10 @@ function profileWebsite(result) {
     )
       continue;
     for (const link of line.matchAll(
-      /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[a-z0-9_~%/-]*)?/gi,
+      /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#][^\s,;()<>"']*)?/gi,
     )) {
-      const other = websiteUrl(/^https?:/i.test(link[0]) ? link[0] : 'https://' + link[0]);
+      const address = link[0].replace(/[.!]+$/, '');
+      const other = websiteUrl(/^https?:/i.test(address) ? address : 'https://' + address);
       if (!other || other.href !== site) return ambiguous;
     }
   }
@@ -231,7 +233,7 @@ export function selectWebsiteCandidates(
     const official = followProfileWebsites && profileWebsite(result);
     const url =
       official?.site ||
-      official?.profile ||
+      (official?.profile && companyWebsiteSourceUrl(result.url)) ||
       source.url ||
       (retainSupplierProfiles ? source.profileUrl : null);
     if (!url) {
@@ -239,9 +241,14 @@ export function selectWebsiteCandidates(
       continue;
     }
     const domain = domainKey(url.href);
-    const candidateKey = byUrl ? acquisitionUrl(url.href) : domain;
+    const profileUrl = official?.site ? result.url : undefined;
+    const candidateKey = byUrl ? discoveryUrlKey(url.href, profileUrl) : domain;
     if (known.has(candidateKey)) {
-      skipped.push({ domain, url: url.href });
+      skipped.push({
+        domain,
+        url: url.href,
+        ...(profileUrl ? { discovery_profile_url: profileUrl } : {}),
+      });
       continue;
     }
     if (seen.has(candidateKey)) continue;
@@ -2204,12 +2211,14 @@ export class NativeAcquisition {
           }),
         )
         .catch(() => null);
+      if (lookup?.status === 'failed' || (lookup?.status === 'completed' && lookup.response)) {
+        if (Number.isInteger(lookup.http_status)) entry.http_status = lookup.http_status;
+        if (lookup.upstream_request_id) entry.upstream_request_id = lookup.upstream_request_id;
+      }
       if (lookup?.status === 'completed' && lookup.response) {
         this.confirmPaidRequest(op, entry, lookup.response);
       } else if (lookup?.status === 'failed') {
         entry.status = 'failed';
-        if (Number.isInteger(lookup.http_status)) entry.http_status = lookup.http_status;
-        if (lookup.upstream_request_id) entry.upstream_request_id = lookup.upstream_request_id;
         if (entry.http_status === 402) entry.error_category = 'insufficient_balance';
         this.store.save(op);
       } else {

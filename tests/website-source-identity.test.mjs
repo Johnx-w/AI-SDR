@@ -25,6 +25,14 @@ test('美国企业档案的明确官网进入核验，其他主体和不明确�
       "Oak Curtains's official website is https://one.example.org\nOak Curtains's official website is https://two.example.org",
     ],
     ['Pine Shades', "Pine Shades's official website is https://www.linkedin.com"],
+    [
+      'Ash Shades',
+      "Ash Shades's official website is https://ash.example.org/us\nOr https://ash.example.org/us?company=other",
+    ],
+    [
+      'Birch LLC',
+      "Birch LLC's official website is https://birch.example.org, but this is no longer correct.",
+    ],
   ].map(([title, content], i) => ({
     title,
     content,

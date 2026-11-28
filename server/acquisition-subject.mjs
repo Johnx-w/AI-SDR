@@ -16,6 +16,12 @@ export function acquisitionUrl(value) {
   }
 }
 
+// A directory claim and a direct hit at the same URL need separate ownership checks.
+export function discoveryUrlKey(url, profile) {
+  const destination = acquisitionUrl(url);
+  return profile ? JSON.stringify([acquisitionUrl(profile), destination]) : destination;
+}
+
 export const subjectName = (value) =>
   String(value || '')
     .normalize('NFKC')

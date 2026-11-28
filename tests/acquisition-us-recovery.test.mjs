@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NativeAcquisition } from '../server/native-acquisition.mjs';
 import { withApp } from './helpers/http.mjs';
@@ -223,6 +224,102 @@ test('档案指向名称不同的官网时保留官网核验记录并等待人�
 });
 
 const direct = ({ name, url }) => ({ title: name, url });
+
+test('有歧义的电商平台来源计入过滤', async (t) => {
+  const h = isolation(t, () => ({
+    items: [
+      {
+        ...profile('ash', 'Ash LLC', "Ash Inc.'s official website is " + fir.url),
+        url: 'https://mydeal.com.au/company/ash',
+      },
+      direct(pine),
+    ],
+  }));
+  await h.open(async (api) => {
+    const job = await settled(api, await start(api, 1, 1));
+    assert.equal(job.searchStats[0].filtered, 1);
+    assert.equal(job.researched, 1);
+    assert.equal(job.inserted, 1);
+  });
+});
+
+test('已保存 402 而尚未派发回退时重启，从原查询派发一次 DeepSeek', async (t) => {
+  const h = isolation(t, (call, calls) =>
+    calls.length === 1 ? { status: 402 } : { items: [direct(pine)] },
+  );
+  const saved = h.env.BATCH_DB_PATH + '.checkpoint';
+  let jobId;
+  await h.open(async (api, native) => {
+    const save = native.store.save.bind(native.store);
+    native.store.save = (op) => {
+      const result = save(op);
+      if (
+        Object.values(op.paid_requests || {}).some(
+          (r) => r.provider === 'anysearch' && r.status === 'failed' && r.http_status === 402,
+        )
+      ) {
+        // Snapshot the durable transaction at the exact cut, before fallback dispatch.
+        const db = new DatabaseSync(h.env.BATCH_DB_PATH);
+        try {
+          db.prepare('VACUUM INTO ?').run(saved);
+        } finally {
+          db.close();
+        }
+        throw Error('simulated process exit');
+      }
+      return result;
+    };
+    jobId = await start(api, 1, 1);
+    await settled(api, jobId);
+    assert.equal(h.calls.length, 1);
+  });
+  h.env.BATCH_DB_PATH = saved;
+  await h.open(async (api) => {
+    const url = api + '/acquisition/jobs/' + jobId;
+    // Startup automatically resumes interrupted jobs. A manual resume races that worker.
+    let job;
+    for (let i = 0; i < 300; i++) {
+      job = await (await fetch(url)).json();
+      if (['completed', 'partial', 'failed'].includes(job.status)) break;
+      await delay(10);
+    }
+    assert.equal(job.inserted, 1);
+    assert.deepEqual(
+      h.calls.map((c) => c.provider),
+      ['anysearch', 'deepseek'],
+    );
+    assert.equal(h.calls[0].query, h.calls[1].query);
+    assert.deepEqual(
+      job.searchStats[0].paid_requests.map((r) => r.id),
+      h.calls.map((c) => c.id),
+    );
+    assert.equal((await (await fetch(api + '/leads/real/list')).json()).leads[0].name, pine.name);
+  });
+});
+
+test('错误档案归属和同网址的直接官网命中分别核验', async (t) => {
+  const claim = profile(
+    'fir',
+    'Fir Screens Inc.',
+    "Fir Screens Inc.'s official website is " + fir.url,
+  );
+  const h = isolation(t, (_, calls) => ({
+    items:
+      calls.length === 1
+        ? [claim, direct(fir)]
+        : [profile('birch', 'Birch LLC', "Birch Inc.'s official website is " + elm.url)],
+  }));
+  await h.open(async (api) => {
+    const job = await settled(api, await start(api, 1, 2));
+    assert.equal(job.inserted, 1);
+    assert.deepEqual(
+      job.rows.map((x) => x.result),
+      ['review', 'inserted'],
+    );
+    assert.equal(h.calls.length, 1);
+    assert.equal((await (await fetch(api + '/leads/real/list')).json()).leads[0].name, fir.name);
+  });
+});
 const post = (url, body = {}) =>
   fetch(url, {
     method: 'POST',
@@ -305,13 +402,25 @@ test('千家仅获客任务跨批次、暂停重启沿用回退，双路额度�
     const { leads } = await (await fetch(api + '/leads/real/list')).json();
     const ids = job.rows.filter((row) => row.inserted_new).map((row) => row.record_id);
     assert.deepEqual(ids.sort(), leads.map((l) => l.id).sort());
-    assert.equal(new Set(ids).size, 3);
-    for (const l of leads)
+    assert.deepEqual(
+      leads.map((l) => [l.name, l.website]).sort(),
+      sites.map((s) => [s.name, s.url]).sort(),
+    );
+    for (const s of sites) {
+      const record = leads.find((l) => l.website === s.url);
+      const { lead } = await (await fetch(api + '/leads/real/' + record.id)).json();
+      assert.equal(lead.market, 'United States');
       assert.ok(
-        (await (await fetch(api + '/leads/real/' + l.id)).json()).lead.facts.some(
-          (f) => f.field === 'company_name' && f.snapshot_id,
+        lead.facts.some(
+          (f) =>
+            f.field === 'company_name' &&
+            f.value === s.name &&
+            f.source_url === s.url &&
+            f.quote === evidenceText(s) &&
+            f.snapshot_id,
         ),
       );
+    }
     assert.equal(job.input.auto_first_touch, false);
     assert.equal(job.input.auto_follow_up, false);
     t.diagnostic(
@@ -357,7 +466,12 @@ test('同词回退应答丢失后仅凭原编号对账并处理返回候选', as
     const lookups = [];
     native.providers.web.reconcile = async ({ id }) => {
       lookups.push(id);
-      return { status: 'completed', response: { results: [direct(elm)], usage: { credits: 1 } } };
+      return {
+        status: 'completed',
+        http_status: 200,
+        upstream_request_id: 'restored-receipt',
+        response: { results: [direct(elm)], usage: { credits: 1 } },
+      };
     };
     assert.equal((await post(url + '/resume')).status, 200);
     const job = await settled(api, id);
@@ -367,7 +481,11 @@ test('同词回退应答丢失后仅凭原编号对账并处理返回候选', as
     );
     assert.deepEqual(lookups, [h.calls[1].id]);
     assert.equal(h.calls.length, 3);
-    assert.equal(job.searchStats[0].paid_requests[1].status, 'completed');
+    const receipt = job.searchStats[0].paid_requests[1];
+    assert.deepEqual(
+      [receipt.status, receipt.http_status, receipt.upstream_request_id, receipt.usage],
+      ['completed', 200, 'restored-receipt', { credits: 1 }],
+    );
     assert.equal((await (await fetch(api + '/leads/real/list')).json()).leads[0].name, elm.name);
   });
 });

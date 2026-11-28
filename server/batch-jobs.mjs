@@ -16,7 +16,7 @@ import { validateCountryScope } from './search-target.mjs';
 import { acquisitionCountryNames, WORLDWIDE_COUNTRY } from '../src/domain/country-catalog.ts';
 import { websiteAdmissionVersion } from './customer-eligibility.mjs';
 import {
-  acquisitionUrl,
+  discoveryUrlKey,
   identityIntegrityCode,
   identityIntegrityMessage,
 } from './acquisition-subject.mjs';
@@ -450,7 +450,9 @@ export class BatchJobs {
       queue,
       carriedCandidates: queue.length,
       seen: queue.map((item) =>
-        this.identityVersion ? acquisitionUrl(item.source_url) : item.domain,
+        this.identityVersion
+          ? discoveryUrlKey(item.source_url, item.discovery_profile_url)
+          : item.domain,
       ),
       skippedDomains: [],
       rows: [],
@@ -1377,7 +1379,9 @@ export class BatchJobs {
           j.status = fresh.status;
           for (const c of found.skipped_existing || []) {
             metric.duplicates++;
-            const d = j.identityVersion ? acquisitionUrl(c.url) : domainKey(c.url);
+            const d = j.identityVersion
+              ? discoveryUrlKey(c.url, c.discovery_profile_url)
+              : domainKey(c.url);
             if (d && !j.skippedDomains.includes(d)) {
               j.skippedDomains.push(d);
               j.skipped++;
@@ -1385,7 +1389,9 @@ export class BatchJobs {
           }
           for (const c of found.candidates || []) {
             const domain = domainKey(c.source_url);
-            const urlKey = j.identityVersion ? acquisitionUrl(c.source_url) : domain;
+            const urlKey = j.identityVersion
+              ? discoveryUrlKey(c.source_url, c.discovery_profile_url)
+              : domain;
             const candidate =
               c.directory_id && urlKey
                 ? JSON.stringify([c.directory_id, c.directory_name, urlKey])
@@ -1409,7 +1415,11 @@ export class BatchJobs {
           // Give the domains just returned by search priority in its bounded exclusion list.
           const repeated = new Set(
             (found.skipped_existing || [])
-              .map((c) => (j.identityVersion ? acquisitionUrl(c.url) : domainKey(c.url)))
+              .map((c) =>
+                j.identityVersion
+                  ? discoveryUrlKey(c.url, c.discovery_profile_url)
+                  : domainKey(c.url),
+              )
               .filter(Boolean),
           );
           if (repeated.size)
