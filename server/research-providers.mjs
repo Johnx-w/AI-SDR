@@ -90,6 +90,8 @@ export function addModelTokens(usage, response) {
 export function createResearchProviders({ env = {}, fetchImpl = fetch, onResponseHeaders } = {}) {
   const config = researchProviderConfig(env);
   const webLane = requestLane();
+  const anySearchLane = requestLane();
+  const anySearchKey = env.ANYSEARCH_API_KEY?.trim();
   const modelLane =
     config.web.baseUrl &&
     config.model.baseUrl &&
@@ -160,6 +162,43 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
     return config.web.provider === 'tavily' ? data : normalizeWebResults(data, label);
   };
   return {
+    anySearch: {
+      provider: 'anysearch',
+      configured: Boolean(anySearchKey),
+      async search(body, { requestId } = {}) {
+        if (!anySearchKey) throw fail('AnySearch 连接配置不完整', 503);
+        const response = await call(
+          anySearchLane,
+          'https://api.anysearch.com/v1/search',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: 'Bearer ' + anySearchKey,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              query: body.query,
+              max_results: Math.min(body.max_results, 20),
+              content_types: ['web'],
+            }),
+          },
+          20000,
+          'AnySearch',
+          requestId,
+        );
+        const results = response?.data?.results;
+        if (response?.code !== 0 || !Array.isArray(results)) throw fail('AnySearch 未返回有效结果');
+        return normalizeWebResults(
+          {
+            results: results.map((row) => ({
+              ...row,
+              content: row?.snippet || row?.content,
+            })),
+          },
+          'AnySearch',
+        );
+      },
+    },
     web: {
       provider: config.web.provider,
       search: async (body, { requestId } = {}) => {

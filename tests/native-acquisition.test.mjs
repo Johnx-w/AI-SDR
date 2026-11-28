@@ -1214,6 +1214,107 @@ for (const [fault, category, status] of [
     });
   });
 
+test('美国窗饰试点按实际检索供应商记账，只有 402 回退且重放不重复请求', async () => {
+  const site = 'https://pilot-window-shades.example.org/';
+  const dispatches = [];
+  let fault;
+  const native = new NativeAcquisition({
+    feishu: { records: async () => [] },
+    env: {
+      ...env,
+      WEB_SEARCH_PROVIDER: 'deepseek',
+      WEB_SEARCH_API_KEY: 'deepseek-test',
+      ANYSEARCH_API_KEY: 'anysearch-test',
+    },
+    fetchImpl: async (url, options) => {
+      const anySearch = url === 'https://api.anysearch.com/v1/search';
+      const { query } = JSON.parse(options.body);
+      assert.equal(
+        options.headers.Authorization,
+        anySearch ? 'Bearer anysearch-test' : 'Bearer deepseek-test',
+      );
+      dispatches.push([
+        anySearch ? 'anysearch' : 'deepseek',
+        query,
+        options.headers['X-Client-Request-Id'],
+      ]);
+      if (anySearch && fault)
+        return new Response('private upstream body', {
+          status: fault,
+          headers: { 'x-request-id': 'supplier-id' },
+        });
+      return Response.json(
+        anySearch
+          ? {
+              code: 0,
+              data: {
+                results: [
+                  { url: site, title: 'Window Shade Supply', snippet: 'Commercial shades' },
+                ],
+              },
+            }
+          : { results: [{ url: site, title: 'Window Shade Supply' }] },
+      );
+    },
+  });
+  try {
+    const discover = (id, country = 'United States') =>
+      native.discover(
+        { ...input, country },
+        {
+          country: country === 'worldwide' ? 'United States' : country,
+          query: 'commercial roller shades ' + id,
+        },
+        [],
+        {
+          discoveryRequestId: id,
+        },
+      );
+    const primary = await discover('primary');
+    assert.equal(primary.source, 'anysearch');
+    assert.equal(primary.candidates[0].source_url, site);
+    assert.deepEqual(
+      primary.paid_requests.map(({ provider, status }) => [provider, status]),
+      [['anysearch', 'completed']],
+    );
+    fault = 402;
+    const recovered = await discover('fallback');
+    assert.equal(recovered.source, 'deepseek');
+    assert.deepEqual(
+      recovered.paid_requests.map(({ provider, status, http_status }) => [
+        provider,
+        status,
+        http_status,
+      ]),
+      [
+        ['anysearch', 'failed', 402],
+        ['deepseek', 'completed', 200],
+      ],
+    );
+    assert.equal(recovered.paid_requests[0].upstream_request_id, 'supplier-id');
+    assert.notEqual(recovered.paid_requests[0].id, recovered.paid_requests[1].id);
+    assert.deepEqual(await discover('fallback'), recovered);
+    const interrupted = native.store.get('fallback');
+    interrupted.paid_requests[recovered.paid_requests[0].id].status = 'pending';
+    native.store.save(interrupted);
+    assert.equal(await native.discoveryReady('fallback'), true);
+    assert.deepEqual(await discover('fallback'), recovered);
+    fault = 503;
+    await assert.rejects(discover('unknown'), { code: 'ACQUISITION_PAID_UNKNOWN' });
+    assert.equal(await native.discoveryReady('unknown'), false);
+    await assert.rejects(discover('unknown'), { code: 'ACQUISITION_PAID_UNKNOWN' });
+    assert.equal((await discover('canada', 'Canada')).source, 'deepseek');
+    assert.equal((await discover('worldwide', 'worldwide')).source, 'deepseek');
+    assert.deepEqual(
+      dispatches.map(([provider]) => provider),
+      ['anysearch', 'anysearch', 'deepseek', 'anysearch', 'deepseek', 'deepseek'],
+    );
+    assert.equal(dispatches[1][1], dispatches[2][1]);
+  } finally {
+    native.close();
+  }
+});
+
 test('直读已取得经营原文时不为无关缺页追加浏览器', async () => {
   const fixture = officialSitesFixture({ webResults: ({ atlas, beacon }) => [atlas, beacon] });
   const visits = [];

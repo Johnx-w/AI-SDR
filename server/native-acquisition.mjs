@@ -564,19 +564,35 @@ export class NativeAcquisition {
       auto_parameters: false,
       exclude_domains: byUrl ? [] : excluded.slice(-150),
     };
-    let data, requests;
-    if (discoveryRequestId) {
-      const { operation } = this.store.begin(discoveryRequestId, { request });
-      data = await this.paidRequest(
-        operation,
-        'web_search',
-        this.providers.web,
-        request,
-        null,
-        (id) => this.providers.web.search(request, { requestId: id }),
-      );
-      requests = paidRequestSummaries(operation);
-    } else data = await this.providers.web.search(request);
+    const { anySearch, web } = this.providers;
+    const op = discoveryRequestId && this.store.begin(discoveryRequestId, { request }).operation;
+    const firstRequest = Object.values(op?.paid_requests || {})[0];
+    const useAnySearch = firstRequest
+      ? firstRequest.provider === 'anysearch'
+      : input.country === 'United States' && web.provider === 'deepseek' && anySearch?.configured;
+    let provider = useAnySearch ? anySearch : web;
+    const send = (service) =>
+      op
+        ? this.paidRequest(op, 'web_search', service, request, null, (id) =>
+            service.search(request, { requestId: id }),
+          )
+        : service.search(request);
+    let data;
+    try {
+      try {
+        data = await send(provider);
+      } catch (error) {
+        const quotaRejected = error.paidRequest
+          ? error.paidRequest.status === 'failed' && error.paidRequest.http_status === 402
+          : error.upstreamStatus === 402;
+        if (!useAnySearch || web.provider !== 'deepseek' || !quotaRejected) throw error;
+        provider = web;
+        data = await send(provider);
+      }
+    } catch (error) {
+      if (op && error.paidRequest) error.paidRequests = paidRequestSummaries(op);
+      throw error;
+    }
     const selected = selectWebsiteCandidates(
       data.results,
       excluded,
@@ -598,8 +614,8 @@ export class NativeAcquisition {
     const result = {
       ...selected,
       stage: 'select',
-      source: this.providers.web.provider,
-      paid_requests: requests,
+      source: provider.provider,
+      paid_requests: op ? paidRequestSummaries(op) : undefined,
       usage: data.usage,
     };
     return result;
@@ -1997,8 +2013,22 @@ export class NativeAcquisition {
   async reconcilePaidRequests(op, { deferExternal = false } = {}) {
     for (const entry of Object.values(op.paid_requests || {})) {
       if (!['pending', 'unknown'].includes(entry.status)) continue;
-      const service = entry.kind.startsWith('model_') ? this.providers.model : this.providers.web;
-      if (entry.provider !== service.provider) {
+      if (
+        entry.kind === 'web_search' &&
+        entry.provider === 'anysearch' &&
+        entry.http_status === 402
+      ) {
+        entry.status = 'failed';
+        entry.error_category = 'insufficient_balance';
+        this.store.save(op);
+        continue;
+      }
+      const service = entry.kind.startsWith('model_')
+        ? this.providers.model
+        : entry.provider === 'anysearch'
+          ? this.providers.anySearch
+          : this.providers.web;
+      if (entry.provider !== service?.provider) {
         if (deferExternal && entry.kind === 'web_extract') continue;
         return false;
       }

@@ -1297,7 +1297,7 @@ export class BatchJobs {
             });
           } catch (error) {
             metric.status = error.code === 'ACQUISITION_PAID_UNKNOWN' ? 'uncertain' : 'failed';
-            if (error.paidRequest) metric.paid_requests = [error.paidRequest];
+            if (error.paidRequest) metric.paid_requests = error.paidRequests || [error.paidRequest];
             metric.error =
               error.status || error.code?.startsWith('ACQUISITION_PAID')
                 ? error.message
