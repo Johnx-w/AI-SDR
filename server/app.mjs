@@ -194,6 +194,7 @@ export function createApp({
       research: (...args) => provider.research(...args),
       status: (id) => provider.status(id),
       discoveryReady: (id) => provider.discoveryReady(id),
+      operationProgress: (id) => provider.operationProgress(id),
       identityVersion: provider.identityVersion,
       mapComparisonEnabled: provider.mapComparisonEnabled,
       assertAutomaticIdentityIntegrity: () => provider.assertAutomaticIdentityIntegrity(),
@@ -218,6 +219,7 @@ export function createApp({
     return {
       ...snapshot,
       ...totals,
+
       ...(job.batch && progressId && job.scope === acquisitionScope()
         ? { currentProgress: provider.operationProgress(progressId) }
         : {}),

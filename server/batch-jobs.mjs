@@ -177,6 +177,7 @@ export class BatchJobs {
     research,
     status,
     discoveryReady,
+    operationProgress,
     readLeads,
     readLead,
     readAcquisitionCaptures = () => [],
@@ -210,6 +211,7 @@ export class BatchJobs {
     this.research = research;
     this.remoteStatus = status;
     this.discoveryReady = discoveryReady;
+    this.operationProgress = operationProgress;
     this.readLeads = readLeads;
     this.readLead = readLead;
     this.readAcquisitionCaptures = readAcquisitionCaptures;
@@ -572,13 +574,18 @@ export class BatchJobs {
             JSON.stringify(job.queue),
           );
       }
-      job.reason = reason;
+      const awaiting =
+        ['exhausted', 'research_limit'].includes(reason) &&
+        (job.pendingCandidates?.length || job.searchStats?.some((metric) => metric.pendingQuery));
+      job.reason = awaiting ? 'paid_uncertain' : reason;
       job.status = reason === 'target_reached' ? 'completed' : 'partial';
       job.completedAt = new Date(this.now()).toISOString();
       job.queue = [];
-      job.seen = [];
-      job.skippedDomains = [];
-      job.searchSignatures = [];
+      if (!awaiting) {
+        job.seen = [];
+        job.skippedDomains = [];
+        job.searchSignatures = [];
+      }
       job.pendingSearch = null;
       job.current = null;
       this.save(job);
@@ -589,18 +596,65 @@ export class BatchJobs {
       throw error;
     }
   }
+  parkCandidate(job) {
+    (job.pendingCandidates ||= []).push({
+      item: job.current,
+      progress: this.operationProgress?.(job.current.operation_id),
+    });
+    job.current = null;
+    job.pending = 0;
+    delete job.collectionWait;
+  }
   async reconcile(job) {
+    if (
+      job.status === 'partial' &&
+      job.reason === 'paid_uncertain' &&
+      !job.current &&
+      !job.pendingSearch
+    ) {
+      for (const candidate of job.pendingCandidates || []) {
+        const result = await this.remoteStatus(candidate.item.operation_id);
+        if (!result?.resumeSafe && !result?.settled) continue;
+        job.current = candidate.item;
+        job.pendingCandidates = job.pendingCandidates.filter((item) => item !== candidate);
+        this.save(job);
+        return;
+      }
+      for (const metric of job.searchStats) {
+        if (!metric.pendingQuery || !(await this.discoveryReady(metric.discoveryRequestId)))
+          continue;
+        job.pendingSearch = metric.pendingQuery;
+        job.pendingMetricId = metric.id;
+        this.save(job);
+        return;
+      }
+      throw fail(409, '供应商尚未确认原请求，未重新派发');
+    }
     if (job.batch && job.pendingSearch && this.discoveryReady) {
-      const id = job.searchStats.at(-1)?.discoveryRequestId;
+      const metric = job.pendingMetricId
+        ? job.searchStats.find((item) => item.id === job.pendingMetricId)
+        : job.searchStats.at(-1);
+      const id = metric?.discoveryRequestId;
       const retired =
         job.input.country === WORLDWIDE_COUNTRY &&
         !acquisitionCountryNames.includes(job.pendingSearch.country);
-      if ((!id && !retired) || (id && !(await this.discoveryReady(id))))
-        throw fail(409, '当前搜索请求结果待供应商核对，暂未开启下一次搜索');
+      if (!id && !retired) throw fail(409, '当前搜索缺少请求编号，等待核对');
+      if (id && !(await this.discoveryReady(id))) {
+        metric.pendingQuery = job.pendingSearch;
+        metric.status = 'uncertain';
+        job.pendingSearch = null;
+        delete job.pendingMetricId;
+        this.save(job);
+      }
     }
     if (!job.current) return;
     const result = await this.remoteStatus(job.current.operation_id);
     if (job.batch && (result?.resumeSafe || result?.missing)) return;
+    if (job.batch && result?.paidUnknown) {
+      this.parkCandidate(job);
+      this.save(job);
+      return;
+    }
     if (!result?.settled)
       throw fail(
         409,
@@ -687,7 +741,11 @@ export class BatchJobs {
       if (job.sourceDeletedAt) throw fail(409, '来源任务已删除，不能继续');
       if (automatic && job.manualPaused) return job;
       const revision = job.sourceControlRevision || 0;
-      if (job.status !== 'paused') throw fail(409, '只有暂停任务可以继续');
+      const resumePending = job.status === 'partial' && job.reason === 'paid_uncertain';
+      if (job.status !== 'paused' && !resumePending)
+        throw fail(409, '只有暂停或等待对账的任务可以继续');
+      if (resumePending && this.blockingJob(job.input, job.scheduleId))
+        throw fail(409, '请等待当前获客任务结束');
       if (job.scope !== this.scope) throw fail(409, '任务所属客户库已变化，请切回原客户库再继续');
       if (!['web', 'tavily_web', undefined].includes(job.input.acquisition_channel))
         throw fail(409, '该获客渠道已停用');
@@ -717,6 +775,9 @@ export class BatchJobs {
           job.cursor = 0;
         }
       }
+      if (resumePending && this.blockingJob(job.input, job.scheduleId))
+        throw fail(409, '请等待当前获客任务结束');
+      delete job.completedAt;
       job.status = job.stopRequested ? 'stopping' : 'running';
       job.reason = '';
       job.manualPaused = false;
@@ -777,7 +838,7 @@ export class BatchJobs {
         latest.current?.operation_id !== job.current.operation_id
       )
         return;
-      if (latest.batch && (result?.resumeSafe || result?.missing)) {
+      if (latest.batch && (result?.resumeSafe || result?.missing || result?.paidUnknown)) {
         await this.resume(job.id, { automatic: true });
         return;
       }
@@ -1157,7 +1218,12 @@ export class BatchJobs {
               ? mapDiscoveryContext(j)
               : undefined;
           j.searchStats ||= [];
-          const previous = batch && j.pendingSearch && j.searchStats.at(-1);
+          const previous =
+            batch &&
+            j.pendingSearch &&
+            (j.pendingMetricId
+              ? j.searchStats.find((metric) => metric.id === j.pendingMetricId)
+              : j.searchStats.at(-1));
           if (!previous?.discoveryRequestId) j.searches++;
           j.pendingSearch = search;
           const metric = previous?.discoveryRequestId
@@ -1192,6 +1258,7 @@ export class BatchJobs {
             j.searchStats.push(metric);
           }
           metric.status = 'running';
+          delete metric.pendingQuery;
           delete metric.error;
           if (mapsContext) {
             mapsContext.beforeRequest = (attempts) => {
@@ -1212,13 +1279,19 @@ export class BatchJobs {
             });
           } catch (error) {
             metric.status = error.code === 'ACQUISITION_PAID_UNKNOWN' ? 'uncertain' : 'failed';
+            if (error.paidRequest) metric.paid_requests = [error.paidRequest];
             metric.error =
               error.status || error.code?.startsWith('ACQUISITION_PAID')
                 ? error.message
                 : '本次搜索未取得结果';
             metric.completedAt = new Date(this.now()).toISOString();
-            if (metric.discoveryRequestId && error.code === 'ACQUISITION_PAID_FAILED') {
+            if (
+              metric.discoveryRequestId &&
+              ['ACQUISITION_PAID_FAILED', 'ACQUISITION_PAID_UNKNOWN'].includes(error.code)
+            ) {
+              if (metric.status === 'uncertain') metric.pendingQuery = search;
               j.pendingSearch = null;
+              delete j.pendingMetricId;
               checkpoint(j);
               continue;
             }
@@ -1228,6 +1301,8 @@ export class BatchJobs {
           metric.status = 'completed';
           metric.completedAt = new Date(this.now()).toISOString();
           metric.usage = found.usage || null;
+          if (metric.paid_requests) metric.paid_requests = found.paid_requests;
+          delete j.pendingMetricId;
           if (found.maps) {
             metric.maps = found.maps;
             if (
@@ -1353,6 +1428,11 @@ export class BatchJobs {
           stamp(j);
           await this.accept(j, output);
         } catch (error) {
+          if (batch && error.code === 'ACQUISITION_PAID_UNKNOWN') {
+            this.parkCandidate(j);
+            checkpoint(j);
+            continue;
+          }
           if (error.code === 'ACQUISITION_INTERRUPTED' && this.get(id).status === 'stopping') {
             this.finish(j, 'stopped');
             return;
@@ -1408,6 +1488,9 @@ export class BatchJobs {
             pendingSearch: undefined,
           }
         : {}),
+      pendingCandidates: summary
+        ? undefined
+        : job.pendingCandidates?.map(({ item, progress }) => ({ ...item, progress })),
       queue: undefined,
       seen: undefined,
       skippedDomains: undefined,

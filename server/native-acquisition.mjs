@@ -324,12 +324,27 @@ function webUsageCounter(operation) {
 }
 const paidRequestSummaries = (op) =>
   Object.values(op.paid_requests || {}).map(
-    ({ id, kind, provider, status, started_at, usage }) => ({
+    ({
       id,
       kind,
       provider,
       status,
       started_at,
+      usage,
+      duration_ms,
+      error_category,
+      http_status,
+      upstream_request_id,
+    }) => ({
+      id,
+      kind,
+      provider,
+      status,
+      started_at,
+      duration_ms,
+      error_category,
+      http_status,
+      upstream_request_id,
       ...(usage === undefined ? {} : { usage }),
     }),
   );
@@ -631,7 +646,7 @@ export class NativeAcquisition {
       auto_parameters: false,
       exclude_domains: byUrl ? [] : excluded.slice(-150),
     };
-    let data;
+    let data, requests;
     if (discoveryRequestId) {
       const { operation } = this.store.begin(discoveryRequestId, { request });
       data = await this.paidRequest(
@@ -642,6 +657,7 @@ export class NativeAcquisition {
         null,
         (id) => this.providers.web.search(request, { requestId: id }),
       );
+      requests = paidRequestSummaries(operation);
     } else data = await this.providers.web.search(request);
     const selected = selectWebsiteCandidates(
       data.results,
@@ -665,6 +681,7 @@ export class NativeAcquisition {
       ...selected,
       stage: 'select',
       source: this.providers.web.provider,
+      paid_requests: requests,
       usage: data.usage,
     };
     if (!paired) return result;
@@ -1944,8 +1961,10 @@ export class NativeAcquisition {
     const requests = (op.paid_requests ||= {});
     const previous = requests[key];
     if (previous?.status === 'completed') return previous.response;
-    if (previous?.status === 'failed') throw paidFailed();
-    if (previous) throw paidUnknown();
+    if (previous)
+      throw Object.assign(previous.status === 'failed' ? paidFailed() : paidUnknown(), {
+        paidRequest: paidRequestSummaries(op).find((entry) => entry.id === key),
+      });
     const entry = {
       id: key,
       kind,
@@ -1969,9 +1988,25 @@ export class NativeAcquisition {
       const knownFailure =
         error.upstreamStatus >= 400 && error.upstreamStatus < 500 && error.upstreamStatus !== 408;
       entry.status = knownFailure ? 'failed' : 'unknown';
+      entry.duration_ms = Math.max(0, Date.now() - Date.parse(entry.started_at));
+      entry.http_status = error.upstreamStatus;
+      entry.upstream_request_id = error.upstreamRequestId;
+      entry.error_category =
+        error.category ||
+        {
+          402: 'insufficient_balance',
+          408: 'timeout',
+          429: 'rate_limit',
+        }[entry.http_status] ||
+        (entry.http_status >= 500
+          ? 'server_error'
+          : knownFailure
+            ? 'http_rejection'
+            : 'response_unknown');
       this.store.save(op);
-      if (!knownFailure) throw paidUnknown();
-      throw paidFailed();
+      const summary = paidRequestSummaries(op).find(({ id }) => id === key);
+      console.warn('获客供应商请求', JSON.stringify({ operation_id: op.id, ...summary }));
+      throw Object.assign(knownFailure ? paidFailed() : paidUnknown(), { paidRequest: summary });
     }
     this.confirmPaidRequest(op, entry, response);
     return response;

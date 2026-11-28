@@ -1047,11 +1047,13 @@ test('付费模型应答丢失后继续只核对原请求，取回结果后收�
     });
     assert.equal(submit.status, 202);
     ({ id } = await submit.json());
-    const pending = await jobAt(jobs + '/' + id, 'paused');
-    assert.equal(pending.currentProgress.stage, 'research');
-    assert.equal(pending.currentProgress.research_usage.model_calls, 1);
+    const pending = await jobAt(jobs + '/' + id, 'partial');
+    assert.equal(pending.pendingCandidates[0].progress.stage, 'research');
+    assert.equal(pending.pendingCandidates[0].progress.research_usage.model_calls, 1);
     assert.equal(pending.remainingTarget, 1);
-    [request] = pending.currentProgress.requests.filter(({ status }) => status === 'unknown');
+    [request] = pending.pendingCandidates[0].progress.requests.filter(
+      ({ status }) => status === 'unknown',
+    );
     assert.equal(request.kind, 'model_extraction');
     assert.equal(request.id, sentRequestId);
     assert.equal(pending.rows.length, 0);
@@ -1060,8 +1062,8 @@ test('付费模型应答丢失后继续只核对原请求，取回结果后收�
   await withApp(options(), async (origin) => {
     const api = origin + '/api/v1';
     const url = api + '/acquisition/jobs/' + id;
-    const pending = await jobAt(url, 'paused');
-    assert.equal(pending.currentProgress.requests[0].id, request.id);
+    const pending = await jobAt(url, 'partial');
+    assert.equal(pending.pendingCandidates[0].progress.requests[0].id, request.id);
     assert.equal(extractionCalls, 1);
     remoteAvailable = true;
     await Promise.all([
@@ -1084,12 +1086,186 @@ test('付费模型应答丢失后继续只核对原请求，取回结果后收�
   });
 });
 
+test('独立查询在搜索应答丢失后仍能核实并收录两个经营主体', async () => {
+  const fixture = mapDiscoveryFixture({
+    webResults: ({ atlas, cedar, beacon }) => [atlas, cedar, beacon],
+  });
+  const requests = [];
+  const fetchImpl = async (url, options) => {
+    if (url === 'https://api.tavily.com/search') {
+      requests.push({
+        id: options.headers['X-Client-Request-Id'],
+        query: JSON.parse(options.body).query,
+      });
+      if (requests.length === 1)
+        throw Object.assign(new Error('socket closed'), { code: 'ECONNRESET' });
+    }
+    return fixture.app.fetchImpl(url, options);
+  };
+  const nativeImpl = new NativeAcquisition({
+    env,
+    fetchImpl,
+    readPage: fixture.app.nativeImpl.readPage,
+    readScraplingPage: fixture.app.nativeImpl.readScraplingPage,
+  });
+  await withApp({ env, fetchImpl, nativeImpl }, async (origin) => {
+    const api = origin + '/api/v1';
+    const result = await fetch(api + '/acquisition/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'independent-search' },
+      body: JSON.stringify({
+        ...input,
+        query_mode: 'auto',
+        product: 'roller blinds',
+        target_count: 2,
+        research_budget: 3,
+      }),
+    });
+    assert.equal(result.status, 202);
+    const { id } = await result.json();
+    let job;
+    for (let i = 0; i < 200; i++) {
+      job = await (await fetch(api + '/acquisition/jobs/' + id)).json();
+      if (job.status !== 'running') break;
+      await delay(10);
+    }
+    assert.equal(job.inserted, 2, JSON.stringify([job.status, job.reason, requests]));
+    assert.deepEqual(
+      (await (await fetch(api + '/leads/real/list')).json()).leads.map((l) => l.website).sort(),
+      [fixture.atlas, fixture.beacon],
+    );
+    assert.equal(job.rows.filter((row) => row.result === 'review').length, 1);
+    assert.equal(requests.length, 2);
+    assert.notEqual(requests[0].query, requests[1].query);
+    assert.notEqual(requests[0].id, requests[1].id);
+  });
+});
+
+for (const [fault, category, status] of [
+  [402, 'insufficient_balance', 'failed'],
+  [429, 'rate_limit', 'failed'],
+  [503, 'server_error', 'unknown'],
+  ['ECONNRESET', 'connection_interrupted', 'unknown'],
+  ['TimeoutError', 'timeout', 'unknown'],
+])
+  test('DeepSeek 搜索台账按实际响应分类 ' + fault, async () => {
+    const fixture = mapDiscoveryFixture();
+    const runtimeEnv = { ...env, WEB_SEARCH_PROVIDER: 'deepseek', WEB_SEARCH_API_KEY: 'fixture' };
+    const dispatches = [];
+    const fetchImpl = async (url, options) => {
+      if (url === 'https://api.deepseek.com/v1/tools/search') {
+        dispatches.push(options.headers['X-Client-Request-Id']);
+        if (dispatches.length === 1) {
+          if (typeof fault === 'number')
+            return new Response('private upstream body', {
+              status: fault,
+              headers: { 'x-request-id': 'supplier-01', 'retry-after': '0' },
+            });
+          if (fault === 'TimeoutError') throw new DOMException('private input', fault);
+          throw Object.assign(new TypeError('fetch failed'), { cause: { code: fault } });
+        }
+        return json({ results: [{ url: fixture.beacon, title: 'Beacon Shades Limited' }] });
+      }
+      return fixture.app.fetchImpl(url, options);
+    };
+    const nativeImpl = new NativeAcquisition({
+      env: runtimeEnv,
+      fetchImpl,
+      readPage: fixture.app.nativeImpl.readPage,
+    });
+    await withApp({ env: runtimeEnv, fetchImpl, nativeImpl }, async (origin) => {
+      const jobs = origin + '/api/v1/acquisition/jobs';
+      const submit = await fetch(jobs, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'idempotency-key': 'supplier-fault' },
+        body: JSON.stringify({ ...input, product: 'roller blinds', target_count: 1 }),
+      });
+      assert.equal(submit.status, 202);
+      const { id } = await submit.json();
+      let job;
+      for (let i = 0; i < 200; i++) {
+        job = await (await fetch(jobs + '/' + id)).json();
+        if (job.status !== 'running') break;
+        await delay(10);
+      }
+      const [request] = job.searchStats[0].paid_requests || [];
+      assert.ok(request, '搜索执行记录应包含供应商台账摘要');
+      assert.deepEqual(
+        [request.id, request.provider, request.kind, request.status, request.error_category],
+        [dispatches[0], 'deepseek', 'web_search', status, category],
+      );
+      assert.equal(request.http_status, typeof fault === 'number' ? fault : undefined);
+      assert.equal(
+        request.upstream_request_id,
+        typeof fault === 'number' ? 'supplier-01' : undefined,
+      );
+      assert.ok(Number.isFinite(request.duration_ms));
+      assert.equal(request.usage, undefined);
+      assert.equal(job.inserted, 1);
+      assert.equal(new Set(dispatches).size, dispatches.length);
+      assert.doesNotMatch(JSON.stringify(job), /private upstream body|private input/);
+    });
+  });
+
+test('单个企业研究应答丢失后继续处理两个独立候选', async () => {
+  const fixture = mapDiscoveryFixture({
+    webResults: ({ cedar, atlas, beacon }) => [cedar, atlas, beacon],
+  });
+  let interrupted;
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/responses') && !interrupted) {
+      interrupted = options.headers['X-Client-Request-Id'];
+      throw new Error('供应商已接收');
+    }
+    return fixture.app.fetchImpl(url, options);
+  };
+  const nativeImpl = new NativeAcquisition({
+    env,
+    fetchImpl,
+    readPage: fixture.app.nativeImpl.readPage,
+    readScraplingPage: fixture.app.nativeImpl.readScraplingPage,
+  });
+  await withApp({ env, fetchImpl, nativeImpl }, async (origin) => {
+    const api = origin + '/api/v1';
+    const result = await fetch(api + '/acquisition/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'independent-research' },
+      body: JSON.stringify({
+        ...input,
+        product: 'roller blinds',
+        target_count: 2,
+        research_budget: 3,
+      }),
+    });
+    assert.equal(result.status, 202);
+    const { id } = await result.json();
+    let job;
+    for (let i = 0; i < 200; i++) {
+      job = await (await fetch(api + '/acquisition/jobs/' + id)).json();
+      if (job.status !== 'running') break;
+      await delay(10);
+    }
+    assert.equal(job.inserted, 2, job.reason);
+    assert.deepEqual(
+      job.pendingCandidates.map((item) => item.progress.requests[0].id),
+      [interrupted],
+    );
+    assert.equal(job.researched, 3);
+    assert.deepEqual(
+      (await (await fetch(api + '/leads/real/list')).json()).leads.map((l) => l.website).sort(),
+      [fixture.atlas, fixture.beacon],
+    );
+  });
+});
+
 test('付费搜索失去应答时恢复保持原游标，供应商核对后消费同批候选', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'acquisition-search-recovery-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fixture = mapDiscoveryFixture();
   const runtimeEnv = { ...env, BATCH_DB_PATH: join(dir, 'acquisition.sqlite') };
   let queries = 0;
+  let lostQuery;
+  let queriesBeforeRestart;
   let providerResult;
   let sentRequestId;
   let responseAvailable = false;
@@ -1097,6 +1273,12 @@ test('付费搜索失去应答时恢复保持原游标，供应商核对后消�
   const fetchImpl = async (url, options) => {
     if (url === 'https://api.tavily.com/search') {
       queries++;
+      const query = JSON.parse(options.body).query;
+      if (queries > 1) {
+        assert.notEqual(query, lostQuery);
+        return json({ results: [], usage: { credits: 0 } });
+      }
+      lostQuery = query;
       sentRequestId = options.headers['X-Client-Request-Id'];
       providerResult = await (await fixture.app.fetchImpl(url, options)).json();
       throw new Error('搜索应答丢失');
@@ -1139,26 +1321,28 @@ test('付费搜索失去应答时恢复保持原游标，供应商核对后消�
     });
     assert.equal(result.status, 202);
     ({ id } = await result.json());
-    const paused = await waitFor(jobs + '/' + id, 'paused');
-    assert.equal(paused.searches, 1);
-    assert.equal(paused.currentProgress.requests[0].kind, 'web_search');
-    requestId = paused.currentProgress.requests[0].id;
+    const paused = await waitFor(jobs + '/' + id, 'partial');
+    queriesBeforeRestart = queries;
+    assert.ok(queries > 1);
+    assert.equal(paused.searches, queries);
+    assert.equal(paused.searchStats[0].paid_requests[0].kind, 'web_search');
+    requestId = paused.searchStats[0].paid_requests[0].id;
     assert.equal(requestId, sentRequestId);
-    assert.equal(paused.currentProgress.requests[0].status, 'unknown');
+    assert.equal(paused.searchStats[0].paid_requests[0].status, 'unknown');
   });
   await withApp(options(), async (origin) => {
     const url = origin + '/api/v1/acquisition/jobs/' + id;
     assert.equal((await fetch(url + '/resume', { method: 'POST' })).status, 409);
-    assert.equal(queries, 1);
+    assert.equal(queries, queriesBeforeRestart);
     responseAvailable = true;
     const waited = await fetch(url + '/resume', { method: 'POST' });
     assert.equal(waited.status, 200);
     const done = await waitFor(url, 'completed');
     assert.equal(done.inserted, 1);
     assert.equal(done.rows[0].source_url, fixture.beacon);
-    assert.equal(done.searches, 1);
+    assert.equal(done.searches, queriesBeforeRestart);
     assert.equal(done.searchStats[0].usage.credits, 1);
-    assert.equal(queries, 1);
+    assert.equal(queries, queriesBeforeRestart);
     assert.ok(checks.every(([id, kind]) => id === requestId && kind === 'web_search'));
   });
 });

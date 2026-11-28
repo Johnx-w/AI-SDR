@@ -111,9 +111,28 @@ export async function platformJson(fetchImpl, url, options, service) {
       redirect: 'error',
       signal: options.signal || AbortSignal.timeout(30000),
     });
-  } catch {
-    throw Object.assign(new Error(service + '连接中断或超时'), { status: 502 });
+  } catch (error) {
+    const code = error?.cause?.code || error?.code;
+    const timeout =
+      error?.name === 'TimeoutError' ||
+      options.signal?.reason?.name === 'TimeoutError' ||
+      [
+        'ETIMEDOUT',
+        'UND_ERR_CONNECT_TIMEOUT',
+        'UND_ERR_HEADERS_TIMEOUT',
+        'UND_ERR_BODY_TIMEOUT',
+      ].includes(code);
+    const disconnected = ['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET', 'ECONNREFUSED'].includes(code);
+    throw Object.assign(new Error(service + '连接中断或超时'), {
+      status: 502,
+      category: timeout ? 'timeout' : disconnected ? 'connection_interrupted' : 'transport_unknown',
+    });
   }
+  const requestId = response.headers?.get('x-request-id') || response.headers?.get('request-id');
+  const diagnostics = {
+    upstreamStatus: response.status,
+    ...(/^[\w.:/-]{1,160}$/.test(requestId || '') ? { upstreamRequestId: requestId } : {}),
+  };
   if (!response.ok) {
     const body = service === '飞书' ? await response.json().catch(() => null) : null;
     const remoteCode = Number.isSafeInteger(body?.code) ? body.code : undefined;
@@ -128,13 +147,17 @@ export async function platformJson(fetchImpl, url, options, service) {
     throw Object.assign(new Error(service + '请求失败（HTTP ' + response.status + detail + '）'), {
       ...(remoteCode === undefined ? {} : { remoteCode }),
       status: 502,
-      upstreamStatus: response.status,
+      ...diagnostics,
       ...(Number.isFinite(retryAfterMs) ? { retryAfterMs: Math.max(0, retryAfterMs) } : {}),
     });
   }
   try {
     return await response.json();
   } catch {
-    throw Object.assign(new Error(service + '返回格式异常'), { status: 502 });
+    throw Object.assign(new Error(service + '返回格式异常'), {
+      status: 502,
+      ...diagnostics,
+      category: 'response_unreadable',
+    });
   }
 }
