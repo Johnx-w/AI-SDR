@@ -1371,3 +1371,30 @@ test('地区补搜中断后停止，下一轮从下一条全国词继续', async
     manager.close();
   }
 });
+
+test('恢复持久队列时仅调度现行发现来源，已完成的历史行原样保留', async (t) => {
+  const { manager, leads } = harness();
+  t.after(() => manager.close());
+  const job = manager.create({ ...input, target_count: 2 }, 'legacy-queue-case');
+  const candidate = (domain, source_kind) => ({
+    domain,
+    source_url: 'https://' + domain + '/',
+    source_kind,
+  });
+  const historic = { ...candidate('historic.example.org', 'maps'), result: 'review' };
+  manager.save({
+    ...job,
+    rows: [historic],
+    queue: [
+      candidate('legacy.example.org', 'maps'),
+      candidate('first.example.org', 'web'),
+      candidate('second.example.org', 'web'),
+    ],
+  });
+  await manager.work(job.id);
+  assert.deepEqual(
+    leads.map((l) => l.website),
+    ['https://first.example.org/', 'https://second.example.org/'],
+  );
+  assert.deepEqual(manager.get(job.id).rows[0], historic);
+});

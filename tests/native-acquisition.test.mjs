@@ -1106,6 +1106,22 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
     assert.equal(requests.length, 2);
     assert.notEqual(requests[0].query, requests[1].query);
     assert.notEqual(requests[0].id, requests[1].id);
+    const audit = () => fetch(api + '/acquisition/jobs/' + id + '/resume', { method: 'POST' });
+    assert.equal((await audit()).status, 409);
+    const lookups = [];
+    nativeImpl.providers.web.reconcile = async ({ id }) => {
+      lookups.push(id);
+      return { status: 'completed', response: { results: [], usage: { credits: 3 } } };
+    };
+    const response = await audit();
+    assert.equal(response.status, 200);
+    const settled = await response.json();
+    assert.equal(settled.status, 'completed');
+    assert.equal(settled.searchStats[0].paid_requests[0].usage.credits, 3);
+    assert.equal(settled.searchStats[0].status, 'reconciled');
+    assert.equal(settled.inserted, 2);
+    assert.deepEqual(lookups, [requests[0].id]);
+    assert.equal(requests.length, 2);
   });
 });
 

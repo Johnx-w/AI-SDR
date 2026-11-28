@@ -87,6 +87,7 @@ const labels = {
   source_deleted: '来源任务已删除，执行历史保留',
 };
 const interruptedReason = (job) => (job.batch ? 'checkpointed' : 'interrupted');
+const activeDiscoverySource = (item) => [undefined, 'web', 'directory'].includes(item?.source_kind);
 const uncertainReason = (job) => (job.batch ? 'write_uncertain' : 'uncertain');
 const batchCapacity = 200;
 const nextBatch = (job, reason) => ({
@@ -536,6 +537,68 @@ export class BatchJobs {
     job.pending = 0;
     delete job.collectionWait;
   }
+  hasPendingPayment(job) {
+    return Boolean(
+      job.pendingCandidates?.length ||
+        [...(job.searchStats || []), ...job.rows].some((item) =>
+          item.paid_requests?.some((r) => ['unknown', 'pending'].includes(r.status)),
+        ),
+    );
+  }
+  async auditFinishedRequests(job) {
+    const pending = (requests) =>
+      requests?.some(({ status }) => ['unknown', 'pending'].includes(status));
+    const operations = new Set(
+      [
+        ...job.searchStats
+          .filter((metric) => pending(metric.paid_requests))
+          .map((metric) => metric.discoveryRequestId),
+        ...job.rows.filter((row) => pending(row.paid_requests)).map((row) => row.operation_id),
+        ...(job.pendingCandidates || []).map((candidate) => candidate.item.operation_id),
+      ].filter(Boolean),
+    );
+    const confirmed = new Map();
+    for (const id of operations) {
+      if (await this.discoveryReady(id)) {
+        const progress = this.operationProgress(id);
+        if (progress && !pending(progress.requests)) confirmed.set(id, progress);
+      }
+    }
+    if (!confirmed.size) throw fail(409, '供应商尚未确认原请求，未重新派发');
+    const current = this.get(job.id);
+    for (const metric of current.searchStats) {
+      const progress = confirmed.get(metric.discoveryRequestId);
+      if (!progress) continue;
+      metric.paid_requests = progress.requests;
+      metric.usage = progress.requests.find((r) => r.kind === 'web_search')?.usage || null;
+      metric.status = 'reconciled';
+      delete metric.error;
+      delete metric.pendingQuery;
+    }
+    for (const row of current.rows) {
+      const progress = confirmed.get(row.operation_id);
+      if (progress) {
+        row.paid_requests = progress.requests;
+        row.web_usage = progress.web_usage;
+        row.research_usage = progress.research_usage;
+      }
+    }
+    current.pendingCandidates = (current.pendingCandidates || []).filter(({ item }) => {
+      const progress = confirmed.get(item.operation_id);
+      if (!progress) return true;
+      current.rows.push({
+        ...item,
+        result: 'review',
+        review_kind: 'missing_evidence',
+        reason: '供应商已对账，任务已结束，候选尚待核实',
+        paid_requests: progress.requests,
+      });
+      current.review = (current.review || 0) + 1;
+      return false;
+    });
+    this.save(current);
+    return current;
+  }
   async reconcile(job) {
     if (
       job.status === 'partial' &&
@@ -673,7 +736,11 @@ export class BatchJobs {
       if (automatic && job.manualPaused) return job;
       const revision = job.sourceControlRevision || 0;
       const resumePending = job.status === 'partial' && job.reason === 'paid_uncertain';
-      if (job.status !== 'paused' && !resumePending)
+      const auditOnly =
+        ['completed', 'partial'].includes(job.status) &&
+        !resumePending &&
+        this.hasPendingPayment(job);
+      if (job.status !== 'paused' && !resumePending && !auditOnly)
         throw fail(409, '只有暂停任务或等待对账的任务可以继续');
       if (resumePending && this.blockingJob(job.input, job.scheduleId))
         throw fail(409, '请等待当前获客任务结束');
@@ -683,6 +750,7 @@ export class BatchJobs {
       if (job.provider !== this.provider)
         throw fail(409, '该任务由其他执行引擎创建，已停止支持，请核对历史结果');
       if (automatic && this.isMaintaining()) return job;
+      if (auditOnly) return await this.auditFinishedRequests(job);
       this.assertAutomaticIdentityIntegrity();
       await this.reconcile(job);
       if (automatic && (this.closed || this.isMaintaining())) return job;
@@ -1094,7 +1162,7 @@ export class BatchJobs {
           const plan = j.queryPlan || searchPlan(j.input);
           j.searchSignatures ||= [];
           const unusedSearch = (candidate) => {
-            if (!candidate) return;
+            if (!candidate || !activeDiscoverySource(candidate)) return;
             const signature = createHash('sha256')
               .update(JSON.stringify(batch ? candidate.query : [candidate, j.seen.slice(-150)]))
               .digest('hex');
@@ -1117,6 +1185,13 @@ export class BatchJobs {
             return;
           }
           j.searchStats ||= [];
+          if (!activeDiscoverySource(search)) {
+            j.pendingSearch = null;
+            delete j.pendingMetricId;
+            delete j.nextKeyword;
+            checkpoint(j);
+            continue;
+          }
           if (batch && !j.pendingSearch) {
             const directory = this.directoryFor?.(j.input, search.country, j.searchStats);
             if (directory) {
@@ -1282,6 +1357,11 @@ export class BatchJobs {
           continue;
         }
         const item = j.current || j.queue.shift();
+        if (!activeDiscoverySource(item)) {
+          j.current = null;
+          checkpoint(j);
+          continue;
+        }
         // Keeping one operation in flight per job reserves its final slot until readback.
         if (!j.current) {
           j.current = {
@@ -1379,6 +1459,7 @@ export class BatchJobs {
             pendingSearch: undefined,
           }
         : {}),
+      pendingPayment: !summary && this.hasPendingPayment(job),
       pendingCandidates: summary
         ? undefined
         : job.pendingCandidates?.map(({ item, progress }) => ({ ...item, progress })),

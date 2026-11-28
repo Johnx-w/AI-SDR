@@ -128,6 +128,7 @@ export interface AcquisitionCurrentProgress {
 }
 export interface AcquisitionJob {
   reason?: string;
+  pendingPayment?: boolean;
   pendingCandidates?: {
     source_url: string;
     operation_id: string;

@@ -25,6 +25,7 @@ const resultNames: Record<string, string> = {
   failed: '失败',
 };
 const metricState: Record<string, string> = {
+  reconciled: '供应商已对账',
   running: '处理中',
   completed: '搜索完成',
   failed: '搜索失败',
@@ -955,16 +956,18 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
             停止任务
           </button>
         )}
-        {job.status === 'partial' && job.reason === 'paid_uncertain' && !job.sourceDeletedAt && (
-          <button
-            type="button"
-            className="btn secondary"
-            disabled={busy}
-            onClick={() => control('resume')}
-          >
-            核对原请求并继续
-          </button>
-        )}
+        {((job.status === 'partial' && job.reason === 'paid_uncertain') ||
+          (['completed', 'partial'].includes(job.status) && job.pendingPayment)) &&
+          !job.sourceDeletedAt && (
+            <button
+              type="button"
+              className="btn secondary"
+              disabled={busy}
+              onClick={() => control('resume')}
+            >
+              {job.reason === 'paid_uncertain' ? '核对原请求并继续' : '核对原请求'}
+            </button>
+          )}
         {job.status === 'paused' && !job.sourceDeletedAt && (
           <>
             <button
