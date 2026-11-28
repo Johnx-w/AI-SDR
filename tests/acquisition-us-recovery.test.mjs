@@ -360,7 +360,7 @@ const post = (url, body = {}) =>
     body: JSON.stringify(body),
   });
 
-test('千家仅获客任务跨批次、暂停重启沿用回退，双路额度耗尽后逐主体读回缺口', async (t) => {
+test('百家仅获客任务跨批次、暂停重启沿用回退，双路额度耗尽后逐主体读回缺口', async (t) => {
   const startTime = Date.now();
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: startTime });
   const arrived = Promise.withResolvers(),
@@ -387,7 +387,7 @@ test('千家仅获客任务跨批次、暂停重启沿用回退，双路额度�
   });
   let id, revision;
   await h.open(async (api) => {
-    id = await start(api, 1000);
+    id = await start(api, 100);
     await arrived.promise;
     const url = api + '/acquisition/jobs/' + id;
     t.mock.timers.setTime(startTime + 6 * 60 * 60 * 1000 + 1);
@@ -416,7 +416,7 @@ test('千家仅获客任务跨批次、暂停重启沿用回退，双路额度�
     const job = await settled(api, id);
     assert.deepEqual(
       [job.status, job.reason, job.target, job.inserted, job.remainingTarget, job.queued],
-      ['partial', 'search_quota_exhausted', 1000, 3, 997, 0],
+      ['partial', 'search_quota_exhausted', 100, 3, 97, 0],
     );
     assert.ok(job.batch.number >= 2);
     assert.deepEqual(
@@ -484,7 +484,7 @@ test('同词回退应答丢失后仅凭原编号对账并处理返回候选', as
   });
   let id;
   await h.open(async (api) => {
-    id = await start(api, 1000);
+    id = await start(api, 100);
     const job = await settled(api, id);
     assert.equal(job.reason, 'paid_uncertain');
     assert.equal(job.inserted, 0);
@@ -510,7 +510,7 @@ test('同词回退应答丢失后仅凭原编号对账并处理返回候选', as
     const job = await settled(api, id);
     assert.deepEqual(
       [job.reason, job.inserted, job.remainingTarget],
-      ['search_quota_exhausted', 1, 999],
+      ['search_quota_exhausted', 1, 99],
     );
     assert.deepEqual(lookups, [h.calls[1].id]);
     assert.equal(h.calls.length, 3);
@@ -529,7 +529,7 @@ test('原 AnySearch 请求迟到的 402 对账回执不再向已耗尽的 DeepSe
     return { status: 402 };
   });
   await h.open(async (api, native) => {
-    const id = await start(api, 1000);
+    const id = await start(api, 100);
     const job = await settled(api, id);
     assert.equal(job.reason, 'paid_uncertain');
     native.providers.anySearch.reconcile = async ({ id }) => {
