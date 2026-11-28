@@ -164,22 +164,19 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
   return {
     anySearch: {
       provider: 'anysearch',
-      configured: Boolean(anySearchKey),
       async search(body, { requestId } = {}) {
-        if (!anySearchKey) throw fail('AnySearch 连接配置不完整', 503);
         const response = await call(
           anySearchLane,
           'https://api.anysearch.com/v1/search',
           {
             method: 'POST',
             headers: {
-              Authorization: 'Bearer ' + anySearchKey,
+              ...(anySearchKey ? { Authorization: 'Bearer ' + anySearchKey } : {}),
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
               query: body.query,
-              max_results: Math.min(body.max_results, 20),
-              content_types: ['web'],
+              max_results: Math.min(body.max_results, 10),
             }),
           },
           20000,

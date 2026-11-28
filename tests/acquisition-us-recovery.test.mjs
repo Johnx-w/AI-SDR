@@ -21,7 +21,6 @@ function isolation(t, search) {
   const dir = mkdtempSync(join(tmpdir(), 'us-acquisition-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = {
-    ANYSEARCH_API_KEY: 'fake',
     WEB_SEARCH_PROVIDER: 'deepseek',
     WEB_SEARCH_API_KEY: 'fake',
     RESEARCH_MODEL_API_KEY: 'fake',
@@ -45,6 +44,10 @@ function isolation(t, search) {
       'https://api.deepseek.com/v1/tools/search': 'deepseek',
     }[url];
     if (provider) {
+      if (provider === 'anysearch') {
+        assert.equal(new Headers(opts.headers).has('Authorization'), false);
+        assert.equal(body.max_results, 10);
+      }
       const call = { provider, query: body.query, id: opts.headers['X-Client-Request-Id'] };
       calls.push(call);
       const result = await search(call, calls);
@@ -105,12 +108,12 @@ function isolation(t, search) {
   };
   return { calls, reads, open, env };
 }
-async function start(api, target, budget, key = 'regression') {
+async function start(api, target, budget, key = 'regression', country = 'United States') {
   const res = await fetch(api + '/acquisition/jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
     body: JSON.stringify({
-      country: 'United States',
+      country,
       product_scope: 'all',
       product: 'window coverings',
       query_mode: 'auto',
@@ -137,6 +140,24 @@ const profile = (i, title, snippet) => ({
   title,
   snippet,
 });
+
+for (const country of ['Australia', 'New Zealand', 'worldwide']) {
+  test(country + ' 仅获客匿名搜索，额度用尽后同词及后续词切换', async (t) => {
+    const h = isolation(t, (_, calls) =>
+      calls.length === 1 || calls.length === 3 ? { items: [] } : { status: 402 },
+    );
+    await h.open(async (api) => {
+      const job = await settled(api, await start(api, 100, undefined, 'anonymous', country));
+      assert.deepEqual(
+        h.calls.map((call) => call.provider),
+        ['anysearch', 'anysearch', 'deepseek', 'deepseek'],
+      );
+      assert.equal(h.calls[1].query.slice(0, 128), h.calls[2].query);
+      assert.equal(job.reason, 'search_quota_exhausted');
+      assert.equal(job.remainingTarget, 100);
+    });
+  });
+}
 
 test('仅获客任务从两个明确官网独立取证，法律主体和冲突网址留待核实', async (t) => {
   const raw = [

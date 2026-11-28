@@ -1170,6 +1170,8 @@ for (const [fault, category, status] of [
       fetchImpl,
       readPage: fixture.app.nativeImpl.readPage,
     });
+    // This fixture isolates the DeepSeek receipt classifier, including its own 402.
+    delete nativeImpl.providers.anySearch;
     await withApp({ env: runtimeEnv, fetchImpl, nativeImpl }, async (origin) => {
       const jobs = origin + '/api/v1/acquisition/jobs';
       const submit = await fetch(jobs, {
@@ -1214,7 +1216,7 @@ for (const [fault, category, status] of [
     });
   });
 
-test('美国窗饰试点按实际检索供应商记账，只有 402 回退且重放不重复请求', async () => {
+test('配置密钥时各市场按实际检索供应商记账，只有 402 回退且重放不重复请求', async () => {
   const site = 'https://pilot-window-shades.example.org/';
   const dispatches = [];
   let fault;
@@ -1303,11 +1305,12 @@ test('美国窗饰试点按实际检索供应商记账，只有 402 回退且重
     await assert.rejects(discover('unknown'), { code: 'ACQUISITION_PAID_UNKNOWN' });
     assert.equal(await native.discoveryReady('unknown'), false);
     await assert.rejects(discover('unknown'), { code: 'ACQUISITION_PAID_UNKNOWN' });
-    assert.equal((await discover('canada', 'Canada')).source, 'deepseek');
-    assert.equal((await discover('worldwide', 'worldwide')).source, 'deepseek');
+    fault = undefined;
+    assert.equal((await discover('canada', 'Canada')).source, 'anysearch');
+    assert.equal((await discover('worldwide', 'worldwide')).source, 'anysearch');
     assert.deepEqual(
       dispatches.map(([provider]) => provider),
-      ['anysearch', 'anysearch', 'deepseek', 'anysearch', 'deepseek', 'deepseek'],
+      ['anysearch', 'anysearch', 'deepseek', 'anysearch', 'anysearch', 'anysearch'],
     );
     assert.equal(dispatches[1][1], dispatches[2][1]);
   } finally {
