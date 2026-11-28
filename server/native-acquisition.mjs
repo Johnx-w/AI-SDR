@@ -165,7 +165,8 @@ function profileWebsite(result) {
     !/\/(?:compan(?:y|ies)|suppliers?|profiles?)\/[^/]+(?:\/-?\d+)?\/?$/i.test(profile.pathname)
   )
     return null;
-  const name = result.title?.split(/\s+[-–—|]\s+/)[0]?.trim();
+  const titleParts = (result.title || '').split(/\s+[-–—|]\s+/);
+  const name = titleParts[0].trim();
   const ambiguous = { profile, name };
   if (!name) return null;
   const sites = new Set();
@@ -186,7 +187,16 @@ function profileWebsite(result) {
     if (!site || domainKey(site.href) === domainKey(profile.href)) return ambiguous;
     sites.add(site.href);
   }
-  if (!sites.size) return null;
+  if (!sites.size) {
+    // On a company-record URL the title can identify a different publisher.
+    // Its description of the subject cannot establish an independent website.
+    const publisher = titleParts.at(-1);
+    const publishedProfile =
+      titleParts.length > 1 &&
+      /\b(?:company profile|supplier directory|import records)\b/i.test(result.title) &&
+      profileName(publisher) !== profileName(name);
+    return publishedProfile ? ambiguous : null;
+  }
   if (sites.size !== 1) return ambiguous;
   const [site] = sites;
   for (const line of lines) {

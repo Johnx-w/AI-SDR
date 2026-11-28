@@ -225,6 +225,35 @@ test('档案指向名称不同的官网时保留官网核验记录并等待人�
 
 const direct = ({ name, url }) => ({ title: name, url });
 
+test('无官网声明的外部发布者介绍页留待核实，企业自己的介绍页仍可独立取证', async (t) => {
+  const claim = {
+    ...direct(fir),
+    url: 'https://firscreens.example.org/company/fir',
+    title: 'Fir Screens LLC - Company Profile | Business Index',
+    snippet: evidenceText(fir),
+  };
+  const own = {
+    ...direct(pine),
+    url: 'https://pineblinds.example.org/company/pine',
+    title: 'Pine Blinds LLC - Company Profile | Pine Blinds LLC',
+  };
+  const h = isolation(t, () => ({ items: [claim, own, direct(elm)] }));
+  await h.open(async (api) => {
+    const job = await settled(api, await start(api, 2, 3));
+    assert.deepEqual(
+      job.rows.map((x) => [x.source_url, x.result]),
+      [
+        [claim.url, 'review'],
+        [own.url, 'inserted'],
+        [elm.url, 'inserted'],
+      ],
+    );
+    const { leads } = await (await fetch(api + '/leads/real/list')).json();
+    assert.deepEqual(leads.map((l) => l.name).sort(), [pine.name, elm.name].sort());
+    assert.ok(!h.reads.includes(claim.url));
+  });
+});
+
 test('有歧义的电商平台来源计入过滤', async (t) => {
   const h = isolation(t, () => ({
     items: [
