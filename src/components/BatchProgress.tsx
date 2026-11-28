@@ -137,6 +137,7 @@ const collectionFailures: Record<string, string> = {
   worker_isolation_unavailable: '资源隔离暂不可用',
   provider_request_unknown: '外部提取结果待核对',
   provider_extract_failed: '外部提取失败',
+  origin_access_denied: '官网明确拒绝访问',
   snapshot_capacity: '快照存储空间不足',
 };
 const acquisitionStages: Record<string, string> = {
@@ -175,6 +176,7 @@ function CollectionAttempts({ attempts }: { attempts?: WebsiteCollectionAttempt[
         <small key={attempt.snapshot_id + index}>
           {collectionMethods[attempt.method] || attempt.method} ·{' '}
           {collectionStatuses[attempt.status] || attempt.status}
+          {attempt.http_status && <> · HTTP {attempt.http_status}</>}
           {attempt.reused ? ' · 已复用' : ''}
           {collectionReasons[attempt.reason] ? ' · ' + collectionReasons[attempt.reason] : ''}
           {attempt.failure_reason && collectionFailures[attempt.failure_reason]

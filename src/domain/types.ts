@@ -94,6 +94,7 @@ export interface WebsiteCollectionAttempt {
   status: string;
   reason: string;
   failure_reason?: string;
+  http_status?: number;
   reused?: boolean;
   resource_wait?: { reason: string; wait_ms: number; end?: string };
 }

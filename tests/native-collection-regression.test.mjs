@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { NativeAcquisition } from '../server/native-acquisition.mjs';
 import { AcquisitionStore } from '../server/acquisition-store.mjs';
+import { readPublicHtml } from '../server/branding.mjs';
 
 const site = 'https://blinds.example.org/';
 const text = 'Example Blinds supplies zip screens and roller blinds to trade customers.';
@@ -80,6 +83,95 @@ function fixture({ html = selectShell, readPage, extract, modelData, webProvider
   });
   return { service, calls, store };
 }
+
+test('官网返回明确的 HTTP 403 时保留拒绝状态，不补抓该网址', async () => {
+  const f = fixture({
+    readPage: (url, signal) =>
+      readPublicHtml(url, signal, {
+        lookupImpl: async () => [{ family: 4, address: '8.8.8.8' }],
+        proxyImpl: async () => null,
+        requestImpl: (_url, _options, onResponse) => {
+          const req = new EventEmitter();
+          req.end = () =>
+            queueMicrotask(() =>
+              onResponse(
+                Object.assign(Readable.from(['<title>Verification</title>']), {
+                  statusCode: 403,
+                  headers: { 'content-type': 'text/html' },
+                }),
+              ),
+            );
+          return req;
+        },
+      }),
+  });
+  try {
+    await assert.rejects(f.service.collect(site, { unified: true }), (error) => {
+      assert.deepEqual(
+        error.collection_attempts.map(({ method, status, http_status }) => [
+          method,
+          status,
+          http_status,
+        ]),
+        [['node', 'blocked', 403]],
+      );
+      return true;
+    });
+    assert.deepEqual(f.calls.extracts, []);
+  } finally {
+    f.service.close();
+  }
+});
+
+test('单个产品页拒绝访问时仍读取公开的同站首页', async () => {
+  const gated = site + 'gated-catalog';
+  const f = fixture({
+    readPage: async ({ href }) =>
+      href === gated ? { html: '', http_status: 403 } : { html: `<p>${text}</p>` },
+  });
+  try {
+    const result = await f.service.collect(gated, { unified: true });
+    assert.deepEqual(result.checked_urls, [site]);
+    assert.deepEqual(
+      result.collection_attempts.map(({ method, status }) => [method, status]),
+      [
+        ['node', 'blocked'],
+        ['node', 'ok'],
+      ],
+    );
+    assert.equal(f.calls.extracts.length, 0);
+  } finally {
+    f.service.close();
+  }
+});
+
+test('Node 直读超时单独记账，仍可使用外部提取的同站正文', async () => {
+  const f = fixture({
+    readPage: async () => {
+      throw new DOMException('read deadline exceeded', 'TimeoutError');
+    },
+    extract: async ({ urls }) => ({ results: [{ url: urls[0], raw_content: text }] }),
+  });
+  try {
+    const result = await f.service.collect(site, { unified: true });
+    assert.deepEqual(
+      result.collection_attempts
+        .filter(({ method }) => method !== 'scrapling')
+        .map(({ method, status, failure_reason }) => [method, status, failure_reason]),
+      [
+        ['node', 'timeout', 'page_timeout'],
+        ['external', 'ok', undefined],
+      ],
+    );
+    assert.ok(result.research_pages[0].text.includes(text));
+    assert.deepEqual(
+      f.calls.extracts.map((x) => x.urls),
+      [[site]],
+    );
+  } finally {
+    f.service.close();
+  }
+});
 
 test('DeepSeek Fetch 失败后不重复请求相同网址', async () => {
   const f = fixture({ webProvider: 'deepseek', extract: async () => ({ results: [] }) });

@@ -787,6 +787,7 @@ export class NativeAcquisition {
       resource_wait,
       extract_depth,
       failure_reason,
+      http_status,
       resources,
       paid_request_id,
     }) => {
@@ -808,6 +809,7 @@ export class NativeAcquisition {
           ...(resource_wait ? { resource_wait } : {}),
           ...(extract_depth ? { extract_depth } : {}),
           ...(failure_reason ? { failure_reason } : {}),
+          ...(http_status ? { http_status } : {}),
           ...(resources ? { resources } : {}),
           ...(paid_request_id ? { paid_request_id } : {}),
         },
@@ -827,6 +829,7 @@ export class NativeAcquisition {
         let url = websiteUrl(original),
           content = '',
           status = 'failed';
+        let httpStatus, deadline;
         if (unified && !refresh) {
           const cached = this.store
             .pageSnapshots(original, { now })
@@ -853,10 +856,10 @@ export class NativeAcquisition {
         }
         try {
           for (let hop = 0; hop < 4; hop++) {
-            const timeout = AbortSignal.timeout(12000);
+            deadline = AbortSignal.timeout(12000);
             const response = await this.readPage(
               url,
-              signal ? AbortSignal.any([timeout, signal]) : timeout,
+              signal ? AbortSignal.any([deadline, signal]) : deadline,
             );
             if (response.redirect) {
               const next = unified
@@ -881,16 +884,38 @@ export class NativeAcquisition {
               }
               url = next;
             } else {
+              httpStatus = response.http_status;
+              if (unified && [401, 403].includes(httpStatus)) {
+                status = 'blocked';
+                blocked.add(original);
+                failures.add(original);
+                record({
+                  requested_url: original,
+                  final_url: url.href,
+                  method: 'node',
+                  status,
+                  reason: 'initial_read',
+                  failure_reason: 'origin_access_denied',
+                  http_status: httpStatus,
+                });
+                enqueue(url.href, '');
+                break;
+              }
               content = response.html || '';
-              status = hasUsableResearchText(researchPageText(content, content.length), content)
-                ? 'ok'
-                : 'empty';
+              status =
+                httpStatus >= 400
+                  ? 'failed'
+                  : hasUsableResearchText(researchPageText(content, content.length), content)
+                    ? 'ok'
+                    : 'empty';
               break;
             }
           }
           if (!unified && !addPage(url.href, content, undefined, original)) failures.add(original);
         } catch (error) {
           failures.add(original);
+          if (unified && !signal?.aborted && (deadline?.aborted || error.name === 'TimeoutError'))
+            status = 'timeout';
           if (unified && error.code === 'WEBSITE_NOT_PUBLIC') {
             status = 'blocked';
             blocked.add(original);
@@ -911,6 +936,8 @@ export class NativeAcquisition {
             status,
             reason: 'initial_read',
             content,
+            http_status: httpStatus,
+            failure_reason: status === 'timeout' ? 'page_timeout' : undefined,
           });
           if (status !== 'ok') {
             failures.add(original);
