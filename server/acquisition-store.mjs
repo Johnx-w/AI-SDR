@@ -102,6 +102,10 @@ export class AcquisitionStore {
     ); CREATE TABLE IF NOT EXISTS acquisition_migrations (
       scope TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(scope,name)
     )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS acquisition_browser_attempts (
+      id INTEGER PRIMARY KEY, job_id TEXT NOT NULL, domain TEXT NOT NULL,
+      started INTEGER NOT NULL, elapsed INTEGER NOT NULL, status TEXT NOT NULL
+    ); CREATE INDEX IF NOT EXISTS browser_job_domain ON acquisition_browser_attempts(job_id, domain, id)`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS acquisition_candidate_history (
       scope TEXT NOT NULL, conditions_key TEXT NOT NULL, domain TEXT NOT NULL,
       model_attempts INTEGER NOT NULL DEFAULT 0, request_key TEXT, operation_id TEXT,
@@ -552,6 +556,55 @@ export class AcquisitionStore {
         'INSERT INTO customer_contact_corrections(scope,record_id,data) VALUES(?,?,?) ON CONFLICT(scope,record_id) DO UPDATE SET data=excluded.data',
       )
       .run(this.scope, recordId, JSON.stringify(corrections));
+  }
+  reserveBrowser(jobId, domain, target) {
+    const maxCalls = Math.min(80, Math.max(4, target * 2));
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const attempts = this.db
+        .prepare(
+          'SELECT domain, started, elapsed, status FROM acquisition_browser_attempts WHERE job_id=? ORDER BY id',
+        )
+        .all(jobId);
+      const site = attempts.filter((row) => row.domain === domain);
+      const elapsed = (rows) => rows.reduce((sum, row) => sum + row.elapsed, 0);
+      const remaining = Math.min(
+        30000,
+        60000 - elapsed(site),
+        Math.min(600000, maxCalls * 15000) - elapsed(attempts),
+      );
+      const cooling =
+        site.length >= 2 &&
+        site.slice(-2).every((row) => ['timeout', 'blocked', 'reserved'].includes(row.status)) &&
+        now - site.at(-1).started < 300000;
+      if (cooling || site.length >= 3 || attempts.length >= maxCalls || remaining <= 0) {
+        this.db.exec('COMMIT');
+        return {
+          reason: cooling
+            ? 'site_cooldown'
+            : site.length >= 3 || elapsed(site) >= 60000
+              ? 'site_browser_budget'
+              : 'round_browser_budget',
+        };
+      }
+      // An interrupted reservation retains its full allowance until a result is known.
+      const { lastInsertRowid } = this.db
+        .prepare(
+          "INSERT INTO acquisition_browser_attempts(job_id,domain,started,elapsed,status) VALUES(?,?,?,?,'reserved')",
+        )
+        .run(jobId, domain, now, remaining);
+      this.db.exec('COMMIT');
+      return { id: lastInsertRowid, remaining };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  finishBrowser(id, elapsed, status) {
+    this.db
+      .prepare('UPDATE acquisition_browser_attempts SET elapsed=?,status=? WHERE id=?')
+      .run(elapsed, status, id);
   }
   begin(id, input) {
     const hash = createHash('sha256')

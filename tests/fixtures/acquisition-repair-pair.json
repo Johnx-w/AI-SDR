@@ -1,0 +1,32 @@
+[
+  {
+    "market": "AU",
+    "group": "static-content",
+    "url": "https://cameronsblinds.com.au/why-choose-us/",
+    "subject": "Camerons Blinds & Awnings",
+    "facts": [
+      "Camerons Blinds & Awnings",
+      "all Melbourne suburbs"
+    ]
+  },
+  {
+    "market": "AU",
+    "group": "dynamic-framework",
+    "url": "https://www.ewf.com.au/",
+    "subject": "Empire Window Furnishings",
+    "facts": [
+      "Empire Window Furnishings offers an extensive range of window treatments",
+      "Proudly Australian Owned & Operated"
+    ]
+  },
+  {
+    "market": "AU",
+    "group": "prior-failed",
+    "url": "https://clearviewblinds.com.au/",
+    "subject": "clearviewblinds.com.au",
+    "facts": [
+      "Blinds Sydney, Made in Our Own Factory",
+      "we still make our roller blinds ourselves"
+    ]
+  }
+]

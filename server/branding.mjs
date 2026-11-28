@@ -410,7 +410,7 @@ export async function requestPublicWebsite(
         }
         if (response.statusCode !== 200 || !response.headers['content-type']?.includes('html')) {
           response.resume();
-          return resolve({ html: '' });
+          return resolve({ html: '', http_status: response.statusCode });
         }
         readHtmlResponse(response).then(resolve, reject);
       },

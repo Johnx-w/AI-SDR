@@ -38,6 +38,52 @@ const render = (researchUsage) =>
     ),
   );
 
+test('部分完成详情区分缺证、采集失败与供应商待确认并显示负责对象', () => {
+  const request = {
+    id: 'paid-123',
+    kind: 'model_extraction',
+    provider: 'deepseek',
+    status: 'unknown',
+    error_category: 'timeout',
+    duration_ms: 30001,
+  };
+  const snapshot = {
+    ...job,
+    reason: 'paid_uncertain',
+    pendingCandidates: [
+      {
+        operation_id: 'fixture-op',
+        source_url: 'https://alpha.example/',
+        progress: { requests: [request] },
+      },
+    ],
+    rows: [
+      { domain: 'beta.example', result: 'review', review_kind: 'missing_evidence' },
+      { domain: 'cedar.example', result: 'review', review_kind: 'collection_failed' },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(BatchProgress, { job: snapshot, control() {}, busy: false }),
+    ),
+  );
+  for (const label of [
+    '部分完成',
+    'alpha.example',
+    'paid-123',
+    '请求超时',
+    '30001',
+    'beta.example',
+    '候选缺证',
+    'cedar.example',
+    '采集失败',
+    '核对原请求',
+  ])
+    assert.ok(html.includes(label), label);
+});
+
 test('旧任务没有 usage 时隐藏模型指标，不伪造零请求或缓存命中', () => {
   const html = render();
   assert.doesNotMatch(html, /模型请求|结果复用|Token 输入|Token 输出/);

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { NativeAcquisition } from '../server/native-acquisition.mjs';
 import { AcquisitionStore } from '../server/acquisition-store.mjs';
+import { readPublicHtml } from '../server/branding.mjs';
 
 const site = 'https://blinds.example.org/';
 const text = 'Example Blinds supplies zip screens and roller blinds to trade customers.';
@@ -80,6 +83,95 @@ function fixture({ html = selectShell, readPage, extract, modelData, webProvider
   });
   return { service, calls, store };
 }
+
+test('官网返回明确的 HTTP 403 时保留拒绝状态，不补抓该网址', async () => {
+  const f = fixture({
+    readPage: (url, signal) =>
+      readPublicHtml(url, signal, {
+        lookupImpl: async () => [{ family: 4, address: '8.8.8.8' }],
+        proxyImpl: async () => null,
+        requestImpl: (_url, _options, onResponse) => {
+          const req = new EventEmitter();
+          req.end = () =>
+            queueMicrotask(() =>
+              onResponse(
+                Object.assign(Readable.from(['<title>Verification</title>']), {
+                  statusCode: 403,
+                  headers: { 'content-type': 'text/html' },
+                }),
+              ),
+            );
+          return req;
+        },
+      }),
+  });
+  try {
+    await assert.rejects(f.service.collect(site, { unified: true }), (error) => {
+      assert.deepEqual(
+        error.collection_attempts.map(({ method, status, http_status }) => [
+          method,
+          status,
+          http_status,
+        ]),
+        [['node', 'blocked', 403]],
+      );
+      return true;
+    });
+    assert.deepEqual(f.calls.extracts, []);
+  } finally {
+    f.service.close();
+  }
+});
+
+test('单个产品页拒绝访问时仍读取公开的同站首页', async () => {
+  const gated = site + 'gated-catalog';
+  const f = fixture({
+    readPage: async ({ href }) =>
+      href === gated ? { html: '', http_status: 403 } : { html: `<p>${text}</p>` },
+  });
+  try {
+    const result = await f.service.collect(gated, { unified: true });
+    assert.deepEqual(result.checked_urls, [site]);
+    assert.deepEqual(
+      result.collection_attempts.map(({ method, status }) => [method, status]),
+      [
+        ['node', 'blocked'],
+        ['node', 'ok'],
+      ],
+    );
+    assert.equal(f.calls.extracts.length, 0);
+  } finally {
+    f.service.close();
+  }
+});
+
+test('Node 直读超时单独记账，仍可使用外部提取的同站正文', async () => {
+  const f = fixture({
+    readPage: async () => {
+      throw new DOMException('read deadline exceeded', 'TimeoutError');
+    },
+    extract: async ({ urls }) => ({ results: [{ url: urls[0], raw_content: text }] }),
+  });
+  try {
+    const result = await f.service.collect(site, { unified: true });
+    assert.deepEqual(
+      result.collection_attempts
+        .filter(({ method }) => method !== 'scrapling')
+        .map(({ method, status, failure_reason }) => [method, status, failure_reason]),
+      [
+        ['node', 'timeout', 'page_timeout'],
+        ['external', 'ok', undefined],
+      ],
+    );
+    assert.ok(result.research_pages[0].text.includes(text));
+    assert.deepEqual(
+      f.calls.extracts.map((x) => x.urls),
+      [[site]],
+    );
+  } finally {
+    f.service.close();
+  }
+});
 
 test('DeepSeek Fetch 失败后不重复请求相同网址', async () => {
   const f = fixture({ webProvider: 'deepseek', extract: async () => ({ results: [] }) });
@@ -328,6 +420,129 @@ test('部分正文仅在导航提及目标产品，模型核实其他产品也�
     assert.equal(result.research.product_match, 'unknown');
     assert.deepEqual(result.research.products, ['camping tents']);
     assert.equal(f.calls.writes, 0);
+  } finally {
+    f.service.close();
+  }
+});
+
+test('SVG 自定义元素不会吞掉官网正文及地址页链接', async () => {
+  const about = site + 'pages/about-us';
+  const address = 'Registered address: 123 Commerce Avenue, Chandler, AZ 85226, United States.';
+  const f = fixture({
+    readPage: async ({ href }) => ({
+      html:
+        href === site
+          ? `<svg-icon name="menu"></svg-icon><p>${text}</p>
+             <a href="/pages/about-us">About us</a>
+             <svg><a href="/artwork">Decorative image</a></svg>`
+          : href === about
+            ? `<svg-icon name="location"></svg-icon><p>${address}</p><svg><text>Icon</text></svg>`
+            : '',
+    }),
+  });
+  try {
+    const result = await f.service.collect(site, { unified: true });
+    assert.ok(result.research_pages.some((page) => page.text.includes(text)));
+    assert.ok(
+      result.research_pages.some(
+        (page) => page.source_url === about && page.text.includes(address),
+      ),
+    );
+    assert.equal(f.calls.reads.includes(site + 'artwork'), false);
+  } finally {
+    f.service.close();
+  }
+});
+
+test('地区官网的联系页不会被多个模板政策页挤出五页预算', async () => {
+  const product = site + 'americas/en/products/roman';
+  const contact = site + 'americas/en/contact';
+  const address = 'Example Shades Distribution LLC, 52 Warehouse Road, Miami, FL 33167.';
+  const f = fixture({
+    readPage: async ({ href }) => ({
+      html:
+        href === contact
+          ? `<p>${address}</p>`
+          : `<p>${text}</p>
+             <a href="/americas/en/legal">Legal</a><a href="/americas/en/privacy">Privacy</a>
+             <a href="/americas/en/terms-and-conditions">Terms</a>
+             <a href="/americas/en/contact">Contact</a>
+             <a href="https://unrelated.example.org/contact">Another business</a>`,
+    }),
+  });
+  try {
+    const result = await f.service.collect(product, { unified: true });
+    assert.ok(
+      result.research_pages.some(
+        (page) => page.source_url === contact && page.text.includes(address),
+      ),
+    );
+    assert.equal(f.calls.reads.length, 5);
+    assert.ok(f.calls.reads.every((url) => url.startsWith(site)));
+  } finally {
+    f.service.close();
+  }
+});
+
+test('从企业地区产品页采集保留该地区首页，避免默认区跳转混入其他办公室', async () => {
+  const america = site + 'americas/en/';
+  const asia = site + 'apac/en/';
+  const candidate = america + 'products/roman';
+  const contact = america + 'contact';
+  const address = 'Example Blinds Distribution LLC, 52 Warehouse Road, Miami, FL 33167.';
+  const f = fixture({
+    readPage: async ({ href }) => {
+      if (href === site) return { redirect: asia };
+      if (href === contact) return { html: `<p>${address}</p>` };
+      if (href.startsWith(asia)) return { html: '<p>Example Blinds Asia office, Hong Kong.</p>' };
+      return {
+        html: `<p>${text}</p><a href="${contact}">Contact</a>
+               <a href="${america}services">Services</a>
+               <a href="${america}products">Products</a>
+               <a href="${america}collections">Collections</a>
+               <a href="${asia}contact">Asia Contact</a>`,
+      };
+    },
+  });
+  try {
+    const result = await f.service.collect(candidate, { unified: true });
+    assert.ok(result.research_pages.some((page) => page.source_url === america));
+    assert.ok(result.research_pages.some((page) => page.text.includes(address)));
+    assert.ok(result.research_pages.every((page) => !page.source_url.startsWith(asia)));
+  } finally {
+    f.service.close();
+  }
+});
+
+test('指定卷帘任务收取官网用产品名称链接的系列详情', async () => {
+  const source = site + 'projects';
+  const model = site + 'products/signature';
+  const productEvidence = 'We manufacture and supply custom roller shades for commercial windows.';
+  const f = fixture({
+    readPage: async ({ href }) => ({
+      html:
+        href === model
+          ? `<p>${productEvidence}</p>`
+          : `<p>${text}</p><a href="/contact">Contact</a><a href="/terms">Terms</a>
+             <a href="/products">All products</a><a href="/privacy">Privacy</a>
+             <a href="/products/signature"><b>Custom Roller Shades</b></a>
+             <a href="/products/another">Stage Curtains</a>
+             <a href="https://unrelated.example.org/products/signature">Custom Roller Shades</a>`,
+    }),
+  });
+  try {
+    const result = await f.service.collect(source, {
+      unified: true,
+      target: { product_scope: 'specific', product: 'roller blinds' },
+    });
+    assert.ok(
+      result.research_pages.some(
+        (page) => page.source_url === model && page.text.includes(productEvidence),
+      ),
+    );
+    assert.equal(f.calls.reads.length, 5);
+    assert.equal(f.calls.reads.includes(site + 'products/another'), false);
+    assert.ok(f.calls.reads.every((url) => url.startsWith(site)));
   } finally {
     f.service.close();
   }

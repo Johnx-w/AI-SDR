@@ -25,35 +25,12 @@ const resultNames: Record<string, string> = {
   failed: '失败',
 };
 const metricState: Record<string, string> = {
+  reconciled: '供应商已对账',
   running: '处理中',
   completed: '搜索完成',
   failed: '搜索失败',
   interrupted: '服务中断',
   uncertain: '供应商请求待核对',
-};
-const mapsStates: Record<string, string> = {
-  running: '查询中',
-  completed: '已查询',
-  identifiers_only: '仅地点编号',
-  unavailable: '不可用',
-  paused: '已暂停',
-  failed: '失败',
-  rate_limited: '限流',
-  deferred: '已延后',
-  budget_limit: '已达对照上限',
-};
-const mapsReasons: Record<string, string> = {
-  credentials_missing: '缺少 Places 凭据',
-  website_mapping_unavailable: '官网定位未开放',
-  binding_mismatch: '地图地点与官网主体不符',
-  conflicting_reference: '同一地点编号对应冲突信息',
-  permission_denied: '权限不足',
-  provider_busy: '供应商请求处理中',
-  provider_cooldown: '等待供应商恢复',
-  retry_deferred: '已延后重试',
-  request_unknown: '请求结果待核对',
-  invalid_response: '供应商响应异常',
-  provider_failed: '供应商请求失败',
 };
 const beijingTime = (value: string) =>
   new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
@@ -152,11 +129,15 @@ const collectionFailures: Record<string, string> = {
   worker_crashed: '浏览器工作进程退出',
   worker_failed: '浏览器工作进程失败',
   worker_timeout: '工作进程响应超时',
+  site_cooldown: '该官网连续超时或受阻，等待冷却',
+  site_browser_budget: '该官网补抓预算已用尽',
+  round_browser_budget: '本轮补抓预算已用尽',
   page_timeout: '单页超时',
   worker_memory_limit: '内存超限',
   worker_isolation_unavailable: '资源隔离暂不可用',
   provider_request_unknown: '外部提取结果待核对',
   provider_extract_failed: '外部提取失败',
+  origin_access_denied: '官网明确拒绝访问',
   snapshot_capacity: '快照存储空间不足',
 };
 const acquisitionStages: Record<string, string> = {
@@ -195,6 +176,7 @@ function CollectionAttempts({ attempts }: { attempts?: WebsiteCollectionAttempt[
         <small key={attempt.snapshot_id + index}>
           {collectionMethods[attempt.method] || attempt.method} ·{' '}
           {collectionStatuses[attempt.status] || attempt.status}
+          {attempt.http_status && <> · HTTP {attempt.http_status}</>}
           {attempt.reused ? ' · 已复用' : ''}
           {collectionReasons[attempt.reason] ? ' · ' + collectionReasons[attempt.reason] : ''}
           {attempt.failure_reason && collectionFailures[attempt.failure_reason]
@@ -227,17 +209,45 @@ function CollectionAttempts({ attempts }: { attempts?: WebsiteCollectionAttempt[
     </details>
   );
 }
+const requestErrors: Record<string, string> = {
+  insufficient_balance: '余额不足',
+  rate_limit: '供应商限流',
+  timeout: '请求超时',
+  connection_interrupted: '连接中断',
+  server_error: '供应商服务端错误',
+  http_rejection: '供应商拒绝请求',
+  response_unreadable: '应答无法解析',
+  transport_unknown: '网络错误原因未知',
+  response_unknown: '应答未知',
+};
 function PaidRequests({ requests }: { requests?: AcquisitionPaidRequest[] }) {
   if (!requests?.length) return null;
   return (
     <details>
       <summary>供应商请求（{requests.length}）</summary>
-      {requests.map(({ id, kind, provider, status, usage }) => (
-        <small key={id}>
-          {paidKinds[kind] || kind} · {provider} · {paidStatuses[status]}
-          {usage && <> · {usage.credits} 额度</>} · <code>{id}</code>
-        </small>
-      ))}
+      {requests.map(
+        ({
+          id,
+          kind,
+          provider,
+          status,
+          usage,
+          error_category,
+          duration_ms,
+          http_status,
+          upstream_request_id,
+        }) => (
+          <small key={id}>
+            {paidKinds[kind] || kind} · {provider} · {paidStatuses[status]}
+            {error_category && <> · {requestErrors[error_category] || error_category}</>}
+            {http_status && <> · HTTP {http_status}</>}
+            {duration_ms !== undefined && <> · {duration_ms} ms</>}
+            {upstream_request_id && <> · 上游编号 {upstream_request_id}</>}
+            {status === 'unknown' && !usage && ' · 用量未知'}
+            {usage && <> · {usage.credits} 额度</>} · <code>{id}</code>
+          </small>
+        ),
+      )}
     </details>
   );
 }
@@ -501,6 +511,9 @@ function DetailRows({
                 </a>
               ) : (
                 <span>{row.name || row.domain || '待核实企业'}</span>
+              )}
+              {row.review_kind && (
+                <small>{row.review_kind === 'collection_failed' ? '采集失败' : '候选缺证'}</small>
               )}
               {row.reason && <small>{row.reason}</small>}
               {row.discovery_sources?.some(({ kind }) => kind === 'maps') && (
@@ -803,6 +816,12 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
         <progress max={job.target} value={job.inserted} aria-label="去重后新增收录进度" />
       </div>
       <p>{job.message}</p>
+      {job.pendingCandidates?.map((candidate) => (
+        <div key={candidate.operation_id}>
+          外部请求待确认 · {candidate.source_url}
+          <PaidRequests requests={candidate.progress?.requests} />
+        </div>
+      ))}
       {job.collectionWait && (
         <p role="status">{collectionWaitReasons[job.collectionWait.reason]}</p>
       )}
@@ -911,24 +930,6 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
           )}
         </p>
       )}
-      {job.mapComparison ? (
-        <p className="muted">
-          {job.searchStats?.some(({ maps }) => maps?.status === 'completed') ? (
-            <>
-              确认新增 · 官网独有 {job.mapComparison.qualifiedNew.websiteOnly} · 地图独有{' '}
-              {job.mapComparison.qualifiedNew.mapsOnly} · 共同发现{' '}
-              {job.mapComparison.qualifiedNew.both}
-              {' · '}地图独有中引用 Scrapling 证据 {job.mapComparison.qualifiedNew.mapsAndScrapling}
-            </>
-          ) : (
-            '发现以官网搜索为主'
-          )}
-          {job.mapComparison.pausedReason &&
-            ` · 地图已暂停（${mapsReasons[job.mapComparison.pausedReason] || '待核对'}）`}
-        </p>
-      ) : (
-        <p className="muted">发现来源：官网搜索</p>
-      )}
       <div className="result-actions">
         {!job.scheduleId &&
           !job.sourceDeletedAt &&
@@ -957,6 +958,18 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
             停止任务
           </button>
         )}
+        {((job.status === 'partial' && job.reason === 'paid_uncertain') ||
+          (['completed', 'partial'].includes(job.status) && job.pendingPayment)) &&
+          !job.sourceDeletedAt && (
+            <button
+              type="button"
+              className="btn secondary"
+              disabled={busy}
+              onClick={() => control('resume')}
+            >
+              {job.reason === 'paid_uncertain' ? '核对原请求并继续' : '核对原请求'}
+            </button>
+          )}
         {job.status === 'paused' && !job.sourceDeletedAt && (
           <>
             <button
@@ -1017,7 +1030,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
                     <td>
                       {metric.query}
                       <small>
-                        官网搜索 ·{' '}
+                        {metric.directory_id ? '行业名录 · ' + metric.directory_id : '官网搜索'} ·{' '}
                         {metric.country ||
                           (job.input.country === WORLDWIDE_COUNTRY
                             ? WORLDWIDE_LABEL
@@ -1027,16 +1040,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
                         {metric.batch && <> · 第 {metric.batch} 批</>}
                         {metric.error ? ` · ${metric.error}` : ''}
                       </small>
-                      {metric.maps && (
-                        <small>
-                          地图 {mapsStates[metric.maps.status] || metric.maps.status}
-                          {metric.maps.reason &&
-                            ` · ${mapsReasons[metric.maps.reason] || '待核对'}`}
-                          {!!metric.maps.attempts &&
-                            ` · ${metric.maps.attempts} 次调用 · ${metric.maps.returned} 个地点`}
-                          {metric.maps.usage && ` · ${metric.maps.usage.credits} 额度`}
-                        </small>
-                      )}
+                      <PaidRequests requests={metric.paid_requests} />
                     </td>
                     <td>
                       {metric.discovered}

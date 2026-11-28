@@ -16,7 +16,7 @@ import { validateCountryScope } from './search-target.mjs';
 import { acquisitionCountryNames, WORLDWIDE_COUNTRY } from '../src/domain/country-catalog.ts';
 import { websiteAdmissionVersion } from './customer-eligibility.mjs';
 import {
-  acquisitionUrl,
+  discoveryUrlKey,
   identityIntegrityCode,
   identityIntegrityMessage,
 } from './acquisition-subject.mjs';
@@ -54,76 +54,35 @@ function knownResearchUsage(value) {
   return Object.fromEntries(researchUsageKeys.filter(valid).map((key) => [key, value[key]]));
 }
 
-function mapDiscoveryContext(job) {
-  const references = new Map();
-  const mapOnlyUrls = new Set();
-  const webUrls = new Set();
-  for (const row of job.rows) {
-    const url = acquisitionUrl(row.source_url);
-    if (row.source_kind === 'maps' && url) mapOnlyUrls.add(url);
-    else if (url) webUrls.add(url);
-    for (const source of row.discovery_sources || []) {
-      if (source.kind === 'maps') references.set(`${source.provider}:${source.reference}`, source);
+function accountUsage(job, row, raw) {
+  const usage = knownResearchUsage(raw);
+  if (!usage) return;
+  const total = { ...job.researchUsage };
+  for (const [key, value] of Object.entries(usage))
+    total[key] = (total[key] || 0) + value - (row.research_usage?.[key] || 0);
+  job.researchUsage = total;
+  row.research_usage = usage;
+}
+function accountResult(job, acceptedRow, usage, processedAt, updated = false) {
+  const metric = job.searchStats?.find((entry) => entry.id === acceptedRow.search_id);
+  if (metric) {
+    metric.researched++;
+    if (job.batch) metric.lastProcessedAt = processedAt;
+    const key = {
+      inserted: 'inserted',
+      duplicate: job.identityVersion && !updated ? 'duplicates' : 'updated',
+      rejected: 'rejected',
+      review: 'review',
+      failed: 'failed',
+    }[acceptedRow.result];
+    if (key && !(key === 'inserted' && acceptedRow.inserted_new === false)) metric[key]++;
+    if (acceptedRow.result === 'inserted') {
+      const grade = acceptedRow.assessment?.grade;
+      const bucket = ['A', 'B', 'C'].includes(grade) ? grade : 'unrated';
+      metric.ratings[bucket] = (metric.ratings[bucket] || 0) + 1;
     }
   }
-  for (const url of webUrls) mapOnlyUrls.delete(url);
-  return {
-    jobId: job.id,
-    references,
-    mapOnlyUrls,
-    blocked: job.mapsPaused,
-    used: job.searchStats.filter(({ maps }) => maps?.attempts > 0).length,
-    unknown: !!job.pendingSearch && job.searchStats.at(-1)?.maps?.status === 'running',
-  };
-}
-
-function mapComparison(job) {
-  const newRecords = new Set(
-    job.rows.filter(({ result }) => result === 'inserted').map(({ record_id }) => record_id),
-  );
-  const confirmed = new Map();
-  for (const row of job.rows) {
-    if (!newRecords.has(row.record_id)) continue;
-    if (!confirmed.has(row.record_id))
-      confirmed.set(row.record_id, { web: false, maps: false, scrapling: false });
-    const record = confirmed.get(row.record_id);
-    record.web ||= (row.discovery_sources || [{ kind: row.source_kind }]).some(
-      ({ kind }) => kind === 'web',
-    );
-    record.maps ||= row.discovery_sources?.some(({ kind }) => kind === 'maps');
-    record.scrapling ||= row.scrapling_evidence;
-  }
-  const qualifiedNew = {
-    websiteOnly: 0,
-    mapsOnly: 0,
-    both: 0,
-    mapsAndScrapling: 0,
-    scraplingOnly: 0,
-  };
-  for (const { web, maps, scrapling } of confirmed.values()) {
-    if (web && maps) qualifiedNew.both++;
-    else if (maps) qualifiedNew.mapsOnly++;
-    else if (web) qualifiedNew.websiteOnly++;
-    if (maps && !web && scrapling) qualifiedNew.mapsAndScrapling++;
-    else if (scrapling) qualifiedNew.scraplingOnly++;
-  }
-  const metrics = job.searchStats || [];
-  const usage = (source) => {
-    const amounts = metrics.map(source).filter(Number.isFinite);
-    return {
-      reportedSearches: amounts.length,
-      reportedCredits: amounts.reduce((sum, amount) => sum + amount, 0),
-    };
-  };
-  return {
-    qualifiedNew,
-    ...(job.mapsPaused ? { pausedReason: job.mapsPaused } : {}),
-    maps: {
-      calls: metrics.reduce((sum, { maps }) => sum + (maps?.attempts || 0), 0),
-      ...usage(({ maps }) => maps?.usage?.credits),
-    },
-    website: usage(({ usage }) => usage?.credits),
-  };
+  accountUsage(job, acceptedRow, usage);
 }
 
 export function validateCount(value = 20) {
@@ -144,6 +103,7 @@ export function validateResearchBudget(value, targetCount = 20) {
 const labels = {
   target_reached: '已达到新增目标',
   research_limit: '已达到研究次数上限',
+  search_quota_exhausted: '本轮两个搜索服务的额度均已用尽，已有候选已处理',
   search_limit: '已达到搜索次数上限',
   time_limit: '已达到 6 小时运行上限',
   exhausted: '当前筛选条件下的候选已处理完',
@@ -159,6 +119,7 @@ const labels = {
   source_deleted: '来源任务已删除，执行历史保留',
 };
 const interruptedReason = (job) => (job.batch ? 'checkpointed' : 'interrupted');
+const activeDiscoverySource = (item) => [undefined, 'web', 'directory'].includes(item?.source_kind);
 const uncertainReason = (job) => (job.batch ? 'write_uncertain' : 'uncertain');
 const batchCapacity = 200;
 const nextBatch = (job, reason) => ({
@@ -176,7 +137,9 @@ export class BatchJobs {
     discover,
     research,
     status,
+    directoryFor,
     discoveryReady,
+    operationProgress,
     readLeads,
     readLead,
     readAcquisitionCaptures = () => [],
@@ -185,7 +148,6 @@ export class BatchJobs {
     provider = 'native',
     scope = '',
     identityVersion,
-    mapComparisonEnabled = false,
     assertAutomaticIdentityIntegrity = () => {},
     onOutreachChange = () => {},
     recoveryIntervalMs = 15000,
@@ -209,7 +171,9 @@ export class BatchJobs {
     this.discover = discover;
     this.research = research;
     this.remoteStatus = status;
+    this.directoryFor = directoryFor;
     this.discoveryReady = discoveryReady;
+    this.operationProgress = operationProgress;
     this.readLeads = readLeads;
     this.readLead = readLead;
     this.readAcquisitionCaptures = readAcquisitionCaptures;
@@ -218,7 +182,6 @@ export class BatchJobs {
     this.provider = provider;
     this.scope = scope || provider;
     this.identityVersion = identityVersion;
-    this.mapComparisonEnabled = mapComparisonEnabled;
     this.assertAutomaticIdentityIntegrity = assertAutomaticIdentityIntegrity;
     this.onOutreachChange = onOutreachChange;
     this.isMaintaining = isMaintaining;
@@ -250,6 +213,10 @@ export class BatchJobs {
     this.outreachSnapshot = null;
     const stored = this.db.prepare('SELECT data FROM jobs WHERE id=?').get(job.id);
     const latest = stored && JSON.parse(stored.data);
+    if (latest?.stopRequested) {
+      job.stopRequested = true;
+      if (job.status === 'running') job.status = 'stopping';
+    }
     // A checkpoint may finish after a newer source-control decision.
     if ((latest?.sourceControlRevision || 0) > (job.sourceControlRevision || 0)) {
       for (const key of [
@@ -468,7 +435,6 @@ export class BatchJobs {
       countPolicy: 'broad-business-v1',
       admissionVersion: websiteAdmissionVersion,
       ...(this.identityVersion ? { identityVersion: this.identityVersion } : {}),
-      ...(this.identityVersion && this.mapComparisonEnabled ? { mapComparisonVersion: 1 } : {}),
       ...(executionVersion ? { executionVersion } : {}),
       updated: 0,
       skipped: 0,
@@ -484,7 +450,9 @@ export class BatchJobs {
       queue,
       carriedCandidates: queue.length,
       seen: queue.map((item) =>
-        this.identityVersion ? acquisitionUrl(item.source_url) : item.domain,
+        this.identityVersion
+          ? discoveryUrlKey(item.source_url, item.discovery_profile_url)
+          : item.domain,
       ),
       skippedDomains: [],
       rows: [],
@@ -567,18 +535,27 @@ export class BatchJobs {
             planKey,
             Math.max(
               0,
-              job.cursor - (job.pendingSearch && !job.pendingSearch.searchRegion ? 1 : 0),
+              job.cursor -
+                ((job.nextKeyword || job.pendingSearch) &&
+                !(job.nextKeyword || job.pendingSearch).searchRegion
+                  ? 1
+                  : 0),
             ),
             JSON.stringify(job.queue),
           );
       }
-      job.reason = reason;
+      const awaiting =
+        ['exhausted', 'research_limit', 'search_quota_exhausted'].includes(reason) &&
+        (job.pendingCandidates?.length || job.searchStats?.some((metric) => metric.pendingQuery));
+      job.reason = awaiting ? 'paid_uncertain' : reason;
       job.status = reason === 'target_reached' ? 'completed' : 'partial';
       job.completedAt = new Date(this.now()).toISOString();
       job.queue = [];
-      job.seen = [];
-      job.skippedDomains = [];
-      job.searchSignatures = [];
+      if (!awaiting) {
+        job.seen = [];
+        job.skippedDomains = [];
+        job.searchSignatures = [];
+      }
       job.pendingSearch = null;
       job.current = null;
       this.save(job);
@@ -589,18 +566,147 @@ export class BatchJobs {
       throw error;
     }
   }
+  parkCandidate(job) {
+    (job.pendingCandidates ||= []).push({
+      item: job.current,
+      progress: this.operationProgress?.(job.current.operation_id),
+    });
+    job.current = null;
+    job.pending = 0;
+    delete job.collectionWait;
+  }
+  hasPendingPayment(job) {
+    return Boolean(
+      job.pendingCandidates?.length ||
+        job.searchStats?.some((metric) => metric.pendingQuery) ||
+        [...(job.searchStats || []), ...job.rows].some((item) =>
+          item.paid_requests?.some((r) => ['unknown', 'pending'].includes(r.status)),
+        ),
+    );
+  }
+  async auditFinishedRequests(job, { searchOnly = false } = {}) {
+    const pending = (requests) =>
+      requests?.some(({ status }) => ['unknown', 'pending'].includes(status));
+    const operations = new Set(
+      [
+        ...job.searchStats
+          .filter((metric) => metric.pendingQuery || pending(metric.paid_requests))
+          .map((metric) => metric.discoveryRequestId),
+        ...(searchOnly
+          ? []
+          : [
+              ...job.rows
+                .filter((row) => pending(row.paid_requests))
+                .map((row) => row.operation_id),
+              ...(job.pendingCandidates || []).map((candidate) => candidate.item.operation_id),
+            ]),
+      ].filter(Boolean),
+    );
+    const confirmed = new Map();
+    for (const id of operations) {
+      if (await this.discoveryReady(id)) {
+        const progress = this.operationProgress(id);
+        if (progress?.requests?.length && !pending(progress.requests)) confirmed.set(id, progress);
+      }
+    }
+    if (!confirmed.size) throw fail(409, '供应商尚未确认原请求，未重新派发');
+    const current = this.get(job.id);
+    for (const metric of current.searchStats) {
+      const progress = confirmed.get(metric.discoveryRequestId);
+      if (!progress) continue;
+      metric.paid_requests = progress.requests;
+      metric.usage =
+        progress.requests.find((r) => r.kind === 'web_search' && r.status === 'completed')?.usage ||
+        null;
+      metric.status = 'reconciled';
+      delete metric.error;
+      delete metric.pendingQuery;
+    }
+    for (const row of current.rows) {
+      const progress = confirmed.get(row.operation_id);
+      if (progress) {
+        row.paid_requests = progress.requests;
+        row.web_usage = progress.web_usage;
+        accountUsage(current, row, progress.research_usage);
+      }
+    }
+    current.pendingCandidates = (current.pendingCandidates || []).filter(({ item }) => {
+      const progress = confirmed.get(item.operation_id);
+      if (!progress) return true;
+      current.rows.push({
+        ...item,
+        result: 'review',
+        review_kind: 'missing_evidence',
+        reason: '供应商已对账，任务已结束，候选尚待核实',
+        paid_requests: progress.requests,
+      });
+      const row = current.rows.at(-1);
+      row.web_usage = progress.web_usage;
+      row.collection_attempts = progress.collection_attempts;
+      accountResult(current, row, progress.research_usage, new Date(this.now()).toISOString());
+      current.review = (current.review || 0) + 1;
+      return false;
+    });
+    if (current.reason === 'paid_uncertain' && !this.hasPendingPayment(current))
+      current.reason = 'research_limit';
+    this.save(current);
+    return current;
+  }
   async reconcile(job) {
+    if (
+      job.status === 'partial' &&
+      job.reason === 'paid_uncertain' &&
+      !job.current &&
+      !job.pendingSearch
+    ) {
+      for (const candidate of job.pendingCandidates || []) {
+        const result = await this.remoteStatus(candidate.item.operation_id);
+        if (!result?.resumeSafe && !result?.settled) continue;
+        job.current = candidate.item;
+        job.pendingCandidates = job.pendingCandidates.filter((item) => item !== candidate);
+        this.save(job);
+        return;
+      }
+      if (job.input.research_budget !== undefined && job.researched >= job.input.research_budget) {
+        await this.auditFinishedRequests(job, { searchOnly: true });
+        return;
+      }
+      for (const metric of job.searchStats) {
+        if (!metric.pendingQuery || !(await this.discoveryReady(metric.discoveryRequestId)))
+          continue;
+        job.pendingSearch = metric.pendingQuery;
+        job.pendingMetricId = metric.id;
+        this.save(job);
+        return;
+      }
+      throw fail(409, '供应商尚未确认原请求，未重新派发');
+    }
     if (job.batch && job.pendingSearch && this.discoveryReady) {
-      const id = job.searchStats.at(-1)?.discoveryRequestId;
+      const metric = job.pendingMetricId
+        ? job.searchStats.find((item) => item.id === job.pendingMetricId)
+        : job.searchStats.at(-1);
+      const id = metric?.discoveryRequestId;
       const retired =
         job.input.country === WORLDWIDE_COUNTRY &&
         !acquisitionCountryNames.includes(job.pendingSearch.country);
-      if ((!id && !retired) || (id && !(await this.discoveryReady(id))))
-        throw fail(409, '当前搜索请求结果待供应商核对，暂未开启下一次搜索');
+      if (!id && !retired) throw fail(409, '当前搜索缺少请求编号，等待核对');
+      if (id && !(await this.discoveryReady(id))) {
+        metric.pendingQuery = job.pendingSearch;
+        metric.paid_requests = this.operationProgress?.(id)?.requests || metric.paid_requests;
+        metric.status = 'uncertain';
+        job.pendingSearch = null;
+        delete job.pendingMetricId;
+        this.save(job);
+      }
     }
     if (!job.current) return;
     const result = await this.remoteStatus(job.current.operation_id);
     if (job.batch && (result?.resumeSafe || result?.missing)) return;
+    if (job.batch && result?.paidUnknown) {
+      this.parkCandidate(job);
+      this.save(job);
+      return;
+    }
     if (!result?.settled)
       throw fail(
         409,
@@ -687,13 +793,27 @@ export class BatchJobs {
       if (job.sourceDeletedAt) throw fail(409, '来源任务已删除，不能继续');
       if (automatic && job.manualPaused) return job;
       const revision = job.sourceControlRevision || 0;
-      if (job.status !== 'paused') throw fail(409, '只有暂停任务可以继续');
+      const spentSearchBudget =
+        job.input.research_budget !== undefined &&
+        job.researched >= job.input.research_budget &&
+        !job.pendingCandidates?.length;
+      const resumePending =
+        job.status === 'partial' && job.reason === 'paid_uncertain' && !spentSearchBudget;
+      const auditOnly =
+        ['completed', 'partial'].includes(job.status) &&
+        !resumePending &&
+        this.hasPendingPayment(job);
+      if (job.status !== 'paused' && !resumePending && !auditOnly)
+        throw fail(409, '只有暂停任务或等待对账的任务可以继续');
+      if (resumePending && this.blockingJob(job.input, job.scheduleId))
+        throw fail(409, '请等待当前获客任务结束');
       if (job.scope !== this.scope) throw fail(409, '任务所属客户库已变化，请切回原客户库再继续');
       if (!['web', 'tavily_web', undefined].includes(job.input.acquisition_channel))
         throw fail(409, '该获客渠道已停用');
       if (job.provider !== this.provider)
         throw fail(409, '该任务由其他执行引擎创建，已停止支持，请核对历史结果');
       if (automatic && this.isMaintaining()) return job;
+      if (auditOnly) return await this.auditFinishedRequests(job);
       this.assertAutomaticIdentityIntegrity();
       await this.reconcile(job);
       if (automatic && (this.closed || this.isMaintaining())) return job;
@@ -717,6 +837,9 @@ export class BatchJobs {
           job.cursor = 0;
         }
       }
+      if (resumePending && this.blockingJob(job.input, job.scheduleId))
+        throw fail(409, '请等待当前获客任务结束');
+      delete job.completedAt;
       job.status = job.stopRequested ? 'stopping' : 'running';
       job.reason = '';
       job.manualPaused = false;
@@ -777,7 +900,7 @@ export class BatchJobs {
         latest.current?.operation_id !== job.current.operation_id
       )
         return;
-      if (latest.batch && (result?.resumeSafe || result?.missing)) {
+      if (latest.batch && (result?.resumeSafe || result?.missing || result?.paidUnknown)) {
         await this.resume(job.id, { automatic: true });
         return;
       }
@@ -970,77 +1093,28 @@ export class BatchJobs {
       }
       const acceptedRow = job.rows.at(-1);
       if (output.collection_attempts) acceptedRow.collection_attempts = output.collection_attempts;
+      if (acceptedRow.result === 'review') {
+        const attempts = output.collection_attempts || [];
+        acceptedRow.review_kind =
+          attempts.length && attempts.every((attempt) => attempt.status !== 'ok')
+            ? 'collection_failed'
+            : 'missing_evidence';
+      }
       if (output.collection_gaps) acceptedRow.collection_gaps = output.collection_gaps;
       if (output.research_trace) acceptedRow.research_trace = output.research_trace;
-      if (job.mapComparisonVersion) {
-        if (item.discovery_sources) acceptedRow.discovery_sources = item.discovery_sources;
-        if (output.discovery_sources && acceptedRow.record_id) {
-          acceptedRow.discovery_sources = output.discovery_sources;
-          const unverified = item.discovery_sources.filter(
-            (source) =>
-              !output.discovery_sources.some(
-                ({ kind, provider, reference }) =>
-                  kind === source.kind &&
-                  provider === source.provider &&
-                  reference === source.reference,
-              ),
-          );
-          if (unverified.length) acceptedRow.unverified_map_sources = unverified;
-        }
-        if (output.maps_binding) acceptedRow.maps_binding = output.maps_binding;
-        if (output.maps_binding === 'mismatch') job.mapsPaused = 'binding_mismatch';
-        const cited = new Set(
-          [
-            ...(output.research?.activity_verification?.sources || []).map(
-              ({ snapshot_id }) => snapshot_id,
-            ),
-            ...(output.research?.company_identity?.evidence || []).map(
-              ({ snapshot_id }) => snapshot_id,
-            ),
-          ].filter(Boolean),
-        );
-        if (
-          acceptedRow.record_id &&
-          output.collection_attempts?.some(
-            ({ status, method, snapshot_id }) =>
-              status === 'ok' && method === 'scrapling' && cited.has(snapshot_id),
-          )
-        )
-          acceptedRow.scrapling_evidence = true;
-      }
       if (written) acceptedRow.stored = true;
-      const unresolved = output?.paid_requests?.filter(({ status }) =>
-        ['pending', 'unknown'].includes(status),
-      );
-      if (unresolved?.length) acceptedRow.paid_requests = unresolved;
+      if (output.paid_requests?.length) acceptedRow.paid_requests = output.paid_requests;
       if (output.web_usage && (job.batch || output.web_usage.web_extract_calls))
         acceptedRow.web_usage = output.web_usage;
-      const metric = job.searchStats?.find((entry) => entry.id === item.search_id);
-      if (metric) {
-        metric.researched++;
-        if (job.batch) metric.lastProcessedAt = new Date(this.now()).toISOString();
-        const key = {
-          inserted: 'inserted',
-          duplicate: job.identityVersion && output?.更新 !== 1 ? 'duplicates' : 'updated',
-          rejected: 'rejected',
-          review: 'review',
-          failed: 'failed',
-        }[acceptedRow.result];
-        if (key && !(key === 'inserted' && acceptedRow.inserted_new === false)) metric[key]++;
-        if (acceptedRow.result === 'inserted') {
-          const grade = acceptedRow.assessment?.grade;
-          const bucket = ['A', 'B', 'C'].includes(grade) ? grade : 'unrated';
-          metric.ratings[bucket] = (metric.ratings[bucket] || 0) + 1;
-        }
-      }
       const latest = this.get(job.id);
-      const usage = knownResearchUsage(output?.research_usage);
-      if (usage) {
-        const total = { ...latest.researchUsage };
-        for (const [key, value] of Object.entries(usage)) total[key] = (total[key] || 0) + value;
-        job.researchUsage = total;
-        acceptedRow.research_usage = usage;
-      }
+      job.researchUsage = latest.researchUsage;
+      accountResult(
+        job,
+        acceptedRow,
+        output?.research_usage,
+        new Date(this.now()).toISOString(),
+        output?.更新 === 1,
+      );
       if (latest.status === 'stopping') job.status = 'stopping';
       job.current = null;
       job.pending = 0;
@@ -1128,10 +1202,29 @@ export class BatchJobs {
           }
         }
         if (!j.current && !j.queue.length) {
+          const exhaustedProviders = new Set();
+          for (const metric of j.searchStats || []) {
+            for (const receipt of metric.paid_requests || []) {
+              if (
+                receipt.kind === 'web_search' &&
+                receipt.status === 'failed' &&
+                receipt.http_status === 402
+              )
+                exhaustedProviders.add(receipt.provider);
+            }
+          }
+          if (
+            !j.pendingSearch &&
+            exhaustedProviders.has('anysearch') &&
+            exhaustedProviders.has('deepseek')
+          ) {
+            this.finish(j, 'search_quota_exhausted');
+            return;
+          }
           const plan = j.queryPlan || searchPlan(j.input);
           j.searchSignatures ||= [];
           const unusedSearch = (candidate) => {
-            if (!candidate) return;
+            if (!candidate || !activeDiscoverySource(candidate)) return;
             const signature = createHash('sha256')
               .update(JSON.stringify(batch ? candidate.query : [candidate, j.seen.slice(-150)]))
               .digest('hex');
@@ -1141,6 +1234,7 @@ export class BatchJobs {
           };
           let search =
             j.pendingSearch ||
+            j.nextKeyword ||
             unusedSearch(regionalSearchAfter(j)) ||
             (batch && productiveSearch(j, plan, unusedSearch));
           // Revisit a query only when excluded domains have changed. This can
@@ -1152,12 +1246,32 @@ export class BatchJobs {
             this.finish(j, 'exhausted');
             return;
           }
-          const mapsContext =
-            j.mapComparisonVersion && this.mapComparisonEnabled
-              ? mapDiscoveryContext(j)
-              : undefined;
           j.searchStats ||= [];
-          const previous = batch && j.pendingSearch && j.searchStats.at(-1);
+          if (!activeDiscoverySource(search)) {
+            j.pendingSearch = null;
+            delete j.pendingMetricId;
+            delete j.nextKeyword;
+            checkpoint(j);
+            continue;
+          }
+          if (batch && !j.pendingSearch) {
+            const directory = this.directoryFor?.(j.input, search.country, j.searchStats);
+            if (directory) {
+              j.nextKeyword = search;
+              search = {
+                country: search.country,
+                query: directory,
+                source_kind: 'directory',
+                directory_id: directory,
+              };
+            } else delete j.nextKeyword;
+          }
+          const previous =
+            batch &&
+            j.pendingSearch &&
+            (j.pendingMetricId
+              ? j.searchStats.find((metric) => metric.id === j.pendingMetricId)
+              : j.searchStats.at(-1));
           if (!previous?.discoveryRequestId) j.searches++;
           j.pendingSearch = search;
           const metric = previous?.discoveryRequestId
@@ -1165,6 +1279,7 @@ export class BatchJobs {
             : {
                 id: `${j.id}:search:${j.searches}`,
                 query: search.query,
+                ...(search.directory_id ? { directory_id: search.directory_id } : {}),
                 country: search.country,
                 ...(batch ? { batch: j.batch.number, language: search.language || 'en' } : {}),
                 ...(search.searchRegion ? { searchRegion: search.searchRegion } : {}),
@@ -1192,33 +1307,40 @@ export class BatchJobs {
             j.searchStats.push(metric);
           }
           metric.status = 'running';
+          delete metric.pendingQuery;
           delete metric.error;
-          if (mapsContext) {
-            mapsContext.beforeRequest = (attempts) => {
-              metric.maps = { status: 'running', attempts, returned: 0, resolved: 0 };
-              checkpoint(j);
-            };
-          }
           checkpoint(j);
           let found;
           try {
             found = await this.discover(j.input, search, j.seen, {
+              exhaustedProviders,
               admissionVersion: j.admissionVersion || 'legacy',
               ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
-              ...(mapsContext ? { mapsContext } : {}),
               ...(metric.discoveryRequestId
                 ? { discoveryRequestId: metric.discoveryRequestId }
                 : {}),
             });
           } catch (error) {
             metric.status = error.code === 'ACQUISITION_PAID_UNKNOWN' ? 'uncertain' : 'failed';
+            if (error.paidRequest) metric.paid_requests = error.paidRequests || [error.paidRequest];
             metric.error =
               error.status || error.code?.startsWith('ACQUISITION_PAID')
                 ? error.message
                 : '本次搜索未取得结果';
             metric.completedAt = new Date(this.now()).toISOString();
-            if (metric.discoveryRequestId && error.code === 'ACQUISITION_PAID_FAILED') {
+            if (search.directory_id) {
+              metric.error = '名录读取失败，本市场继续关键词搜索';
               j.pendingSearch = null;
+              checkpoint(j);
+              continue;
+            }
+            if (
+              metric.discoveryRequestId &&
+              ['ACQUISITION_PAID_FAILED', 'ACQUISITION_PAID_UNKNOWN'].includes(error.code)
+            ) {
+              if (metric.status === 'uncertain') metric.pendingQuery = search;
+              j.pendingSearch = null;
+              delete j.pendingMetricId;
               checkpoint(j);
               continue;
             }
@@ -1228,14 +1350,8 @@ export class BatchJobs {
           metric.status = 'completed';
           metric.completedAt = new Date(this.now()).toISOString();
           metric.usage = found.usage || null;
-          if (found.maps) {
-            metric.maps = found.maps;
-            if (
-              found.maps.status === 'paused' ||
-              ['permission_denied', 'request_unknown'].includes(found.maps.reason)
-            )
-              j.mapsPaused = found.maps.reason;
-          }
+          if (found.paid_requests) metric.paid_requests = found.paid_requests;
+          delete j.pendingMetricId;
           j.pendingSearch = null;
           for (const c of found.review_candidates || []) {
             j.review++;
@@ -1263,7 +1379,9 @@ export class BatchJobs {
           j.status = fresh.status;
           for (const c of found.skipped_existing || []) {
             metric.duplicates++;
-            const d = j.identityVersion ? acquisitionUrl(c.url) : domainKey(c.url);
+            const d = j.identityVersion
+              ? discoveryUrlKey(c.url, c.discovery_profile_url)
+              : domainKey(c.url);
             if (d && !j.skippedDomains.includes(d)) {
               j.skippedDomains.push(d);
               j.skipped++;
@@ -1271,12 +1389,18 @@ export class BatchJobs {
           }
           for (const c of found.candidates || []) {
             const domain = domainKey(c.source_url);
-            const candidate = j.identityVersion ? acquisitionUrl(c.source_url) : domain;
-            if (candidate && (!j.seen.includes(candidate) || c.discovery_sources?.length)) {
+            const urlKey = j.identityVersion
+              ? discoveryUrlKey(c.source_url, c.discovery_profile_url)
+              : domain;
+            const candidate =
+              c.directory_id && urlKey
+                ? JSON.stringify([c.directory_id, c.directory_name, urlKey])
+                : urlKey;
+            if (candidate && !j.seen.includes(candidate)) {
               if (!j.seen.includes(candidate)) j.seen.push(candidate);
               j.queue.push({
                 ...c,
-                source_kind: c.source_kind === 'maps' ? 'maps' : search.source_kind || 'web',
+                source_kind: search.source_kind || 'web',
                 domain,
                 source_url: c.source_url,
                 source_title: c.source_title || '',
@@ -1291,7 +1415,11 @@ export class BatchJobs {
           // Give the domains just returned by search priority in its bounded exclusion list.
           const repeated = new Set(
             (found.skipped_existing || [])
-              .map((c) => (j.identityVersion ? acquisitionUrl(c.url) : domainKey(c.url)))
+              .map((c) =>
+                j.identityVersion
+                  ? discoveryUrlKey(c.url, c.discovery_profile_url)
+                  : domainKey(c.url),
+              )
               .filter(Boolean),
           );
           if (repeated.size)
@@ -1300,21 +1428,10 @@ export class BatchJobs {
           continue;
         }
         const item = j.current || j.queue.shift();
-        if (
-          !j.current &&
-          j.mapsPaused &&
-          item.discovery_sources?.some(({ kind }) => kind === 'maps')
-        ) {
-          const website = item.discovery_sources.filter(({ kind }) => kind === 'web');
-          if (!website.length) {
-            j.review++;
-            const metric = j.searchStats.find(({ id }) => id === item.search_id);
-            if (metric) metric.review++;
-            j.rows.push({ ...item, result: 'review', reason: '地图路径暂停，待独立核实企业官网' });
-            checkpoint(j);
-            continue;
-          }
-          item.discovery_sources = website;
+        if (!activeDiscoverySource(item)) {
+          j.current = null;
+          checkpoint(j);
+          continue;
         }
         // Keeping one operation in flight per job reserves its final slot until readback.
         if (!j.current) {
@@ -1353,6 +1470,11 @@ export class BatchJobs {
           stamp(j);
           await this.accept(j, output);
         } catch (error) {
+          if (batch && error.code === 'ACQUISITION_PAID_UNKNOWN') {
+            this.parkCandidate(j);
+            checkpoint(j);
+            continue;
+          }
           if (error.code === 'ACQUISITION_INTERRUPTED' && this.get(id).status === 'stopping') {
             this.finish(j, 'stopped');
             return;
@@ -1408,11 +1530,14 @@ export class BatchJobs {
             pendingSearch: undefined,
           }
         : {}),
+      pendingPayment: !summary && this.hasPendingPayment(job),
+      pendingCandidates: summary
+        ? undefined
+        : job.pendingCandidates?.map(({ item, progress }) => ({ ...item, progress })),
       queue: undefined,
       seen: undefined,
       skippedDomains: undefined,
       searchSignatures: undefined,
-      ...(!summary && job.mapComparisonVersion ? { mapComparison: mapComparison(job) } : {}),
       ...(job.batch
         ? {
             coverage,

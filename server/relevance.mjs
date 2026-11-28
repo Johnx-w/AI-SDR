@@ -162,12 +162,27 @@ const specialistApplication =
 export function hasConflictingProductUse(value, quote, sourceText = '') {
   if (specialistApplication.test(value)) return true;
   if (!specialistApplication.test(quote)) {
-    // A bare catalog heading on a specialist's page cannot establish architectural use.
-    return (
-      specialistApplication.test(sourceText) &&
-      !/\b(?:residential|buildings?|bedrooms?|homes?|house windows?|patios?|pergolas?|window (?:furnishings?|treatments?|coverings?))\b|住宅|建筑|家居|庭院|阳台|窗饰/i.test(
-        quote,
-      )
+    const buildingUse =
+      /\b(?:residential|buildings?|bedrooms?|homes?|house windows?|patios?|pergolas?|(?:government|military) facilities)\b|住宅|建筑|家居|庭院|阳台/i;
+    const namedWindowUse = /\bwindow (?:furnishings?|treatments?|coverings?)\b|窗饰/i;
+    if (
+      !specialistApplication.test(sourceText) ||
+      buildingUse.test(quote) ||
+      namedWindowUse.test(quote)
+    )
+      return false;
+    // A dedicated window product can use the site's own separate architectural context.
+    // A generic heading on a specialist-only page still cannot establish its use.
+    return !(
+      hasWindowApplication(quote) &&
+      sourceText
+        .split(/[.!?;\n。！？；]/)
+        .some(
+          (line) =>
+            !specialistApplication.test(line) &&
+            buildingUse.test(line) &&
+            windowIndustryPattern.test(line),
+        )
     );
   }
   // Mixed catalogs can still establish this product with a separate, explicit statement.

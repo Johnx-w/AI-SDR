@@ -227,6 +227,13 @@ export function parseCompanyResearch(
           if (quote) break;
         }
       if (quote) {
+        if (
+          f.field === 'actual_country' &&
+          /^(?:shopping\s+from\b[^?\n]*\?|(?:select|choose|change)\s+(?:your\s+)?(?:country|region|market)\b)/i.test(
+            quote.trim(),
+          )
+        )
+          return [];
         const origin = page.evidence_by_url
           ?.get(f.source_url)
           ?.origins.find((evidence) => evidence.text.includes(quote));
@@ -403,7 +410,10 @@ export function parseCompanyResearch(
         !['products', 'manufactured_products', 'demand_products'].includes(f.field) ||
         approvedSources.some(
           (s) =>
-            s.field === f.field &&
+            (s.field === f.field ||
+              (f.field === 'products' &&
+                s.field === 'manufactured_products' &&
+                supportsWindowUse(s))) &&
             s.value === f.value &&
             s.source_url === f.source_url &&
             s.quote === f.quote,

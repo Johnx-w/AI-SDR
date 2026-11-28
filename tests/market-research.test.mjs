@@ -80,6 +80,46 @@ test('AI 剔除无依据事实，保留服务 C 端的企业及其客群事实',
   assert.equal(fields['画像JSON'], undefined);
   assert.equal(fields['社媒JSON'], undefined);
 });
+test('购物地区选择器引用不能作为企业国家证据，独立官网邮政地址仍可用', () => {
+  const source_url = 'https://business.example.org/';
+  const quote = 'Shopping From Canada?\nSelect Blinds Canada';
+  const target = { country: 'United States', market_countries: ['United States'] };
+  const respond = (value, evidence) => ({
+    status: 'completed',
+    output: [
+      {
+        content: [
+          {
+            type: 'output_text',
+            text: {
+              entity_type: { value: 'business', quote: evidence, source_url },
+              actual_country: { value, quote: evidence, source_url },
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const page = { source_url, research_pages: [{ source_url, text: quote }] };
+  const unverified = parseCompanyResearch(respond('United States', quote), page, target);
+  assert.equal(unverified.actual_country, null);
+  assert.equal(unverified.country_match, 'unknown');
+  for (const address of [
+    'Registered office: 120 Trade Road, Chandler, AZ 85226, United States.',
+    'Distribution office: 30 Business Way, Miami, FL 33167, United States.',
+  ]) {
+    const verified = parseCompanyResearch(
+      respond('United States', address),
+      {
+        source_url,
+        research_pages: [{ source_url, text: address + '\n' + quote }],
+      },
+      target,
+    );
+    assert.equal(verified.actual_country, 'United States');
+    assert.equal(verified.country_match, 'matched');
+  }
+});
 test('电话尾行不会拼入邮政地址；禁用平台不参与社媒解析', () => {
   const e = extractWebsiteMetadata({
     sourceUrl: 'https://business.example.org/',

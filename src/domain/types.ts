@@ -34,6 +34,7 @@ export interface AcquisitionDiscoverySource {
   discovered_at: string;
 }
 export interface SearchMetric {
+  paid_requests?: AcquisitionPaidRequest[];
   id: string;
   query: string;
   country: string;
@@ -54,7 +55,8 @@ export interface SearchMetric {
   review: number;
   failed: number;
   ratings: Record<string, number>;
-  source_kind?: 'web';
+  source_kind?: 'web' | 'directory';
+  directory_id?: string;
   family?: string;
   dispatchEvidence?: { metered: string[]; attempts: string[] };
   usage?: {
@@ -64,20 +66,13 @@ export interface SearchMetric {
     run_reserved_records?: number;
     credits?: number | null;
   } | null;
-  maps?: {
-    status: string;
-    reason?: string;
-    attempts: number;
-    returned: number;
-    resolved: number;
-    usage?: { credits: number };
-  };
 }
 export interface DiscoveryQuery {
   country: string;
   query: string;
   language?: string;
-  source_kind?: 'web';
+  source_kind?: 'web' | 'directory';
+  directory_id?: string;
   family?: string;
 }
 export interface IntegrationStatus {
@@ -99,6 +94,7 @@ export interface WebsiteCollectionAttempt {
   status: string;
   reason: string;
   failure_reason?: string;
+  http_status?: number;
   reused?: boolean;
   resource_wait?: { reason: string; wait_ms: number; end?: string };
 }
@@ -112,6 +108,10 @@ export interface AcquisitionReviewDecision {
   reason: string;
 }
 export interface AcquisitionPaidRequest {
+  duration_ms?: number;
+  error_category?: string;
+  http_status?: number;
+  upstream_request_id?: string;
   id: string;
   kind: string;
   provider: string;
@@ -128,6 +128,13 @@ export interface AcquisitionCurrentProgress {
   web_usage?: { web_extract_calls: number; web_extract_credits?: number };
 }
 export interface AcquisitionJob {
+  reason?: string;
+  pendingPayment?: boolean;
+  pendingCandidates?: {
+    source_url: string;
+    operation_id: string;
+    progress?: AcquisitionCurrentProgress;
+  }[];
   manualPaused?: boolean;
   sourcePause?: { outreachPlanId?: string; reason: string };
   sourceControlRevision?: number;
@@ -165,18 +172,6 @@ export interface AcquisitionJob {
   review?: number;
   researchUsage?: ResearchUsage;
   searchStats?: SearchMetric[];
-  mapComparison?: {
-    pausedReason?: string;
-    qualifiedNew: {
-      websiteOnly: number;
-      mapsOnly: number;
-      both: number;
-      mapsAndScrapling: number;
-      scraplingOnly: number;
-    };
-    maps: { calls: number; reportedSearches: number; reportedCredits: number };
-    website: { reportedSearches: number; reportedCredits: number };
-  };
   queryPlan?: DiscoveryQuery[];
   message: string;
   createdAt: string;
@@ -184,9 +179,11 @@ export interface AcquisitionJob {
   rows: {
     domain?: string;
     source_url?: string;
-    source_kind?: 'web' | 'maps';
+    source_kind?: 'web' | 'directory' | 'maps';
+    directory_id?: string;
     discovery_sources?: AcquisitionDiscoverySource[];
     unverified_map_sources?: AcquisitionDiscoverySource[];
+    review_kind?: 'collection_failed' | 'missing_evidence';
     result: string;
     name?: string;
     reason?: string;

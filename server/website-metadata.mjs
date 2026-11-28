@@ -1,6 +1,7 @@
 import { countryFor } from '../src/domain/country-catalog.ts';
 import { extractContacts } from './contact-extractor.mjs';
 import { normalizePhoneLines } from './phone-format.mjs';
+import { productsRelevant } from './relevance.mjs';
 export function websiteTextExcerpt(content, limit = 12000) {
   const text = String(content || '')
     .replace(/!\[[^\]]*\]\(\s*data:[^)]*\)/gi, '')
@@ -57,7 +58,7 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
       .replace(/&nbsp;|&#160;/g, ' ');
   const plain = (value) =>
     decode(value)
-      .replace(/<(script|style|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<(script|style|svg)(?=[\s>])[^>]*(?<!\/)>[\s\S]*?<\/\1>/gi, ' ')
       .replace(/<[^>]*>/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -304,66 +305,114 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
 const imprint = /\/(?:impressum|imprint|legal[-_]notice)\/?$/i;
 const legalPage =
   /\/(?:privacy(?:[-_/](?:policy|notice|statement))?|terms(?:[-_/](?:and|conditions|of|service|use))*|legal|impressum)\/?$/i;
+const contactPage = /\/contact(?:[-_]us)?(?:\.html?)?\/?$/i;
+const locationsPage = /\/(?:our[-_])?locations\/?$/i;
+const aboutPage = /\/about(?:[-_]us)?(?:\.html?)?\/?$/i;
 const productDetail = /\/motorized-shad(?:es|ing)(?:\.html?)?\/?$/i;
 const productIndex =
   /\/(?:products?|collections?|shop|services?|blinds(?:-range)?|shutters|curtains|awnings)\/?$/i;
 
-export function websitePagePriority(url, includeProducts = false) {
+function productIndexPath(path) {
+  return path.replace(/\/page\/\d+\/?$/i, '');
+}
+
+export function websiteRegionPath(url) {
+  const path = websiteScope(url)?.path || '';
+  return path.match(/^\/(?:americas|emea|apac)\/[a-z]{2}(?:-[a-z]{2})?(?=\/|$)/i)?.[0];
+}
+
+export function websitePagePriority(url, includeProducts = false, matchedPages, regionPath) {
   const scope = websiteScope(url);
   const path = scope?.path || '';
   if (includeProducts) {
-    if (scope && url === scope.origin + '/') return 8;
-    if (imprint.test(path)) return 7;
+    if (scope && url === scope.origin + (regionPath || '') + '/') return 8;
+    if (imprint.test(path)) return 7.75;
+    if (productDetail.test(path)) return 7.5;
+    if (contactPage.test(path)) return 7;
+    if (aboutPage.test(path)) return 6.875;
+    if (matchedPages?.has(url)) return 6.75;
+    if (locationsPage.test(path)) return 6.5;
     if (legalPage.test(path)) return 6;
-    if (productDetail.test(path)) return 5;
-    if (productIndex.test(path)) return 4;
+    if (scope && productIndex.test(productIndexPath(path))) {
+      const pageParams = new URL(scope.url).searchParams;
+      const paginated =
+        path !== productIndexPath(path) ||
+        [...pageParams.keys()].some((name) => /^(?:page|paged|pagenumber|offset)$/i.test(name));
+      return paginated ? 1 : regionPath || matchedPages?.size ? 4 : 7.25;
+    }
   }
   if (/contact|联系我们|聯絡/i.test(url)) return 3;
   if (/about/i.test(url)) return 2;
   return legalPage.test(path) ? 1 : 0;
 }
 
-export function planWebsitePages(sourceUrl, content = '', { includeProducts = false } = {}) {
+export function planWebsitePages(
+  sourceUrl,
+  content = '',
+  { includeProducts = false, target, matchedPages, regionPath } = {},
+) {
   const base = websiteScope(sourceUrl);
   if (!base) return [];
-  const urls = [base.url, base.origin + '/'];
+  const urls = [base.url, base.origin + (regionPath || '') + '/'];
   const links = [
     ...String(content)
-      .replace(/<(script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-      .matchAll(/(?:<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["']|\[[^\]]*\]\(([^\s)]+)\))/gi),
+      .replace(/<(script|style|svg|noscript)(?=[\s>])[^>]*(?<!\/)>[\s\S]*?<\/\1>/gi, ' ')
+      .matchAll(
+        /(?:<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'](?:[^>]*>((?:(?!<a\b)[\s\S]){0,512})<\/a>)?|\[([^\]]*)\]\(([^\s)]+)\))/gi,
+      ),
   ];
   for (const m of links) {
-    const raw = m[1] || m[2];
+    const raw = m[1] || m[4];
     const next = websiteScope(raw, base.url);
+    const linkedRegion = regionPath && websiteRegionPath(next?.url);
+    if (linkedRegion && linkedRegion !== regionPath) continue;
+    const label = (m[2] || m[3] || '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const matchedProduct =
+      includeProducts &&
+      target?.product_scope === 'specific' &&
+      next?.domain === base.domain &&
+      /\/(?:products?|collections?)\/[^/]/i.test(next.path) &&
+      label.length <= 100 &&
+      productsRelevant([label], target) === 'matched';
     if (
       next &&
       next.domain === base.domain &&
       (/contact|about|联系我们|聯絡|service[-_/ ]?areas?|areas[-_/ ](?:we[-_/ ])?(?:serve|service)/i.test(
-        m[0],
+        m[4] ? m[0] : raw,
       ) ||
         legalPage.test(next.path) ||
         (includeProducts &&
           (imprint.test(next.path) ||
+            contactPage.test(next.path) ||
+            locationsPage.test(next.path) ||
+            matchedProduct ||
             productDetail.test(next.path) ||
-            productIndex.test(next.path))) ||
+            productIndex.test(productIndexPath(next.path)))) ||
         /^\/(?:cities|locations)\/?$/i.test(next.path)) &&
       !/\/(?:wp-content|wp-includes|wp-json)\//i.test(next.path) &&
       !/\.(pdf|jpe?g|png|gif|webp|svg|ico|zip|css|js|json|xml|woff2?)$/i.test(next.path)
-    )
+    ) {
       urls.push(next.url);
+      if (matchedProduct) matchedPages?.add(next.url);
+    }
   }
   const first = [...new Set(urls)].slice(0, base.path === '/' ? 1 : 2);
   const extra = [...new Set(urls)]
     .filter((u) => !first.includes(u))
     .sort(
-      (a, b) => websitePagePriority(b, includeProducts) - websitePagePriority(a, includeProducts),
+      (a, b) =>
+        websitePagePriority(b, includeProducts, matchedPages, regionPath) -
+        websitePagePriority(a, includeProducts, matchedPages, regionPath),
     );
   return [...first, ...extra].slice(0, 5);
 }
 
 export function extractCatalogProducts(content, sourceUrl) {
   const html = String(content || '').replace(
-    /<(script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    /<(script|style|svg|noscript)(?=[\s>])[^>]*(?<!\/)>[\s\S]*?<\/\1>/gi,
     ' ',
   );
   const visible = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');

@@ -190,12 +190,13 @@ export function createApp({
       path: env.BATCH_DB_PATH || ':memory:',
       provider: provider.info.provider,
       scope: acquisitionScope(),
+      directoryFor: (...args) => provider.directoryFor(...args),
       discover: (...args) => provider.discover(...args),
       research: (...args) => provider.research(...args),
       status: (id) => provider.status(id),
       discoveryReady: (id) => provider.discoveryReady(id),
+      operationProgress: (id) => provider.operationProgress(id),
       identityVersion: provider.identityVersion,
-      mapComparisonEnabled: provider.mapComparisonEnabled,
       assertAutomaticIdentityIntegrity: () => provider.assertAutomaticIdentityIntegrity(),
       readLeads: verifiedLeads,
       readLead: (id) => library().localDetail(id).lead,
@@ -218,6 +219,7 @@ export function createApp({
     return {
       ...snapshot,
       ...totals,
+
       ...(job.batch && progressId && job.scope === acquisitionScope()
         ? { currentProgress: provider.operationProgress(progressId) }
         : {}),
