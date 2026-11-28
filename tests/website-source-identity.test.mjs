@@ -12,6 +12,55 @@ const env = {
   FEISHU_TABLE_ID: 'fixture-id',
 };
 
+test('美国企业档案的明确官网进入核验，其他主体和不明确的链接保留原来源', async () => {
+  const records = [
+    ['Bay Shade', "Answer: Bay Shade's official website is https://bayshade.example.org"],
+    [
+      'Elm Drapery - Profile',
+      'Elm Drapery can be found on their website at elmdrapery.example.org, and LinkedIn.',
+    ],
+    ['Fir Blinds', "Another Seller's official website is https://otherseller.example.org"],
+    [
+      'Oak Curtains',
+      "Oak Curtains's official website is https://one.example.org\nOak Curtains's official website is https://two.example.org",
+    ],
+    ['Pine Shades', "Pine Shades's official website is https://www.linkedin.com"],
+  ].map(([title, content], i) => ({
+    title,
+    content,
+    url: 'https://profiles.example.org/company/' + i,
+  }));
+  const service = new NativeAcquisition({
+    env,
+    feishu: { records: async () => [] },
+    providers: { web: { search: async () => ({ results: records }) } },
+  });
+  try {
+    for (const country of ['United States', 'Canada']) {
+      const result = await service.discover(
+        { country, product: 'window shades' },
+        { query: 'commercial shades' },
+        [],
+        { identityVersion: 'registered-operator-v1' },
+      );
+      const urls = records.map((row) => row.url);
+      if (country === 'United States') {
+        urls.splice(0, 2, 'https://bayshade.example.org/', 'https://elmdrapery.example.org/');
+        assert.deepEqual(
+          result.candidates.slice(0, 2).map((row) => row.discovery_profile_url),
+          records.slice(0, 2).map((row) => row.url),
+        );
+      }
+      assert.deepEqual(
+        result.candidates.map((row) => row.source_url),
+        urls,
+      );
+    }
+  } finally {
+    service.close();
+  }
+});
+
 test('未列黑名单的贸易买方档案也不能由搜索标题摘要冒充企业官网', () => {
   const result = selectWebsiteCandidates([
     {

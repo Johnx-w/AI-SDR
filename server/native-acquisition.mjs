@@ -148,12 +148,39 @@ function companyWebsiteSourceUrl(value, evidence = {}) {
   return companyWebsiteSource(value, evidence).url;
 }
 
+// A company profile can point discovery to a website. Only the destination's
+// own pages can supply the identity and business evidence used for admission.
+function profileWebsite(result) {
+  const profile = websiteUrl(result?.url);
+  if (!profile || !/\/(?:compan(?:y|ies)|suppliers?|profiles?)\/[^/]+\/?$/i.test(profile.pathname))
+    return null;
+  const name = subjectName(result.title?.split(/\s+[-–—|]\s+/)[0]);
+  if (!name) return null;
+  const sites = new Set();
+  for (const line of (result.content || '').split('\n')) {
+    const statement =
+      /^(?:Answer:\s*)?(.+?)(?:['’]s official website is| can be found on (?:their|its) website at)\s+(.+)$/i.exec(
+        line.trim(),
+      );
+    if (!statement || subjectName(statement[1]) !== name) continue;
+    const match = /^(?:https:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})\/?[,.]?(?:\s+(.*))?$/i.exec(
+      statement[2],
+    );
+    if (!match || /\bor\b|(?:[a-z0-9-]+\.)+[a-z]{2,}/i.test(match[2] || '')) return null;
+    const site = companyWebsiteSourceUrl('https://' + match[1]);
+    if (!site || domainKey(site.href) === domainKey(profile.href)) return null;
+    sites.add(site.href);
+  }
+  return sites.size === 1 ? [...sites][0] : null;
+}
+
 export function selectWebsiteCandidates(
   results,
   knownDomains = [],
   limit = 20,
   byUrl = false,
   retainSupplierProfiles = false,
+  followProfileWebsites = false,
 ) {
   const known = new Set(knownDomains),
     seen = new Set(),
@@ -165,7 +192,10 @@ export function selectWebsiteCandidates(
       title: result?.title,
       text: [result?.content, result?.raw_content].filter(Boolean).join(' '),
     });
-    const url = source.url || (retainSupplierProfiles ? source.profileUrl : null);
+    const official = followProfileWebsites && profileWebsite(result);
+    const url = official
+      ? websiteUrl(official)
+      : source.url || (retainSupplierProfiles ? source.profileUrl : null);
     if (!url) {
       filtered.push({ url: result?.url || '', reason: source.reason });
       continue;
@@ -183,7 +213,11 @@ export function selectWebsiteCandidates(
       source_title: result.title || '',
       source_kind: 'website',
       domain,
-      ...(source.profileUrl ? { third_party_profile_url: url.href } : {}),
+      ...(official
+        ? { discovery_profile_url: result.url }
+        : source.profileUrl
+          ? { third_party_profile_url: url.href }
+          : {}),
     });
     if (candidates.length >= limit) break;
   }
@@ -600,6 +634,7 @@ export class NativeAcquisition {
       20,
       byUrl,
       admissionVersion === websiteAdmissionVersion,
+      input.country === 'United States' && byUrl && admissionVersion === websiteAdmissionVersion,
     );
     selected.candidates = selected.candidates.filter((candidate) => {
       const prior =
