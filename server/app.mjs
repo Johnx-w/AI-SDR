@@ -175,6 +175,7 @@ export function createApp({
   const loadLeads = () => library().all();
   const verifiedLeads = async () => (await loadLeads()).leads;
   let running = 0;
+  const activeReviews = new Set();
   const acquisitionScope = () =>
     createHash('sha256')
       .update(
@@ -498,7 +499,7 @@ export function createApp({
                   batch?.activeJobs().some((job) => ['running', 'stopping'].includes(job.status)),
               ),
             ),
-            direct: running,
+            direct: running + activeReviews.size,
             outreach: Number(Boolean(outbound?.running)) + (outbound?.preparing?.size || 0),
             replies: outbound?.replies?.pending.size || 0,
             mail: outbound?.conversations?.pending.size || 0,
@@ -674,6 +675,7 @@ export function createApp({
             if (independent) return json(response, 200, connections.update(body));
             if (
               running ||
+              activeReviews.size ||
               business.active ||
               business.syncing ||
               provider.syncing ||
@@ -966,7 +968,7 @@ export function createApp({
           if (typeof key !== 'string' || !/^[\w-]{8,100}$/.test(key))
             throw new ApiError(400, '保存资料需要有效Idempotency-Key');
           const input = await readJson(request);
-          if (running || jobs().active())
+          if (running || activeReviews.size || jobs().active())
             throw new ApiError(409, '请先完成当前获客任务，再补充资料');
           running++;
           try {
@@ -988,7 +990,7 @@ export function createApp({
         if (contactRoute && request.method === 'PATCH') {
           const input = validateContactEdit(await readJson(request));
           if (!provider.updateContacts) throw new ApiError(503, '修改联系方式需要后端直连引擎');
-          if (running || jobs().active())
+          if (running || activeReviews.size || jobs().active())
             throw new ApiError(409, '请先完成当前获客任务，再修改联系方式');
           running++;
           try {
@@ -1016,8 +1018,6 @@ export function createApp({
             throw new ApiError(410, '评估历史同步已停用，请刷新查看最新评估');
           if (request.method === 'POST' && !evaluationId) {
             if (!provider.info.configured) throw new ApiError(503, '请先配置企业研究所需API');
-            if (running || jobs().active())
-              throw new ApiError(409, '请先完成当前获客任务或核对其写入结果');
             const body = await readJson(request);
             if (
               !body ||
@@ -1032,6 +1032,8 @@ export function createApp({
             const key = request.headers['idempotency-key'];
             if (typeof key !== 'string' || !/^[\w-]{8,100}$/.test(key))
               throw new ApiError(400, '研究评级需要有效Idempotency-Key');
+            if (running || activeReviews.size || jobs().active())
+              throw new ApiError(409, '请先完成当前获客任务或核对其写入结果');
             running++;
             try {
               const output = await provider.assessRecord(recordId, body, 'rating-' + key);
@@ -1139,6 +1141,10 @@ export function createApp({
                   provider.reviewEvidence?.(resolution?.operation_id || row.operation_id) || null,
               });
             }
+            if (request.method === 'DELETE')
+              return json(response, 200, {
+                resolution: reviews().dismiss(job.id, index, row.source_url),
+              });
             if (request.method !== 'POST') throw new ApiError(405, '不支持的核实操作');
             if (!provider.info.configured)
               throw new ApiError(503, '待核实企业需要已配置的直连获客引擎');
@@ -1149,11 +1155,14 @@ export function createApp({
             if (typeof key !== 'string' || !/^[\w-]{8,80}$/.test(key))
               throw new ApiError(400, '核实操作需要有效 Idempotency-Key');
             const submission = acquisitionReviewSubmission(body, source);
+            if (job.scope !== acquisitionScope())
+              throw new ApiError(409, '执行记录所属客户库已变化');
+            if (isMaintaining()) throw new ApiError(503, '系统正在发布维护，请稍后重试');
+            const reviewId = `${job.id}:${index}`;
+            if (activeReviews.has(reviewId))
+              throw new ApiError(409, '该企业仍在核实，请稍后查看结果');
+            if (running) throw new ApiError(409, '单次任务正在执行，请稍后再核实');
             const prior = reviews().attempt(job.id, index, key);
-            const reviewBusy = () =>
-              running || manager.activeJobs().some(({ reason }) => reason !== 'identity_integrity');
-            if (!prior && reviewBusy())
-              throw new ApiError(409, '当前获客任务正在处理，请完成后再核实该企业');
             const attempt = reviews().begin(
               job.id,
               index,
@@ -1170,61 +1179,54 @@ export function createApp({
               row_index: index,
               original_source_url: attempt.original_source_url,
             };
-            if (prior) {
-              if (!['pending', 'uncertain'].includes(attempt.status))
-                return json(response, 200, { resolution: attempt });
-              const mayResumeWrite = review && !reviewBusy();
-              if (mayResumeWrite) running++;
-              let result;
-              try {
-                result = await provider.status(
-                  attempt.operation_id,
-                  mayResumeWrite ? { review, sourceUrl: attempt.source_url } : undefined,
-                );
-              } finally {
-                if (mayResumeWrite) running--;
-              }
-              if (result?.settled) {
-                const resolution = reviews().settle(job.id, index, result.output);
-                return json(response, 200, { resolution });
-              }
-              if (result?.missing === true)
-                return json(response, 200, {
-                  resolution: reviews().settle(job.id, index, {
-                    outcome: 'failed',
-                    reason: '上次核实操作未建立，请重新提交',
-                  }),
-                });
-              if (!result?.resumeSafe) throw new ApiError(409, '核实结果尚待确认，未重复执行');
-              if (isMaintaining() || reviewBusy())
-                throw new ApiError(409, '当前获客任务正在处理，请完成后继续核实该企业');
-            }
-            running++;
+            if (prior && !['pending', 'uncertain'].includes(attempt.status))
+              return json(response, 200, { resolution: attempt });
+            activeReviews.add(reviewId);
             try {
-              const output = await provider.research(
-                job.input,
-                {
-                  ...row,
-                  source_url: attempt.source_url,
-                  source_title: '',
-                  operation_id: attempt.operation_id,
-                },
-                {
-                  bypassExclusion: true,
-                  admissionVersion: websiteAdmissionVersion,
-                  ...(job.executionVersion
-                    ? { executionVersion: job.executionVersion, isMaintaining }
-                    : {}),
-                  ...(review ? { identityVersion: provider.identityVersion, review } : {}),
-                },
-              );
-              const resolution = reviews().settle(job.id, index, output);
-              return json(response, 200, { resolution });
-            } catch {
-              reviews().uncertain(job.id, index);
-              throw new ApiError(409, '核实结果待确认，请使用同一操作编号重试，避免重复入库');
+              if (prior) {
+                const result = await provider.status(
+                  attempt.operation_id,
+                  review ? { review, sourceUrl: attempt.source_url } : undefined,
+                );
+                if (result?.settled)
+                  return json(response, 200, {
+                    resolution: reviews().settle(job.id, index, result.output),
+                  });
+                if (result?.missing === true)
+                  return json(response, 200, {
+                    resolution: reviews().settle(job.id, index, {
+                      outcome: 'failed',
+                      reason: '上次核实操作未建立，请重新提交',
+                    }),
+                  });
+                if (!result?.resumeSafe) throw new ApiError(409, '核实结果尚待确认，未重复执行');
+                if (isMaintaining()) throw new ApiError(503, '系统正在发布维护，请稍后重试');
+              }
+              try {
+                const output = await provider.research(
+                  job.input,
+                  {
+                    ...row,
+                    source_url: attempt.source_url,
+                    source_title: '',
+                    operation_id: attempt.operation_id,
+                  },
+                  {
+                    bypassExclusion: true,
+                    admissionVersion: websiteAdmissionVersion,
+                    ...(job.executionVersion
+                      ? { executionVersion: job.executionVersion, isMaintaining }
+                      : {}),
+                    ...(review ? { identityVersion: provider.identityVersion, review } : {}),
+                  },
+                );
+                return json(response, 200, { resolution: reviews().settle(job.id, index, output) });
+              } catch {
+                reviews().uncertain(job.id, index);
+                throw new ApiError(409, '核实结果待确认，请使用同一操作编号重试，避免重复入库');
+              }
             } finally {
-              running--;
+              activeReviews.delete(reviewId);
             }
           }
           if (suffix.length === 2 && request.method === 'POST') {

@@ -146,6 +146,11 @@ export const acquisitionApi = {
         body: JSON.stringify({ source_url: sourceUrl, actor, decision }),
       },
     ),
+  dismissCandidate: (jobId: string, index: number) =>
+    request<{ resolution: NonNullable<AcquisitionJob['rows'][number]['review_resolution']> }>(
+      `/jobs/${encodeURIComponent(jobId)}/reviews/${index}`,
+      { method: 'DELETE' },
+    ),
   createJob: (
     input: WorkflowInput,
     target_count: number,

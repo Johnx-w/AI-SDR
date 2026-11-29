@@ -119,6 +119,7 @@ export class AcquisitionReviews {
   }
   begin(jobId, index, key, sourceUrl, submission, originalSourceUrl) {
     const prior = this.get(jobId, index);
+    if (prior?.status === 'dismissed') throw fail('该待核实记录已删除，请刷新执行详情');
     const existing = this.attempt(jobId, index, key);
     if (existing) {
       if (
@@ -149,6 +150,20 @@ export class AcquisitionReviews {
       status: 'pending',
       submitted_at: now,
       updated_at: now,
+    });
+  }
+  dismiss(jobId, index, sourceUrl) {
+    const prior = this.get(jobId, index);
+    if (prior?.status === 'dismissed') return prior;
+    if (['pending', 'uncertain'].includes(prior?.status))
+      throw fail('请先核对入库结果，再删除待核实记录');
+    if (['inserted', 'updated', 'duplicate'].includes(prior?.status))
+      throw fail('该企业已在客户库，请刷新执行详情');
+    return this.save(jobId, index, {
+      status: 'dismissed',
+      source_url: sourceUrl || '',
+      reason: '人工确认无关',
+      updated_at: new Date().toISOString(),
     });
   }
   settle(jobId, index, output) {

@@ -258,12 +258,12 @@ test('结果不明只能核对原操作，换编号不会重复写入', async ()
     );
     runningJob.status = 'running';
     check.prepare('UPDATE jobs SET data=? WHERE id=?').run(JSON.stringify(runningJob), job.id);
-    assert.equal((await post('while-running')).status, 409);
-    assert.equal((await (await fetch(`${root.split('/reviews/')[0]}`)).json()).status, 'running');
-    runningJob.status = 'partial';
-    check.prepare('UPDATE jobs SET data=? WHERE id=?').run(JSON.stringify(runningJob), job.id);
     check.close();
-    assert.equal((await post('uncertain-one')).status, 409);
+    const uncertain = await post('uncertain-one');
+    assert.equal(uncertain.status, 409);
+    assert.match((await uncertain.json()).error, /使用同一操作编号重试/);
+    assert.equal((await (await fetch(`${root.split('/reviews/')[0]}`)).json()).status, 'running');
+    assert.equal((await fetch(root, { method: 'DELETE' })).status, 409);
     assert.equal((await post('uncertain-two')).status, 409);
     assert.equal(calls, 1);
     assert.equal((await (await fetch(root)).json()).resolution.status, 'uncertain');
