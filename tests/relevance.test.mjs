@@ -26,6 +26,13 @@ test('配件用途中的并列帘型不构成销售整帘的证据', () => {
     '百叶帘和卷帘用绳线',
     '百叶帘配件和卷帘配件',
     '窗饰替换配件',
+    'Curtain rods',
+    'Drapery poles',
+    'Curtain rings',
+    'Controllers for roller shades',
+    'Roller shade controllers',
+    '窗帘专用五金',
+    '卷帘控制器',
   ])
     assert.deepEqual(windowProductDirections(product), ['materials'], product);
 });
@@ -62,7 +69,11 @@ test('明确用于卷帘的绳线、五金与附件按材料配件匹配，不�
       product,
     );
   }
-  for (const product of ['E ZIP / Zip Track 户外防风卷帘', 'panel track blinds'])
+  for (const product of [
+    'E ZIP / Zip Track 户外防风卷帘',
+    'panel track blinds',
+    'Roller shades with smart controllers',
+  ])
     assert.deepEqual(windowProductDirections(product), ['finished'], product);
 });
 

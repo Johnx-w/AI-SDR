@@ -17,7 +17,7 @@ export const admissionFactDescriptions = {
 };
 
 // Facts have passed source-quote verification in parseCompanyResearch.
-export function customerEligibility({ entity_type, admission_facts }) {
+export function customerEligibility({ entity_type, admission_facts, componentEvidenceOnly }) {
   const decision = (status, code, reason) => ({ status, code, reason });
   const recognized = (code) => admission_facts?.includes(code);
   const reject = (code) => decision('rejected', code, admissionFactDescriptions[code]);
@@ -38,8 +38,16 @@ export function customerEligibility({ entity_type, admission_facts }) {
     'unrelated_operator',
   ].find(recognized);
   if (excludedSubject) return reject(excludedSubject);
+  const completeSupplyDecision = (code) =>
+    componentEvidenceOnly
+      ? decision(
+          'insufficient_evidence',
+          'complete_supply_missing',
+          '官网产品证据仅核实到配件或面料，完整成品供货尚未核实',
+        )
+      : decision('eligible', code, null);
   if (recognized('commercial_custom_supply'))
-    return decision('eligible', 'commercial_custom_supply', null);
+    return completeSupplyDecision('commercial_custom_supply');
   if (recognized('general_retailer'))
     return recognized('home_only_retail')
       ? reject('home_only_retail')
@@ -48,11 +56,10 @@ export function customerEligibility({ entity_type, admission_facts }) {
           'commercial_supply_missing',
           '综合百货或家居商的商业窗饰定制供货尚未核实',
         );
-  const supply = ['complete_supply', 'component_resale'].find(recognized);
-  if (supply) {
+  if (recognized('complete_supply')) {
     if (recognized('installation_only'))
       return decision('insufficient_evidence', 'supply_conflict', '官网供货与仅安装的证据冲突');
-    return decision('eligible', supply, null);
+    return completeSupplyDecision('complete_supply');
   }
   const excludedActivity = [
     'installation_only',
@@ -60,6 +67,12 @@ export function customerEligibility({ entity_type, admission_facts }) {
     'excluded_use_only',
   ].find(recognized);
   if (excludedActivity) return reject(excludedActivity);
+  if (recognized('component_resale'))
+    return decision(
+      'rejected',
+      'component_resale_only',
+      '仅核实到窗饰专用配件或面料经销，不予收录',
+    );
   return decision(
     'insufficient_evidence',
     'operating_evidence_missing',

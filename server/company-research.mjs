@@ -32,7 +32,7 @@ import {
 export function companyResearchRequest(page, target = {}) {
   const admissionInstructions =
     page.admission_version === websiteAdmissionVersion
-      ? '\n逐条输出 evidence-backed admission_facts。候选页和本站运营者要分别核对：如果本次候选只出现在参展商、成员或第三方资料中，输出 third_party_profile，不归给官网运营者。只有在判定当前官网主体本身时才使用主办方、交易平台等运营角色。主营从网站整体定位、成品系列、询价、交付等实际事实判断；完整成品允许本地制造、专营家用销售、他牌经销及供应安装，含遮阳伞、窗用硬质外卷帘和随自家顶棚配售的完整遮阳系列。综合家居商和综合百货要核自身商业窗饰定制。只安装且供货未知、只有老目录、经营证据冲突或缺失，留空待核。明确仅有某类业务才使用 only 类代码，不能用旧目录或页面没提到另一类业务来证明。采购须为当前企业自身、明确肯定、用途与需求产品一致的采购或寻找供应商；历史、否定、假设、仅办公用品或访客提问均不输出。各代码含义：' +
+      ? '\n逐条输出 evidence-backed admission_facts。候选页和本站运营者要分别核对：如果本次候选只出现在参展商、成员或第三方资料中，输出 third_party_profile，不归给官网运营者。只有在判定当前官网主体本身时才使用主办方、交易平台等运营角色。新获客需要完整成品供货证据，仅经营配件或面料的企业不收录。兼营时分别提供成品与配件的原文。主营从网站整体定位、成品系列、询价、交付等实际事实判断；完整成品允许本地制造、专营家用销售、他牌经销及供应安装，含遮阳伞、窗用硬质外卷帘和随自家顶棚配售的完整遮阳系列。综合家居商和综合百货要核自身商业窗饰定制。只安装且供货未知、只有老目录、经营证据冲突或缺失，留空待核。明确仅有某类业务才使用 only 类代码，不能用旧目录或页面没提到另一类业务来证明。采购须为当前企业自身、明确肯定、用途与需求产品一致的采购或寻找供应商；历史、否定、假设、仅办公用品或访客提问均不输出。各代码含义：' +
         JSON.stringify(admissionFactDescriptions) +
         '\n先提取有证据的主体身份，再判断业务准入。候选页为展会官网且候选是展会本身时，即使应排除，也要从同站 Imprint、Impressum 或法律声明的经营者栏提取完整法人名及连续原文到 legal_company_name。无另一个独立官方名称时，company_name 可使用同一法人名。网站仅介绍参展商或外部商家时，勿把主办方或平台的法人归给该候选。缺证或归属冲突时留空。'
       : '';
@@ -61,6 +61,9 @@ address 只能是企业实际办公/门店/工厂地址；服务城市不可冒�
           assessmentInstructions +
           '\n' +
           scopeInstructions +
+          (page.fallback_only
+            ? '\n这些页面是从同一官网补取的正文。分别提取企业客群、商用成品供货和企业实际所在地证据。官网原文明示供应、制造或定制窗饰时，保留 window treatments、window coverings、commercial drapery 等完整经营描述及对应的成品事实。不要将销售范围、生产地或电话号码当作企业所在地。'
+            : '') +
           `
 另输出 customer_types 数组，每项是带独立原文证据的经营角色（value,quote,source_url），允许兼营多个角色。可选值：${acquisition.customerTypes.map((t) => t.value + '=' + t.label).join('，')}。customer_type仍保留主要角色，但不能用主要角色覆盖其他已证实角色。target.customer_types多选时任意一种匹配即可，搜索选择不是企业事实。` +
           admissionInstructions,
@@ -445,6 +448,28 @@ export function parseCompanyResearch(
         .filter((v) => typeof v === 'string' && v.length <= 300),
     ),
   ];
+  const isFallbackFact = (fact) =>
+    page.fallback_only ||
+    page.evidence_by_url
+      ?.get(fact.source_url)
+      ?.origins.some((origin) => origin.fromFallback && origin.snapshotId === fact.snapshot_id);
+  facts = facts.filter((fact) => {
+    if (!['address', 'actual_country'].includes(fact.field) || !isFallbackFact(fact)) return true;
+    const quote = compact(fact.quote).toLowerCase();
+    const quoted = (value) =>
+      typeof value === 'string' && value.trim() && quote.includes(compact(value).toLowerCase());
+    if (fact.field === 'address') {
+      return (
+        quoted(fact.value?.street) && (quoted(fact.value.city) || quoted(fact.value.postal_code))
+      );
+    }
+    return (
+      quoted(fact.value) &&
+      /\b(?:based in|located in|headquartered in|registered office|(?:our|company|head) office in)\b|总部位于|公司地址|注册地址/i.test(
+        quote,
+      )
+    );
+  });
   const address =
     raw.address &&
     supported('address', raw.address) &&
@@ -556,7 +581,24 @@ export function parseCompanyResearch(
   const admission_facts = unified
     ? list('admission_facts').filter((code) => Object.hasOwn(admissionFactDescriptions, code))
     : undefined;
-  const eligibility = customerEligibility({ entity_type, admission_facts });
+  const operatingDirections = unified
+    ? new Set(
+        facts
+          .filter(
+            (f) =>
+              ['products', 'manufactured_products'].includes(f.field) &&
+              typeof f.value === 'string' &&
+              supportsWindowUse(f),
+          )
+          .flatMap((f) => windowProductDirections(f.value)),
+      )
+    : null;
+  const eligibility = customerEligibility({
+    entity_type,
+    admission_facts,
+    componentEvidenceOnly:
+      operatingDirections?.has('materials') && !operatingDirections.has('finished'),
+  });
   let preference = scalar('main_product_preference');
   if (products.length && (!preference || !/[\u4e00-\u9fff]/.test(preference))) {
     preference = '依据官网产品介绍，产品线主要包括：' + products.slice(0, 8).join('、') + '。';

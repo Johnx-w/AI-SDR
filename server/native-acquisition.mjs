@@ -50,6 +50,12 @@ import {
 } from './website-metadata.mjs';
 import { researchPageText, hasUsableResearchText } from './research-pages.mjs';
 import { collectScraplingPage } from './scrapling-collector.mjs';
+import { createAnySearchEvidenceReader } from './anysearch-evidence.mjs';
+import {
+  commercialArchiveLink,
+  createWebsiteArchiveReader,
+  isRecentWebsiteArchive,
+} from './website-archive.mjs';
 import {
   acquisitionEvidenceVersion,
   selectAcquisitionEvidence,
@@ -376,6 +382,8 @@ export class NativeAcquisition {
     fetchImpl = fetch,
     readPage = readPublicHtml,
     readScraplingPage = collectScraplingPage,
+    readWebsiteArchive,
+    readAnySearchEvidence,
     feishu,
     store,
     assessments,
@@ -387,6 +395,15 @@ export class NativeAcquisition {
     this.readPage = readPage;
     this.readScraplingPage = readScraplingPage;
     this.directories = approvedDirectories(env.ACQUISITION_DIRECTORY_FILE);
+    this.readWebsiteArchive =
+      env.ACQUISITION_ARCHIVE_FALLBACK === 'true'
+        ? readWebsiteArchive || createWebsiteArchiveReader(fetchImpl)
+        : null;
+    this.readAnySearchEvidence =
+      env.ACQUISITION_ANYSEARCH_FALLBACK === 'true'
+        ? readAnySearchEvidence ||
+          createAnySearchEvidenceReader({ fetchImpl, apiKey: env.ANYSEARCH_API_KEY })
+        : null;
     this.admissionVersion = admissionVersion;
     this.requestHeaders = new Map();
     this.providers =
@@ -810,6 +827,7 @@ export class NativeAcquisition {
       onCollectionQueue,
       evidenceUrl,
       target,
+      allowFallback = false,
       op,
       operationId,
       signal,
@@ -833,6 +851,15 @@ export class NativeAcquisition {
     const blocked = new Set();
     const diskDeferred = new Set();
     const browserVisited = new Set();
+    const fallbackEligible = new Set();
+    const archiveVisited = new Set();
+    const archiveEnabled = unified && allowFallback && this.readWebsiteArchive;
+    const anySearchEnabled = unified && allowFallback && this.readAnySearchEvidence;
+    const fallbackMethod = (method) => method === 'archive' || method === 'anysearch';
+    const validFallback = (attempt) =>
+      (attempt.method !== 'anysearch' || anySearchEnabled) &&
+      (attempt.method !== 'archive' ||
+        (archiveEnabled && isRecentWebsiteArchive(attempt.archive?.captured_at, now)));
     const resolved = new Set();
     const matchedPages = new Set();
     const regionPath = unified ? websiteRegionPath(initial.href) : undefined;
@@ -871,11 +898,11 @@ export class NativeAcquisition {
       managesCandidateProfile = false;
     const isBusinessDirectory = () =>
       browsesProfiles && (publishesListings || managesCandidateProfile);
-    const addPage = (url, content, snapshotId, requestedUrl = url) => {
+    const addPage = (url, content, snapshotId, requestedUrl = url, fromFallback = false) => {
       // Keep complete HTML for independent contact/metadata extraction, even on shells.
-      pages.push({ url, content });
+      pages.push({ url, content, fromFallback });
       if (unified) resolved.add(url);
-      enqueue(url, content);
+      if (!fromFallback) enqueue(url, content);
       const text = researchPageText(content, content.length);
       if (!hasUsableResearchText(text, content)) return false;
       const custody = businessDirectoryEvidence(text);
@@ -896,7 +923,7 @@ export class NativeAcquisition {
         if (!page.selected.includes(selected)) {
           page.text += text;
           page.selected.push(selected);
-          page.origins.push({ text, snapshotId });
+          page.origins.push({ text, snapshotId, fromFallback });
         }
         researchPages.set(url, page);
       } else researchPages.set(url, { source_url: url, text });
@@ -905,9 +932,19 @@ export class NativeAcquisition {
     const retain = ({ content, raw_content, links, ...attempt }, reused = false) => {
       if (reused && operationId) this.store.referencePageSnapshot(operationId, attempt.snapshot_id);
       if (attempt.status === 'ok' && evidenceRegion(attempt.final_url)) {
-        addPage(attempt.final_url, content, attempt.snapshot_id, attempt.requested_url);
+        addPage(
+          attempt.final_url,
+          content,
+          attempt.snapshot_id,
+          attempt.requested_url,
+          fallbackMethod(attempt.method),
+        );
         if (raw_content && raw_content !== content)
-          pages.push({ url: attempt.final_url, content: raw_content });
+          pages.push({
+            url: attempt.final_url,
+            content: raw_content,
+            fromFallback: fallbackMethod(attempt.method),
+          });
         if (links?.length) enqueue(attempt.final_url, links.map((url) => `[](${url})`).join('\n'));
       }
       const trace = {
@@ -926,18 +963,35 @@ export class NativeAcquisition {
           )
         : new Map();
     for (const attempt of previousAttempts) {
+      if (fallbackMethod(attempt.method) && attempt.status === 'ok' && !validFallback(attempt))
+        continue;
       const stored =
         pinned.get(attempt.snapshot_id) ||
         this.store.snapshotById(attempt.snapshot_id, { verify: true });
       pinned.delete(attempt.snapshot_id);
       if (
         stored?.status === 'ok' &&
+        validFallback(stored) &&
         domainKey(stored.final_url) === domain &&
         evidenceRegion(stored.final_url)
       ) {
         visited.add(stored.requested_url);
         retain(stored, true);
       } else collection_attempts.push(attempt);
+      if (
+        attempt.method === 'node' &&
+        attempt.requested_url === attempt.final_url &&
+        (attempt.status === 'timeout' ||
+          (attempt.status === 'blocked' && attempt.http_status === 403))
+      )
+        fallbackEligible.add(attempt.requested_url);
+      if (
+        attempt.method === 'archive' &&
+        attempt.status === 'ok' &&
+        stored &&
+        validFallback(stored)
+      )
+        archiveVisited.add(attempt.requested_url);
       if (attempt.method === 'scrapling' && attempt.status !== 'deferred')
         browserVisited.add(attempt.requested_url);
       if (attempt.status === 'blocked') {
@@ -947,6 +1001,7 @@ export class NativeAcquisition {
       if (attempt.extract_depth) attempted[attempt.extract_depth]?.add(attempt.requested_url);
     }
     for (const page of pinned.values()) {
+      if (!validFallback(page)) continue;
       if (page.status === 'ok' && evidenceRegion(page.final_url)) visited.add(page.requested_url);
       retain(page, true);
     }
@@ -967,6 +1022,7 @@ export class NativeAcquisition {
       http_status,
       resources,
       paid_request_id,
+      archive,
     }) => {
       const snapshot = this.store.savePageSnapshot(
         {
@@ -989,6 +1045,7 @@ export class NativeAcquisition {
           ...(http_status ? { http_status } : {}),
           ...(resources ? { resources } : {}),
           ...(paid_request_id ? { paid_request_id } : {}),
+          ...(archive ? { archive } : {}),
         },
         { operationId },
       );
@@ -1011,7 +1068,10 @@ export class NativeAcquisition {
           const cached = this.store
             .pageSnapshots(original, { now })
             .filter(
-              (page) => domainKey(page.final_url) === domain && evidenceRegion(page.final_url),
+              (page) =>
+                validFallback(page) &&
+                domainKey(page.final_url) === domain &&
+                evidenceRegion(page.final_url),
             );
           if (cached.length) {
             cached.forEach((page) => retain(page, true));
@@ -1063,6 +1123,7 @@ export class NativeAcquisition {
             } else {
               httpStatus = response.http_status;
               if (unified && [401, 403].includes(httpStatus)) {
+                if (httpStatus === 403 && url.href === original) fallbackEligible.add(original);
                 status = 'blocked';
                 blocked.add(original);
                 failures.add(original);
@@ -1117,6 +1178,7 @@ export class NativeAcquisition {
             failure_reason: status === 'timeout' ? 'page_timeout' : undefined,
           });
           if (status !== 'ok') {
+            if (status === 'timeout' && url.href === original) fallbackEligible.add(original);
             failures.add(original);
             enqueue(url.href, content);
           }
@@ -1307,8 +1369,94 @@ export class NativeAcquisition {
     };
     await readPlanned();
     check();
+    const fallbackTargets = [...fallbackEligible].filter(
+      (url) => !diskDeferred.has(url) && evidenceRegion(url),
+    );
+    if (
+      anySearchEnabled &&
+      fallbackTargets.length &&
+      !researchPages.size &&
+      this.store.canPersistPageBodies()
+    ) {
+      const deadline = AbortSignal.timeout(15_000);
+      const anySearchSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+      const entries = await this.readAnySearchEvidence(fallbackTargets, {
+        signal: anySearchSignal,
+      });
+      check();
+      for (const entry of entries) {
+        if (
+          domainKey(entry.url) !== domain ||
+          !evidenceRegion(entry.url) ||
+          (blocked.has(entry.url) && !fallbackEligible.has(entry.url))
+        )
+          continue;
+        const { content = '' } = entry;
+        const success =
+          entry.status === 'ok' &&
+          hasUsableResearchText(researchPageText(content, content.length), content);
+        const status = record({
+          requested_url: entry.url,
+          final_url: success ? entry.url : null,
+          method: 'anysearch',
+          status: success ? 'ok' : entry.status === 'ok' ? 'empty' : entry.status,
+          reason: 'anysearch_after_live_failure',
+          failure_reason: success ? undefined : entry.failure_reason,
+          content: success ? content : '',
+        });
+        if (status === 'ok') failures.delete(entry.url);
+      }
+    }
+    // Look up prior public captures only after an observable live transport failure.
+    if (archiveEnabled && !researchPages.size && this.store.canPersistPageBodies()) {
+      const targets = fallbackTargets;
+      const archiveLimit = AbortSignal.timeout(18_000);
+      const archiveSignal = signal ? AbortSignal.any([signal, archiveLimit]) : archiveLimit;
+      const attemptArchive = async (url) => {
+        if (
+          archiveVisited.has(url) ||
+          !evidenceRegion(url) ||
+          (blocked.has(url) && !fallbackEligible.has(url)) ||
+          archiveSignal.aborted
+        )
+          return;
+        archiveVisited.add(url);
+        const archived = await this.readWebsiteArchive(url, { now, signal: archiveSignal });
+        check();
+        const { content = '', archive } = archived;
+        const success =
+          archived.status === 'ok' &&
+          isRecentWebsiteArchive(archive?.captured_at, now) &&
+          hasUsableResearchText(researchPageText(content, content.length), content);
+        const status = record({
+          requested_url: url,
+          final_url: success ? url : null,
+          method: 'archive',
+          status: success ? 'ok' : archived.status === 'ok' ? 'empty' : archived.status,
+          reason: 'archive_after_live_failure',
+          failure_reason: success ? undefined : archived.failure_reason,
+          archive: success ? archive : undefined,
+          content: success ? content : '',
+        });
+        if (status === 'ok') {
+          failures.delete(url);
+          return commercialArchiveLink(url, content, [...visited, ...archiveVisited]);
+        }
+      };
+      const linked = await Promise.all(targets.slice(0, 2).map(attemptArchive));
+      // The company's own navigation can point to its commercial business from a home capture.
+      const supplementary = linked.find(Boolean);
+      if (supplementary && researchPages.size < 2) await attemptArchive(supplementary);
+    }
+    check();
+    const onlyFallbackPages = () =>
+      researchPages.size > 0 &&
+      collection_attempts.some(({ status }) => status === 'ok') &&
+      collection_attempts
+        .filter(({ status }) => status === 'ok')
+        .every(({ method }) => fallbackMethod(method));
     // Supplement failed or dynamically rendered pages, bounded to the same five URLs.
-    while (!isBusinessDirectory()) {
+    while (!isBusinessDirectory() && !onlyFallbackPages()) {
       if (unified) {
         for (const original of failures) {
           if (researchPages.size && /(?:^|\/)contact(?:-us)?\/?$/i.test(new URL(original).pathname))
@@ -1353,15 +1501,36 @@ export class NativeAcquisition {
       bounded.stats.originalChars = originalChars;
       bounded.stats.compactedChars =
         originalChars - compacted.reduce((sum, page) => sum + page.text.length, 0);
+      const metadata = combineWebsiteEvidence(pages);
+      let contactPages = bounded.pages;
+      if (pages.some(({ fromFallback }) => fromFallback)) {
+        const liveMetadata = combineWebsiteEvidence(
+          pages.filter(({ fromFallback }) => !fromFallback),
+        );
+        metadata.contacts = liveMetadata.contacts;
+        metadata.social = liveMetadata.social;
+        metadata.addresses = liveMetadata.addresses;
+        contactPages = captured
+          .map(({ source_url, origins }) => ({
+            source_url,
+            text: origins
+              .filter(({ fromFallback }) => !fromFallback)
+              .map(({ text }) => text)
+              .join('\n'),
+          }))
+          .filter(({ text }) => text);
+      }
       return {
         source_url: initial.href,
         research_pages: bounded.pages,
+        contact_pages: contactPages,
         page_text: bounded.pages.map((page) => page.text).join('\n'),
         input_stats: bounded.stats,
         web_usage: op?.web_usage || webUsage.snapshot(),
         incomplete_urls: [...failures],
-        website_metadata: combineWebsiteEvidence(pages),
+        website_metadata: metadata,
         is_business_directory: isBusinessDirectory(),
+        fallback_only: onlyFallbackPages(),
         checked_urls: [...researchPages.keys()],
         ...(unified ? { collection_attempts, evidence_by_url: researchPages } : {}),
       };
@@ -1648,6 +1817,7 @@ export class NativeAcquisition {
         ...(resumable ? { op } : {}),
         refresh: bypassExclusion,
         evidenceUrl: review?.decision?.source_url,
+        allowFallback: !review && !item.target_record_id,
         onCollectionQueue,
         ...(resumable && existing
           ? { previousAttempts: op.collection_attempts || [], restoring: true }
@@ -1927,7 +2097,12 @@ export class NativeAcquisition {
           research.customer_type_match === 'not_matched' ||
           research.profile_match === 'not_matched' ||
           research.eligibility?.status === 'rejected');
+      const fallbackNeedsBusinessEvidence =
+        page.fallback_only &&
+        !['B', 'BC'].includes(research.audience) &&
+        research.eligibility?.code !== 'commercial_custom_supply';
       const broadAdmissionReady =
+        !fallbackNeedsBusinessEvidence &&
         research.entity_type === 'business' &&
         Boolean(research.company_name) &&
         Boolean(identityVerified) &&
@@ -1988,7 +2163,11 @@ export class NativeAcquisition {
         const output = this.output(op, {
           research,
           outcome: 'review',
-          reason: research.reason || '官网主体或窗饰产品关联尚未核实',
+          reason:
+            research.reason ||
+            (fallbackNeedsBusinessEvidence
+              ? '官网补抓正文尚未核实企业客户供货，暂不入库'
+              : '官网主体或窗饰产品关联尚未核实'),
         });
         return this.store.completeResearch(
           op,
@@ -2071,7 +2250,7 @@ export class NativeAcquisition {
           research,
           page.website_metadata,
           canonicalCustomerFields(old?.fields || {}),
-          page.research_pages,
+          page.contact_pages,
         ),
         来源链接: customerSource(old?.fields || {}) || item.source_url,
         企业官网: item.source_url,

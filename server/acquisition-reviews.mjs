@@ -27,11 +27,7 @@ export function acquisitionReviewSubmission(body, website) {
     if (!value || value.length > max) throw invalid('请填写完整的人工裁定依据');
     decision[field] = value;
   }
-  if (
-    !['complete_supply', 'component_resale', 'commercial_custom_supply'].includes(
-      raw.admission_fact,
-    )
-  )
+  if (!['complete_supply', 'commercial_custom_supply'].includes(raw.admission_fact))
     throw invalid('请选择有原文支持的供货方式');
   decision.admission_fact = raw.admission_fact;
   return { actor, decision };

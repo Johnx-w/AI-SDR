@@ -100,9 +100,12 @@ const collectionMethods: Record<string, string> = {
   node: '官网直读',
   scrapling: '浏览器补抓',
   external: '外部提取',
+  archive: '官网公开存档',
+  anysearch: 'AnySearch 官网正文',
 };
 const collectionStatuses: Record<string, string> = {
   ok: '已取得正文',
+  navigation: '用于发现证据页',
   empty: '无有效正文',
   blocked: '已拦截',
   unavailable: '暂不可用',
@@ -118,6 +121,8 @@ const collectionReasons: Record<string, string> = {
   missing_page_body: '补正文',
   missing_company_identity: '补主体证据',
   missing_operating_evidence: '补经营证据',
+  archive_after_live_failure: '实时读取失败后查存档',
+  anysearch_after_live_failure: '实时读取失败后提取官网正文',
 };
 const collectionWaitReasons: Record<string, string> = {
   browser_busy: '等待其他任务释放浏览器',
@@ -141,6 +146,13 @@ const collectionFailures: Record<string, string> = {
   provider_extract_failed: '外部提取失败',
   origin_access_denied: '官网明确拒绝访问',
   snapshot_capacity: '快照存储空间不足',
+  archive_no_recent_capture: '没有近期同网址存档',
+  archive_unavailable: '存档服务暂不可用',
+  archive_invalid_record: '存档来源或正文校验未通过',
+  anysearch_no_body: 'AnySearch 未取得正文',
+  anysearch_unverified_source: 'AnySearch 正文的官网归属未核实',
+  anysearch_unavailable: 'AnySearch 暂不可用',
+  anysearch_quota: 'AnySearch 额度或连接受限',
 };
 const acquisitionStages: Record<string, string> = {
   select: '搜索或准备候选',
@@ -195,6 +207,7 @@ function CollectionAttempts({ attempts }: { attempts?: WebsiteCollectionAttempt[
               )}
             </>
           )}
+          {attempt.archive && <> · 存档抓取于 {beijingTime(attempt.archive.captured_at)}</>}
           {' · ' + beijingTime(attempt.acquired_at) + ' · '}
           {safeUrl(attempt.final_url || attempt.requested_url) ? (
             <a
@@ -475,7 +488,6 @@ function ReviewAction({
                     供货方式
                     <select name="admission_fact">
                       <option value="complete_supply">经营合格完整窗饰或户外遮阳</option>
-                      <option value="component_resale">经销窗饰专用配件或面料</option>
                       <option value="commercial_custom_supply">承接商业窗饰定制供货</option>
                     </select>
                   </label>

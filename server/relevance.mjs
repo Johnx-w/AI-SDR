@@ -150,6 +150,13 @@ const sampleProductDescriptions =
 const windowMaterialsPattern =
   /\b(?:semi[- ]?finished|materials?|components?|parts?|motors?|brackets?|headrails?|springs?|slats?|tubes?|(?<!zip[- ]|panel\s)tracks?|rails?|profiles?|extrusions?|hardware|accessories|mechanisms?|clutch(?:es)?|chains?|cords?|strings?)\b|\b(?:curtain|blind|blinds|shade|shades|awning|awnings)\s+fabrics?\b|\bfabrics?\s+for\s+(?:curtains?|blinds?|shades?|awnings?)\b|半成品|材料|配件|零件|电机|制头|弹簧|安装码|叶片|型材|轨道|面料|卷管|绳线|拉绳/i;
 
+const windowAccessoryPattern =
+  /\b(?:(?:curtain|drapery)\s+(?:rods?|poles?|rings?)|(?:blinds?|shades?|curtains?|awnings?|shutters?)\s+controllers?|controllers?\s+for\s+(?:[a-z-]+\s+){0,3}(?:blinds?|shades?|curtains?|awnings?|shutters?))\b|(?:窗帘|窗饰|卷帘|百叶帘|遮阳帘)(?:专?用)?(?:五金|帘杆|帘环|挂环|控制器)/i;
+
+function hasWindowMaterial(text) {
+  return windowMaterialsPattern.test(text) || windowAccessoryPattern.test(text);
+}
+
 // A blind used to isolate a pipe is also called a "blind" in supplier catalogs.
 export const pipeBlindTerms =
   /\b(?:(?:spectacle|paddle|spade|pipeline|line|figure[- ]?(?:8|eight))[- ]+blinds?|blind[- ]+flanges?|flanges?,\s*blinds?)\b/gi;
@@ -233,7 +240,8 @@ function hasWindowApplication(evidence) {
     return true;
   if (
     strongPhrases.some((pattern) => pattern.test(evidence)) ||
-    dedicatedWindowMaterialsPattern.test(evidence)
+    dedicatedWindowMaterialsPattern.test(evidence) ||
+    windowAccessoryPattern.test(evidence)
   )
     return true;
   return /\b(?:window\s+treatments?|(?:bedroom|living room|residential|blackout|blockout|pleated|woven wood|bamboo|panel track|sheer|fabric|day and night|solar|honeycomb|plantation|rolling|roller)[ -]+(?:blinds?|shades?|curtains?|shutters?)|(?:blinds?|shades?|curtains?|shutters?)\s+for\s+(?:[\w-]+\s+){0,2}windows?|(?:blinds?|shades?|curtains?)\s*(?:,|&|and)\s*(?:blinds?|shades?|curtains?|drapes?))\b/i.test(
@@ -249,7 +257,11 @@ function broadWindowProductStatus(text, allowSampleMentions = false) {
   const mentionsSamples = sampleProductPattern.test(cleaned);
   if (!allowSampleMentions && mentionsSamples)
     cleaned = cleaned.replace(sampleProductDescriptions, ' ');
-  if (windowIndustryPattern.test(cleaned) || dedicatedWindowMaterialsPattern.test(cleaned))
+  if (
+    windowIndustryPattern.test(cleaned) ||
+    dedicatedWindowMaterialsPattern.test(cleaned) ||
+    windowAccessoryPattern.test(cleaned)
+  )
     return 'matched';
   if (mentionsSamples) return 'not_matched';
   if (cleaned !== original) return 'not_matched';
@@ -273,7 +285,7 @@ export function windowProductDirections(text) {
       /(?:用于|适用于)?(?:窗饰|窗帘|百叶帘|卷帘|遮阳帘)(?:\s*(?:和|与|以及|及|、)\s*(?:窗饰|窗帘|百叶帘|卷帘|遮阳帘))+(?:的|用)(?:替换|维修|专用)?(配件|零件|材料|电机|面料|绳线|拉绳)/g,
       '$1',
     );
-  if (!windowMaterialsPattern.test(cleaned)) return ['finished'];
+  if (!hasWindowMaterial(cleaned)) return ['finished'];
   const found = new Set(['materials']);
   // A catalog sentence may list complete blinds and dedicated components side
   // by side. Classify the independent phrases rather than assigning the whole
@@ -281,7 +293,7 @@ export function windowProductDirections(text) {
   for (const sentence of cleaned.split(/[.!?;。\n]/)) {
     let sharedMaterialContext = false;
     for (const phrase of sentence.split(/\b(?:and|or|plus)\b|[,;&]|、|以及|和|与/)) {
-      const material = windowMaterialsPattern.test(phrase);
+      const material = hasWindowMaterial(phrase);
       if (material) {
         sharedMaterialContext = /\bsemi[- ]?finished\b|\bfor\b|半成品|用于/i.test(phrase);
         continue;
