@@ -327,10 +327,8 @@ export class BatchJobs {
   active() {
     return this.activeJobs()[0];
   }
-  blockingJob(input, scheduleId) {
-    return this.activeJobs().find(
-      (job) => !scheduleId || !job.scheduleId || job.input.country === input.country,
-    );
+  blockingJob(country) {
+    return this.activeJobs().find((job) => job.input.country === country);
   }
   findByKey(key) {
     const row = this.db.prepare('SELECT data FROM jobs WHERE idem=?').get(key);
@@ -409,8 +407,8 @@ export class BatchJobs {
       return JSON.parse(old.data);
     }
     this.assertAutomaticIdentityIntegrity();
-    if (this.blockingJob(input, scheduleId))
-      throw fail(409, '已有未结束任务，请先继续或停止该任务');
+    if (this.blockingJob(input.country))
+      throw fail(409, '该获客范围已有未结束任务，请先继续或停止该任务');
     const executionVersion = this.identityVersion && unifiedExecutionVersion;
     const queryPlan = executionVersion ? unifiedSearchPlan(input) : searchPlan(input);
     const planKey = discoveryPlanKey(input, queryPlan);
@@ -805,8 +803,8 @@ export class BatchJobs {
         this.hasPendingPayment(job);
       if (job.status !== 'paused' && !resumePending && !auditOnly)
         throw fail(409, '只有暂停任务或等待对账的任务可以继续');
-      if (resumePending && this.blockingJob(job.input, job.scheduleId))
-        throw fail(409, '请等待当前获客任务结束');
+      if (resumePending && this.blockingJob(job.input.country))
+        throw fail(409, '请等待该获客范围内的任务结束');
       if (job.scope !== this.scope) throw fail(409, '任务所属客户库已变化，请切回原客户库再继续');
       if (!['web', 'tavily_web', undefined].includes(job.input.acquisition_channel))
         throw fail(409, '该获客渠道已停用');
@@ -837,8 +835,8 @@ export class BatchJobs {
           job.cursor = 0;
         }
       }
-      if (resumePending && this.blockingJob(job.input, job.scheduleId))
-        throw fail(409, '请等待当前获客任务结束');
+      if (resumePending && this.blockingJob(job.input.country))
+        throw fail(409, '请等待该获客范围内的任务结束');
       delete job.completedAt;
       job.status = job.stopRequested ? 'stopping' : 'running';
       job.reason = '';

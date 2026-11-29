@@ -329,7 +329,7 @@ for (const target of [1, 20, 200])
       manager.close();
     }
   });
-test('重复提交不新增任务，不同参数冲突，已有任务禁止并行', () => {
+test('重复提交不新增任务，不同参数冲突，同国任务禁止并行', () => {
   const { manager } = harness();
   try {
     const j = manager.create(input, 'idem-request-one');

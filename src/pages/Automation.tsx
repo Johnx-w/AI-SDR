@@ -150,7 +150,7 @@ export function Automation() {
   const [preview, setPreview] = useState<DiscoveryQuery[]>([]);
   const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
-  const [active, setActive] = useState<AcquisitionJob | null>(null);
+  const [activeJobs, setActiveJobs] = useState<AcquisitionJob[]>([]);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [pending, setPending] = useState<Submission | null>(restored);
@@ -284,8 +284,8 @@ export function Automation() {
         .jobs()
         .then((data) => {
           if (alive)
-            setActive(
-              data.jobs.find((j) => ['running', 'stopping', 'paused'].includes(j.status)) || null,
+            setActiveJobs(
+              data.jobs.filter((job) => ['running', 'stopping', 'paused'].includes(job.status)),
             );
         })
         .catch(() => {});
@@ -323,6 +323,7 @@ export function Automation() {
       controller.abort();
     };
   }, [JSON.stringify(input), revision]);
+  const active = activeJobs.find((job) => job.input.country === input.country);
   const taskCountry = input.country === WORLDWIDE_COUNTRY ? WORLDWIDE_LABEL : input.country;
   const scheduleName =
     name?.trim() ??
@@ -439,7 +440,7 @@ export function Automation() {
         setPending(null);
         remember(null);
         patch(acquisitionOnly);
-        setActive(job);
+        setActiveJobs((jobs) => [job, ...jobs.filter((previous) => previous.id !== job.id)]);
         notify('获客任务已开始');
         setParams({ tab: 'runs', job: job.id });
       }
@@ -599,8 +600,7 @@ export function Automation() {
       </button>
       {active && (
         <Link className="acq-active-link" to={'/automation?tab=runs&job=' + active.id}>
-          已有任务{active.status === 'paused' ? '执行结果待确认' : '进行中'} · 查看进度{' '}
-          <ArrowRight size={14} />
+          {marketLabel}已有未结束任务 · 查看进度 <ArrowRight size={14} />
         </Link>
       )}
     </aside>
