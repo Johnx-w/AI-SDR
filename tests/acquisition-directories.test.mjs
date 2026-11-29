@@ -58,6 +58,10 @@ async function run(
     product = 'roller blinds',
     pageset = sites,
     baselineSite,
+    searchResults,
+    publicPages = new Map(),
+    postQuotes = [],
+    afterRun,
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'approved-directory-'));
@@ -81,17 +85,23 @@ async function run(
       const { query } = JSON.parse(options.body);
       queries.push(query);
       return Response.json({
-        results: (seeding ? [baselineSite] : keywordSites)
-          .filter((s) => query.includes(s.country))
-          .map((s) => ({ url: s.website, title: s.name })),
+        results: searchResults
+          ? searchResults(query)
+          : (seeding ? [baselineSite] : keywordSites)
+              .filter((s) => query.includes(s.country))
+              .map((s) => ({ url: s.website, title: s.name })),
         usage: { credits: 1 },
       });
     }
     if (url.endsWith('/extract')) return Response.json({ results: [] });
     assert.equal(url, 'https://api.deepseek.com/responses');
-    const { pages, sources: proof } = JSON.parse(JSON.parse(options.body).input[1].content);
+    const { post, pages, sources: proof } = JSON.parse(JSON.parse(options.body).input[1].content);
     let data;
-    if (proof) data = { result: 'relevant', sources: proof.map((x) => x.i), reason: '官网原文' };
+    if (post) {
+      const quote = postQuotes.find((quote) => post.includes(quote)) || '';
+      data = { result: quote ? 'own_product' : 'unconfirmed', quote };
+    } else if (proof)
+      data = { result: 'relevant', sources: proof.map((x) => x.i), reason: '官网原文' };
     else {
       const s = pageset.find((s) => s.website === pages[0].source_url);
       const identity = s.name + ' is a company based in ' + s.country + '.';
@@ -122,10 +132,18 @@ async function run(
     env,
     fetchImpl,
     readPage: async ({ href }) => {
+      if (publicPages.has(href)) return { html: publicPages.get(href) };
       const s = pageset.find((s) => s.website === href);
       return {
         html: s
-          ? '<p>' + s.name + ' is a company based in ' + s.country + '.</p><p>' + s.quote + '</p>'
+          ? '<p>' +
+            s.name +
+            ' is a company based in ' +
+            s.country +
+            '.</p><p>' +
+            s.quote +
+            '</p>' +
+            (s.footer || '')
           : '',
       };
     },
@@ -205,6 +223,7 @@ async function run(
       const details = await Promise.all(
         leads.map(async (l) => (await (await fetch(api + '/leads/real/' + l.id)).json()).lead),
       );
+      await afterRun?.({ job, api, post, details });
       assert.equal(outbound, 0);
       return { job, leads, details, queries, calls };
     },
@@ -413,4 +432,166 @@ test('已有客户跨名录与关键词保留原档案，跨国条目归属独�
   const global = await run(t, 'worldwide', config, { keywordSites: [], target: 3 });
   assert.equal(global.job.inserted, 3);
   assert.equal(global.details.find((l) => l.website === north.website).market, 'United Kingdom');
+});
+
+test('产品帖按官网账号与原文核实，原帖在客户档案、重复命中和待核实记录中可追溯', async (t) => {
+  const [harbour, coast] = sites;
+  const ig = 'https://www.instagram.com/';
+  const fb = 'https://www.facebook.com/';
+  const postA = ig + 'p/Harbour1',
+    duplicate = ig + 'p/Harbour2',
+    noSite = ig + 'p/NoSite',
+    impostor = ig + 'p/Impostor',
+    postB = fb + 'coast/posts/123',
+    noAuthor = ig + 'p/NoAuthor',
+    shared = fb + 'coast/posts/456';
+  const a = 'Discover our custom roller blinds.',
+    b = 'We manufacture roller blinds for your home.';
+  const desc = (caption) =>
+    '<meta property="og:description" content="' + caption.replaceAll('"', '&quot;') + '">';
+  const instagram = (handle, caption) =>
+    desc('5 likes - ' + handle + ' on November 10: "' + caption + '"');
+  const publicPages = new Map([
+    [postA, instagram('harbour', a)],
+    [duplicate, instagram('harbour', a)],
+    [ig + 'harbour', '<a href="' + harbour.website + '">Website</a>'],
+    [noSite, instagram('noweb', a)],
+    [noAuthor, desc('roller blinds posted yesterday')],
+    [impostor, instagram('other', a + ' ' + harbour.website)],
+    [postB, desc(b)],
+    [shared, desc('Reposting another maker’s roller blinds. ' + coast.website)],
+  ]);
+  const pageset = [harbour, coast].map((s, i) => ({
+    ...s,
+    footer: '<a href="' + [ig + 'harbour', fb + 'coast'][i] + '">Follow us</a>',
+  }));
+  const searchResults = (q) => {
+    if (q.includes('official website') && q.includes('"coast"'))
+      return [{ url: coast.website, title: coast.name }];
+    const urls = q.includes('site:instagram')
+      ? [postA, duplicate, noSite, noAuthor, impostor]
+      : q.includes('site:facebook')
+        ? [shared, postB]
+        : [];
+    return urls.map((url) => ({ url, title: 'roller blinds' }));
+  };
+  const { job, leads, details, queries } = await run(t, 'Australia', [], {
+    pageset,
+    searchResults,
+    publicPages,
+    postQuotes: [a, b],
+    afterRun: async ({ job, api, post, details }) => {
+      // The original post becomes public after discovery. A reviewer provides the independently verified site.
+      publicPages.set(noAuthor, instagram('harbour', a));
+      const index = job.rows.findIndex((row) => row.social_post?.url === noAuthor);
+      const path = '/acquisition/jobs/' + job.id + '/reviews/' + index;
+      const body = { source_url: harbour.website, actor: '测试核实员' };
+      const first = await post(path, body, 'social-review-retry');
+      const retry = await post(path, body, 'social-review-retry');
+      assert.equal(first.resolution.status, 'duplicate');
+      assert.equal(first.resolution.operation_id, retry.resolution.operation_id);
+      const id = details.find((l) => l.website === harbour.website).id;
+      const updated = (await (await fetch(api + '/leads/real/' + id + '?local=1')).json()).lead;
+      assert.deepEqual(updated.socialPostUrls, [noAuthor, postA, duplicate].sort());
+    },
+  });
+  assert.equal(job.inserted, 2, JSON.stringify(job.rows));
+  assert.deepEqual(leads.map((l) => l.website).sort(), [harbour.website, coast.website].sort());
+  for (const [site, posts] of [
+    [harbour, [postA, duplicate]],
+    [coast, [postB]],
+  ]) {
+    const lead = details.find((l) => l.website === site.website);
+    assert.deepEqual(lead.socialPostUrls, posts.toSorted());
+    assert.deepEqual(
+      lead.acquisitionSources.map((s) => s.social_post.url).sort(),
+      posts.toSorted(),
+    );
+  }
+  assert.ok(queries.some((q) => q.includes('"coast"') && q.includes('official website')));
+  assert.deepEqual(
+    job.rows
+      .filter((r) => r.result === 'review')
+      .map((r) => r.social_post.url)
+      .sort(),
+    [noSite, noAuthor, impostor, shared].sort(),
+  );
+  assert.equal(job.rows.filter((r) => r.result === 'duplicate').length, 1);
+});
+
+test('LinkedIn 产品帖只采纳原帖绑定的公司作者，个人账号和无关账号链接待核实', async () => {
+  const { socialPermalink, discoverSocialPost, confirmsPostAccount } = await import(
+    '../server/social-posts.mjs'
+  );
+  const url = 'https://www.linkedin.com/posts/test-company_new-product-123';
+  const company = 'https://www.linkedin.com/company/harbour';
+  const site = 'https://harbour.example.org/';
+  for (const author of [company, 'https://www.linkedin.com/in/harbour']) {
+    const data = {
+      '@type': 'SocialMediaPosting',
+      url,
+      author: { url: author },
+      articleBody: 'We offer our own roller blinds. ' + site,
+    };
+    const found = await discoverSocialPost({}, socialPermalink(url + '?trackingId=1'), {
+      qualify: (v) => v === site,
+      readPage: async () => ({
+        html: '<script type="application/ld+json">' + JSON.stringify(data) + '</script>',
+      }),
+    });
+    if (author === company) {
+      assert.equal(found.candidate.source_url, site);
+      assert.deepEqual(found.candidate.social_post, {
+        url,
+        account_url: company,
+        text: data.articleBody,
+      });
+    } else assert.equal(found.review.social_post.url, url);
+  }
+  assert.equal(
+    confirmsPostAccount(
+      [
+        {
+          url: company,
+          method: 'website_link',
+          quote: '<a href="' + company + '/posts">Posts</a>',
+        },
+      ],
+      company,
+    ),
+    false,
+  );
+  assert.equal(
+    confirmsPostAccount(
+      [{ url: company, method: 'json_ld', quote: JSON.stringify({ sameAs: [company] }) }],
+      company,
+    ),
+    true,
+  );
+});
+
+test('公开原帖的规范化跳转可读取，跳至登录页或另一条帖子保留原帖待核实', async () => {
+  const { socialPermalink, discoverSocialPost } = await import('../server/social-posts.mjs');
+  const url = 'https://www.instagram.com/p/Roller1';
+  for (const redirect of ['/harbour/p/Roller1/', '/accounts/login/', '/harbour/p/Roller2/']) {
+    const reads = [];
+    const found = await discoverSocialPost({ title: '产品帖' }, socialPermalink(url), {
+      qualify: () => true,
+      readPage: async (u) => {
+        reads.push(u.pathname);
+        return reads.length === 1
+          ? { redirect }
+          : {
+              html: '<meta property="og:description" content="harbour on Monday: &quot;Our roller blinds. https://harbour.example.org/&quot;">',
+            };
+      },
+    });
+    if (redirect.endsWith('/Roller1/')) {
+      assert.equal(reads.length, 2);
+      assert.equal(found.candidate.social_post.url, url);
+    } else {
+      assert.equal(reads.length, 1);
+      assert.equal(found.review.social_post.url, url);
+    }
+  }
 });

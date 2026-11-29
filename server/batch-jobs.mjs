@@ -119,7 +119,8 @@ const labels = {
   source_deleted: '来源任务已删除，执行历史保留',
 };
 const interruptedReason = (job) => (job.batch ? 'checkpointed' : 'interrupted');
-const activeDiscoverySource = (item) => [undefined, 'web', 'directory'].includes(item?.source_kind);
+const activeDiscoverySource = (item) =>
+  [undefined, 'web', 'directory', 'social_post'].includes(item?.source_kind);
 const uncertainReason = (job) => (job.batch ? 'write_uncertain' : 'uncertain');
 const batchCapacity = 200;
 const nextBatch = (job, reason) => ({
@@ -449,7 +450,7 @@ export class BatchJobs {
       carriedCandidates: queue.length,
       seen: queue.map((item) =>
         this.identityVersion
-          ? discoveryUrlKey(item.source_url, item.discovery_profile_url)
+          ? discoveryUrlKey(item.source_url, item.social_post?.url || item.discovery_profile_url)
           : item.domain,
       ),
       skippedDomains: [],
@@ -613,9 +614,13 @@ export class BatchJobs {
       const progress = confirmed.get(metric.discoveryRequestId);
       if (!progress) continue;
       metric.paid_requests = progress.requests;
+      const searches = progress.requests.filter(
+        (r) => r.kind === 'web_search' && r.status === 'completed',
+      );
       metric.usage =
-        progress.requests.find((r) => r.kind === 'web_search' && r.status === 'completed')?.usage ||
-        null;
+        searches.length && searches.every((r) => Number.isFinite(r.usage?.credits))
+          ? { credits: searches.reduce((sum, r) => sum + r.usage.credits, 0) }
+          : null;
       metric.status = 'reconciled';
       delete metric.error;
       delete metric.pendingQuery;
@@ -1071,6 +1076,9 @@ export class BatchJobs {
       ) {
         job.rejected++;
         job.rows.push({
+          ...(item.social_post
+            ? { source_kind: 'social_post', social_post: item.social_post }
+            : {}),
           ...(output.collection_attempts?.length
             ? {
                 source_url: item.source_url,
@@ -1352,6 +1360,10 @@ export class BatchJobs {
           delete j.pendingMetricId;
           j.pendingSearch = null;
           for (const c of found.review_candidates || []) {
+            if (c.social_post) {
+              if (j.seen.includes(c.social_post.url)) continue;
+              j.seen.push(c.social_post.url);
+            }
             j.review++;
             metric.review++;
             j.rows.push({
@@ -1388,17 +1400,19 @@ export class BatchJobs {
           for (const c of found.candidates || []) {
             const domain = domainKey(c.source_url);
             const urlKey = j.identityVersion
-              ? discoveryUrlKey(c.source_url, c.discovery_profile_url)
+              ? discoveryUrlKey(c.source_url, c.social_post?.url || c.discovery_profile_url)
               : domain;
             const candidate =
               c.directory_id && urlKey
                 ? JSON.stringify([c.directory_id, c.directory_name, urlKey])
                 : urlKey;
             if (candidate && !j.seen.includes(candidate)) {
-              if (!j.seen.includes(candidate)) j.seen.push(candidate);
+              j.seen.push(candidate);
+              if (c.social_post && !j.seen.includes(c.social_post.url))
+                j.seen.push(c.social_post.url);
               j.queue.push({
                 ...c,
-                source_kind: search.source_kind || 'web',
+                source_kind: c.social_post ? 'social_post' : c.directory_id ? 'directory' : 'web',
                 domain,
                 source_url: c.source_url,
                 source_title: c.source_title || '',

@@ -55,7 +55,7 @@ export interface SearchMetric {
   review: number;
   failed: number;
   ratings: Record<string, number>;
-  source_kind?: 'web' | 'directory';
+  source_kind?: 'web' | 'directory' | 'social_post';
   directory_id?: string;
   family?: string;
   dispatchEvidence?: { metered: string[]; attempts: string[] };
@@ -71,7 +71,7 @@ export interface DiscoveryQuery {
   country: string;
   query: string;
   language?: string;
-  source_kind?: 'web' | 'directory';
+  source_kind?: 'web' | 'directory' | 'social_post';
   directory_id?: string;
   family?: string;
 }
@@ -179,8 +179,9 @@ export interface AcquisitionJob {
   rows: {
     domain?: string;
     source_url?: string;
-    source_kind?: 'web' | 'directory' | 'maps';
+    source_kind?: 'web' | 'directory' | 'social_post' | 'maps';
     directory_id?: string;
+    social_post?: { url: string; account_url?: string; text?: string };
     discovery_sources?: AcquisitionDiscoverySource[];
     unverified_map_sources?: AcquisitionDiscoverySource[];
     review_kind?: 'collection_failed' | 'missing_evidence';
