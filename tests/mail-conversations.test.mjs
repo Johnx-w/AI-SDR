@@ -163,6 +163,51 @@ test('mailbox classification reaches business recording and resync preserves pre
   assert.equal(recorded.at(-1).messages[0].classification, 'auto_reply');
 });
 
+test('follow-up detail uses the Message-ID index and keeps mailboxes separate', (t) => {
+  const h = harness(t);
+  const messageId = '<shared-first@brand.example>';
+  for (const box of h.boxes) {
+    h.service.putDelivery({
+      id: box.id,
+      campaignId: 'campaign',
+      mailboxId: box.id,
+      from: box.email,
+      to: `${box.id}@buyer.example`,
+      subject: 'Introduction',
+      bodyText: 'First contact',
+      status: 'accepted',
+      messageId,
+      sentAt: at,
+      customerId: box.id,
+      companyName: box.id,
+    });
+  }
+  const prepare = t.mock.method(h.service.db, 'prepare');
+  for (const box of h.boxes) {
+    const detail = h.service.followUps.detail({ firstId: box.id, mailboxId: box.id });
+    assert.equal(detail.conversation.mailboxId, box.id);
+    assert.deepEqual(
+      detail.messages.map((message) => [message.messageId, message.to]),
+      [[messageId, `${box.id}@buyer.example`]],
+    );
+  }
+  assert.throws(
+    () => h.service.followUps.detail({ firstId: 'one', mailboxId: 'missing' }),
+    /首封邮件会话尚未核对/,
+  );
+  const [
+    {
+      arguments: [lookup],
+    },
+  ] = prepare.mock.calls.filter(({ arguments: [sql] }) =>
+    sql.startsWith('SELECT m.thread_id FROM mailbox_thread_messages'),
+  );
+  assert.match(
+    h.service.db.prepare(`EXPLAIN QUERY PLAN ${lookup}`).all(messageId, 'one')[0].detail,
+    /SEARCH m USING COVERING INDEX mailbox_thread_messages_message_id/,
+  );
+});
+
 test('cached reads never connect; an accepted first touch joins an actual reply with its original mailbox', async (t) => {
   const h = harness(t);
   h.service.putDelivery({

@@ -90,6 +90,8 @@ export class MailConversations {
         data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS mailbox_thread_messages_thread ON mailbox_thread_messages(thread_id);
+      CREATE INDEX IF NOT EXISTS mailbox_thread_messages_message_id
+        ON mailbox_thread_messages(json_extract(data,'$.messageId'),thread_id);
       CREATE TABLE IF NOT EXISTS mailbox_thread_links (
         account_key TEXT NOT NULL, external_id TEXT NOT NULL, thread_id TEXT NOT NULL,
         PRIMARY KEY(account_key,external_id)
