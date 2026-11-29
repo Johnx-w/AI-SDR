@@ -160,7 +160,7 @@ test('批量接口持久、幂等且活跃任务保护共享连接，允许独�
   }
 });
 
-test('立即与到期计划按本国两地补搜并读回新增企业，仅返回已有官网时为零', async (t) => {
+test('两国立即获客和异国定时轮次并行，同国互斥，新增企业只归入本国轮次', async (t) => {
   t.mock.timers.enable({
     apis: ['Date', 'setInterval'],
     now: Date.parse('2030-01-01T08:59:50+08:00'),
@@ -213,7 +213,13 @@ test('立即与到期计划按本国两地补搜并读回新增企业，仅返�
     },
     readScraplingPage: async () => ({ status: 'unavailable' }),
   });
+  let releaseSearch;
+  const searchGate = new Promise((resolve) => (releaseSearch = resolve));
+  const startedCountries = new Set();
   native.providers.web.search = async ({ query }) => {
+    for (const country of ['Malaysia', 'New Zealand', 'Singapore'])
+      if (query.includes(country)) startedCountries.add(country);
+    await searchGate;
     const match = samples.find(
       ([country, region, product, role]) =>
         query === '"' + product + '" ' + role + ' ' + country + ' ' + region,
@@ -257,7 +263,7 @@ test('立即与到期计划按本国两地补搜并读回新增企业，仅返�
   try {
     await native.feishu.write('insert', { 客户名称: 'Known', 来源链接: known }, null, 'seed');
     const base = 'http://127.0.0.1:' + app.address().port + '/api/v1/acquisition';
-    async function api(path, body, key) {
+    async function api(path, body, key, expectedStatus) {
       const res = await fetch(
         base + path,
         body
@@ -269,33 +275,57 @@ test('立即与到期计划按本国两地补搜并读回新增企业，仅返�
           : undefined,
       );
       const data = await res.json();
-      assert.ok(res.ok, JSON.stringify(data));
+      if (expectedStatus) assert.equal(res.status, expectedStatus, JSON.stringify(data));
+      else assert.ok(res.ok, JSON.stringify(data));
       return data;
     }
-    for (const [country, product, scheduled] of [
-      ['Malaysia', 'curtains', false],
-      ['New Zealand', 'roller blinds', true],
-      ['Singapore', 'curtains', false],
-    ]) {
-      const target = { ...input, country, product, query_mode: 'auto', target_count: 2 };
-      let jobId;
-      if (scheduled) {
-        const plan = await api(
-          '/schedules',
-          {
-            name: country,
-            input: target,
-            timing: { repeat: 'once', startDate: '2030-01-01', times: ['09:00'] },
-          },
-          'region-scheduled',
-        );
-        t.mock.timers.tick(15000);
-        const triggered = (await api('/schedules')).schedules.find((row) => row.id === plan.id);
-        assert.equal(triggered.runs, 1);
-        jobId = triggered.lastJobId;
-      } else {
-        jobId = (await api('/jobs', target, 'region-now-' + country)).id;
-      }
+    const target = (country, product = 'curtains') => ({
+      ...input,
+      country,
+      product,
+      query_mode: 'auto',
+      target_count: 2,
+    });
+    const [malaysia, newZealand] = await Promise.all([
+      api('/jobs', target('Malaysia'), 'parallel-now-my', 202),
+      api('/jobs', target('New Zealand', 'roller blinds'), 'parallel-now-nz', 202),
+    ]);
+    await api('/jobs', target('Malaysia', 'roller blinds'), 'parallel-now-my-conflict', 409);
+    const schedule = (country, key) =>
+      api(
+        '/schedules',
+        {
+          name: country,
+          input: target(country),
+          timing: { repeat: 'once', startDate: '2030-01-01', times: ['09:00'] },
+        },
+        key,
+      );
+    const dueSingapore = await schedule('Singapore', 'parallel-due-sg');
+    const dueMalaysia = await schedule('Malaysia', 'parallel-due-my');
+    t.mock.timers.tick(15000);
+    const plans = (await api('/schedules')).schedules;
+    const singapore = plans.find((plan) => plan.id === dueSingapore.id);
+    assert.equal(singapore.runs, 1);
+    assert.equal(plans.find((plan) => plan.id === dueMalaysia.id).runs, 0);
+    await api('/jobs', target('Singapore'), 'parallel-now-sg-conflict', 409);
+
+    const runs = [
+      ['Malaysia', malaysia.id],
+      ['New Zealand', newZealand.id],
+      ['Singapore', singapore.lastJobId],
+    ];
+    const active = (await api('/jobs?summary=1')).jobs;
+    assert.deepEqual(
+      active.map((job) => [job.input.country, job.id, job.status]).sort(),
+      runs.map(([country, id]) => [country, id, 'running']).sort(),
+    );
+    for (let i = 0; i < 150 && startedCountries.size < runs.length; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual([...startedCountries].sort(), runs.map(([country]) => country).sort());
+    releaseSearch();
+
+    for (const [country, jobId] of runs) {
       let job;
       for (let i = 0; i < 150; i++) {
         job = await api('/jobs/' + jobId);
@@ -336,6 +366,7 @@ test('立即与到期计划按本国两地补搜并读回新增企业，仅返�
     }
     assert.equal((await native.feishu.records()).length, 5);
   } finally {
+    releaseSearch();
     await new Promise((resolve) => app.close(resolve));
   }
 });

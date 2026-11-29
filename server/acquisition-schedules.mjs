@@ -350,7 +350,7 @@ export class AcquisitionSchedules {
         if (!job) {
           // A retained slot keeps its original time and idempotency key while waiting.
           const missed = Date.parse(plan.nextRunAt) < minuteStart;
-          const blocker = manager.blockingJob(plan.input, plan.id);
+          const blocker = manager.blockingJob(plan.input.country);
           if (plan.timing.waitForPrevious && (!this.ready() || !this.available() || blocker)) {
             const waiting = !this.ready()
               ? '等待 API 连接恢复'
