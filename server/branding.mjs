@@ -72,7 +72,7 @@ const decode = (value) =>
       ),
     );
 const compact = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
-const attributes = (tag) =>
+export const attributes = (tag) =>
   Object.fromEntries(
     [...tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)].map((m) => [
       m[1].toLowerCase(),

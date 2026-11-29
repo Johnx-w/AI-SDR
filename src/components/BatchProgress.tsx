@@ -151,7 +151,8 @@ const acquisitionStages: Record<string, string> = {
   assessment: '保存并核对评估',
 };
 const paidKinds: Record<string, string> = {
-  web_search: '官网搜索',
+  web_search: '网页搜索',
+  model_social_post: '核实原帖产品介绍',
   web_extract: '外部提取',
   model_extraction: '模型取证',
   model_activity: '模型复核经营证据',
@@ -536,6 +537,13 @@ function DetailRows({
                 </a>
               ) : (
                 <span>{row.name || row.domain || '待核实企业'}</span>
+              )}
+              {row.social_post && safeUrl(row.social_post.url) && (
+                <small>
+                  <a href={safeUrl(row.social_post.url)} target="_blank" rel="noopener noreferrer">
+                    查看社媒原帖
+                  </a>
+                </small>
               )}
               {row.review_kind && (
                 <small>{row.review_kind === 'collection_failed' ? '采集失败' : '候选缺证'}</small>
@@ -1126,7 +1134,11 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
                         <td>
                           {metric.query}
                           <small>
-                            {metric.directory_id ? '行业名录 · ' + metric.directory_id : '官网搜索'}{' '}
+                            {metric.directory_id
+                              ? '行业名录 · ' + metric.directory_id
+                              : metric.source_kind === 'social_post'
+                                ? '社媒帖子搜索'
+                                : '官网搜索'}{' '}
                             ·{' '}
                             {metric.country ||
                               (job.input.country === WORLDWIDE_COUNTRY

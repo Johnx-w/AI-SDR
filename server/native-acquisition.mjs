@@ -1,3 +1,10 @@
+import {
+  discoverSocialPost,
+  socialPermalink,
+  confirmsPostAccount,
+  postProductRequest,
+} from './social-posts.mjs';
+import { productTerms } from '../src/domain/acquisition-products.mjs';
 import { approvedDirectories, nextDirectory, readDirectory } from './acquisition-directories.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { acquisitionConfig } from './acquisition-config.mjs';
@@ -49,6 +56,7 @@ import {
 } from './acquisition-evidence-selection.mjs';
 import {
   companyResearchRequest,
+  readResearchJson,
   companyResearchSchema,
   parseCompanyResearch,
   researchFields,
@@ -661,7 +669,7 @@ export class NativeAcquisition {
     const request = {
       query,
       search_depth: 'basic',
-      max_results: 20,
+      max_results: search.source_kind === 'social_post' ? 10 : 20,
       include_answer: false,
       include_raw_content: false,
       auto_parameters: false,
@@ -703,14 +711,73 @@ export class NativeAcquisition {
       if (op && error.paidRequest) error.paidRequests = paidRequestSummaries(op);
       throw error;
     }
+    const postResults =
+      byUrl && admissionVersion === websiteAdmissionVersion
+        ? data.results.filter((r) => socialPermalink(r?.url))
+        : [];
     const selected = selectWebsiteCandidates(
-      data.results,
+      data.results.filter((row) => !postResults.includes(row)),
       excluded,
       20,
       byUrl,
       admissionVersion === websiteAdmissionVersion,
       input.country === 'United States' && byUrl && admissionVersion === websiteAdmissionVersion,
     );
+    if (postResults.length) {
+      selected.review_candidates = [];
+      const visited = new Set(seen);
+      const lookups = new Map();
+      const lookup = async (account) => {
+        if (lookups.has(account)) return lookups.get(account);
+        const body = {
+          ...request,
+          query: `"${account}" ${search.country} official website`,
+          max_results: 3,
+        };
+        try {
+          const found = op
+            ? await this.paidRequest(
+                op,
+                'web_search',
+                provider,
+                body,
+                null,
+                (id) => provider.search(body, { requestId: id }),
+                account,
+              )
+            : await provider.search(body);
+          lookups.set(account, found);
+          return found;
+        } catch (error) {
+          // Keep the original post reviewable even when its optional website lookup fails.
+          if (!error.paidRequest && !error.status) throw error;
+          const empty = { results: [] };
+          lookups.set(account, empty);
+          return empty;
+        }
+      };
+      for (const result of postResults.slice(0, request.max_results)) {
+        const post = socialPermalink(result?.url);
+        if (visited.has(post.url)) continue;
+        visited.add(post.url);
+        const found = await discoverSocialPost(result, post, {
+          readPage: this.readPage,
+          qualify: companyWebsiteSourceUrl,
+          lookup,
+        });
+        if (found.candidate) selected.candidates.push(found.candidate);
+        else selected.review_candidates.push(found.review);
+      }
+      if (lookups.size) {
+        const usages = [data, ...lookups.values()].map((r) => r.usage?.credits);
+        data = {
+          ...data,
+          usage: usages.every(Number.isFinite)
+            ? { credits: usages.reduce((a, b) => a + b, 0) }
+            : undefined,
+        };
+      }
+    }
     selected.candidates = selected.candidates.filter((candidate) => {
       const prior =
         admissionVersion === 'legacy' && this.store.exclusion(conditionsKey, candidate.source_url);
@@ -1639,7 +1706,61 @@ export class NativeAcquisition {
         })
       )
         return await reviewThirdParty();
-      if (scopedIdentity && !review && !item.directory_id && !item.discovery_profile_url) {
+      if (item.social_post) {
+        let post = item.social_post;
+        if (review && (!post.account_url || !post.text)) {
+          const permalink = socialPermalink(post.url);
+          if (permalink) {
+            const reread = await discoverSocialPost(item, permalink, {
+              readPage: this.readPage,
+              qualify: companyWebsiteSourceUrl,
+            });
+            post = (reread.candidate || reread.review).social_post;
+          }
+        }
+        const hold = (reason) =>
+          this.store.complete(op, this.output(op, { outcome: 'review', reason })).output;
+        if (
+          !post.account_url ||
+          !post.text ||
+          !confirmsPostAccount(page.website_metadata.social, post.account_url)
+        )
+          return hold('官网尚未证实原帖发布账号属于该企业');
+        const request = postProductRequest(post.text, productTerms(input));
+        const answer = await this.paidRequest(
+          op,
+          'model_social_post',
+          this.providers.model,
+          request,
+          () => {
+            op.research_usage.model_calls++;
+            op.research_usage.input_chars += request.messages[1].content.length;
+          },
+          (id) => this.providers.model.research(request, { requestId: id }),
+          post.url,
+        );
+        let verdict;
+        try {
+          verdict = readResearchJson(answer);
+        } catch {
+          /* Missing evidence is reviewed. */
+        }
+        if (
+          verdict?.result !== 'own_product' ||
+          typeof verdict.quote !== 'string' ||
+          !verdict.quote.trim() ||
+          !post.text.includes(verdict.quote)
+        )
+          return hold('尚未确认原帖在介绍发布企业自身经营的目标产品');
+        op.verified_post = { url: post.url, account_url: post.account_url, quote: verdict.quote };
+      }
+      if (
+        scopedIdentity &&
+        !review &&
+        !item.social_post &&
+        !item.directory_id &&
+        !item.discovery_profile_url
+      ) {
         const known = this.previouslyVerifiedSubject(page, item, op, researchTarget);
         if (known) {
           check();
@@ -1898,6 +2019,7 @@ export class NativeAcquisition {
           source_url: item.source_url,
           source_kind: item.source_kind || 'website',
           ...(item.directory_id ? { directory_id: item.directory_id } : {}),
+          ...(op.verified_post ? { social_post: op.verified_post } : {}),
           name: research.company_identity.name,
           registration,
           ...(op.content_key && registration ? { content_key: op.content_key } : {}),
