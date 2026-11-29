@@ -69,7 +69,8 @@ test('新版官网准入按经营主体和供货方式逐类判定', () => {
       'eligible',
       'complete_supply',
     ],
-    ['自产且经销专用配件', ['component_resale'], 'eligible', 'component_resale'],
+    ['仅经销专用配件', ['component_resale'], 'rejected', 'component_resale_only'],
+    ['成品经销兼营配件', ['complete_supply', 'component_resale'], 'eligible', 'complete_supply'],
     ['纯自产专用配件', ['component_manufacture_only'], 'rejected', 'component_manufacture_only'],
     ['过时的生产目录', [], 'insufficient_evidence', 'operating_evidence_missing'],
     [

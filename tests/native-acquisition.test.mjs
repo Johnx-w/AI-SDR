@@ -5290,6 +5290,53 @@ test('复核批准同一条自产原文可支持成品入库，产品和引文�
   }
 });
 
+test('新版获客只经营配件不写库，兼营成品仍可写入并读回', async () => {
+  const replacementParts = 'replacement parts and string for blinds and shades';
+  for (const [code, component, includesFinished, shouldInsert] of [
+    ['component_resale', replacementParts, false, false],
+    ['component_manufacture_only', replacementParts, false, false],
+    ['complete_supply', replacementParts, false, false],
+    ['complete_supply', 'controllers for roller shades', false, false],
+    ['complete_supply', 'drapery poles', false, false],
+    ['complete_supply', replacementParts, true, true],
+  ]) {
+    const identity = 'Acme Screens supplies customers in the United States.';
+    const material = 'We supply ' + component + '.';
+    const finished = 'We supply custom roller shades for residential windows.';
+    const facts = [
+      {
+        ...policyFact(component, material),
+        window_use: 'window_covering',
+      },
+      ...(includesFinished
+        ? [{ ...policyFact('roller shades', finished), window_use: 'window_covering' }]
+        : []),
+    ];
+    const f = fixture({
+      pageText: [identity, material, ...(includesFinished ? [finished] : [])].join(' '),
+      modelOverrides: {
+        company_name: policyFact('Acme Screens', identity),
+        entity_type: policyFact('business', identity),
+        actual_country: policyFact('United States', identity),
+        products: facts,
+        admission_facts: [policyFact(code, includesFinished ? finished : material)],
+      },
+    });
+    const svc = f.make({ readScraplingPage: async () => ({ status: 'unavailable' }) });
+    try {
+      const result = await svc.research(
+        { ...input, product_scope: 'all', query_mode: 'auto' },
+        { source_url: site, operation_id: 'accessory-only-supply' },
+        { admissionVersion: 'website-admission-v1' },
+      );
+      assert.equal(f.records.length, shouldInsert ? 1 : 0, code + ' ' + result.reason);
+      if (shouldInsert) assert.equal(f.records[0].fields.客户名称, 'Acme Screens');
+    } finally {
+      svc.close();
+    }
+  }
+});
+
 test('新版官网采集记录跨站和非公网来源，禁止交给外部补采', async () => {
   const { make, calls } = fixture();
   const overseas = 'https://other-domain.example.org/';
@@ -5571,4 +5618,170 @@ test('供应商档案发现后保留待核实，只有独立官网写入主库',
       assert.deepEqual(requests, [official, official]);
     },
   );
+});
+
+test('官网公开存档沿用自动准入和写入，保留未知国家并拦截无B端证据及弱来源', async () => {
+  for (const [name, disposition, country, shouldInsert] of [
+    ['North Archive Shades', 'commercial', 'United States', true],
+    ['South Archive Shades', 'shipping', null, true],
+    ['Household Only Shades', 'residential', null, false],
+    ['Foreign Archive Shades', 'commercial', 'Canada', false],
+    ['Stale Archive Shades', 'stale', null, false],
+    ['Redirect Archive Shades', 'offsite', null, false],
+  ]) {
+    const identity = name + ' supplies made-to-measure roller shades for building windows.';
+    const usage =
+      disposition === 'residential'
+        ? 'We supply roller shades to homeowners for residential windows.'
+        : 'We supply commercial roller shades to property managers for office windows.';
+    const location = country
+      ? name + ' is based in ' + country + '.'
+      : disposition === 'shipping'
+        ? 'We ship anywhere in the United States.'
+        : '';
+    const evidence = (value, quote) => ({ value, quote, source_url: site });
+    const fixturePage =
+      '<h1>' +
+      name +
+      '</h1><p>' +
+      identity +
+      '</p><p>' +
+      usage +
+      '</p><p>' +
+      location +
+      '</p><p>Email sales@acme.example.org or call (704) 555-0178.</p>';
+    const f = fixture({
+      pageText: [identity, usage, location].join('\n'),
+      modelOverrides: {
+        company_name: evidence(name, identity),
+        entity_type: evidence('business', identity),
+        actual_country: location ? evidence(country || 'United States', location) : null,
+        audience: evidence(disposition === 'residential' ? 'C' : 'B', usage),
+        products: [{ ...evidence('roller shades', usage), window_use: 'window_covering' }],
+        admission_facts: [
+          evidence(
+            disposition === 'residential' ? 'complete_supply' : 'commercial_custom_supply',
+            usage,
+          ),
+        ],
+      },
+    });
+    let archiveCalls = 0;
+    const svc = f.make({
+      env: { ...env, ACQUISITION_ARCHIVE_FALLBACK: 'true' },
+      readPage: async () =>
+        disposition === 'offsite'
+          ? { redirect: 'https://unrelated.example.org/' }
+          : { html: '', http_status: 403 },
+      readScraplingPage: async () => ({ status: 'blocked' }),
+      readWebsiteArchive: async (url) => {
+        archiveCalls++;
+        assert.equal(url, site);
+        return {
+          content: fixturePage,
+          status: 'ok',
+          archive: {
+            provider: 'common_crawl',
+            collection: 'fixture',
+            captured_at:
+              disposition === 'stale' ? '2000-01-01T00:00:00Z' : new Date().toISOString(),
+          },
+        };
+      },
+    });
+    try {
+      const output = await svc.research(
+        { ...input, product_scope: 'all', query_mode: 'auto', auto_first_touch: false },
+        { source_url: site, operation_id: 'official-archive-admission' },
+        { admissionVersion: 'website-admission-v1' },
+      );
+      assert.equal(archiveCalls, disposition === 'offsite' ? 0 : 1, disposition);
+      assert.equal(f.records.length, shouldInsert ? 1 : 0, name + ' ' + output.reason);
+      if (shouldInsert) {
+        assert.equal(f.records[0].fields.客户名称, name);
+        assert.equal(output.research.actual_country, country);
+        assert.equal(f.records[0].fields.电话, undefined);
+        assert.equal(f.records[0].fields.邮箱, undefined);
+        assert.equal(output.新增, 1);
+        const attempt = output.collection_attempts.find(({ method }) => method === 'archive');
+        assert.equal(attempt.status, 'ok');
+        assert.equal(attempt.final_url, site);
+        assert.equal(attempt.archive.provider, 'common_crawl');
+        assert.ok(attempt.archive.captured_at);
+      }
+    } finally {
+      svc.close();
+    }
+  }
+});
+
+test('AnySearch auto admission uses first-party B2B evidence and preserves unverified country', async () => {
+  for (const [name, mode, shouldInsert] of [
+    ['First Commercial Shades', 'blocked', true],
+    ['Second Commercial Shades', 'timeout', true],
+    ['Rejected Source Shades', 'offsite', false],
+  ]) {
+    const intro = name + ' supplies and installs roller shades for office windows.';
+    const shipping = 'Orders ship anywhere in the United States.';
+    const evidence = (value, quote) => ({ value, quote, source_url: site });
+    const f = fixture({
+      modelOverrides: {
+        company_name: evidence(name, intro),
+        entity_type: evidence('business', intro),
+        actual_country: evidence('United States', shipping),
+        audience: evidence('B', intro),
+        products: [{ ...evidence('roller shades', intro), window_use: 'window_covering' }],
+        admission_facts: [evidence('commercial_custom_supply', intro)],
+      },
+    });
+    let calls = 0;
+    const svc = f.make({
+      env: { ...env, ACQUISITION_ANYSEARCH_FALLBACK: 'true' },
+      readPage: async () => {
+        if (mode === 'offsite') return { redirect: 'https://other.example.org/' };
+        if (mode === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
+        return { html: '', http_status: 403 };
+      },
+      readAnySearchEvidence: async (urls) => {
+        calls++;
+        assert.deepEqual(urls, [site]);
+        return [
+          {
+            url: site,
+            status: 'ok',
+            content:
+              '<h1>' +
+              name +
+              '</h1><p>' +
+              intro +
+              '</p><p>' +
+              shipping +
+              '</p><p>sales@acme.example.org</p>',
+          },
+        ];
+      },
+      readScraplingPage: async () => {
+        throw new Error('browser should not run for this case');
+      },
+    });
+    try {
+      const out = await svc.research(
+        { ...input, product_scope: 'all', query_mode: 'auto', auto_first_touch: false },
+        { source_url: site, operation_id: 'anysearch-approved-website-evidence' },
+        { admissionVersion: 'website-admission-v1' },
+      );
+      assert.equal(calls, shouldInsert ? 1 : 0);
+      assert.equal(f.records.length, shouldInsert ? 1 : 0, out.reason);
+      if (shouldInsert) {
+        assert.equal(out.新增, 1);
+        assert.equal(out.research.actual_country, null);
+        assert.equal(f.records[0].fields.邮箱, undefined);
+        assert.ok(
+          out.collection_attempts.some((a) => a.method === 'anysearch' && a.status === 'ok'),
+        );
+      }
+    } finally {
+      svc.close();
+    }
+  }
 });

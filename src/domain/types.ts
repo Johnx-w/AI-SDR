@@ -97,6 +97,7 @@ export interface WebsiteCollectionAttempt {
   http_status?: number;
   reused?: boolean;
   resource_wait?: { reason: string; wait_ms: number; end?: string };
+  archive?: { provider: string; collection: string; captured_at: string; record_id?: string };
 }
 export interface AcquisitionReviewDecision {
   source_url: string;
