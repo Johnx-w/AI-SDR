@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -660,6 +661,134 @@ function officialSitesFixture({ webResults, fakeIdentity = false } = {}) {
     html,
   };
 }
+
+test('运行中补录两家与删除无关待核实记录，自动任务遇到同一企业不重复入库', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'acquisition-live-review-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const fixture = officialSitesFixture();
+  t.after(() => fixture.app.nativeImpl.close());
+  const runtimeEnv = {
+    ...env,
+    BATCH_DB_PATH: join(dir, 'jobs.sqlite'),
+    ACQUISITION_DB_PATH: join(dir, 'research.sqlite'),
+    LEAD_LIBRARY_DB_PATH: join(dir, 'customers.sqlite'),
+  };
+  const automaticStarted = Promise.withResolvers();
+  const automaticGate = Promise.withResolvers();
+  const manualStarted = Promise.withResolvers();
+  const manualGate = Promise.withResolvers();
+  const options = () => ({
+    env: runtimeEnv,
+    fetchImpl: fixture.app.fetchImpl,
+    nativeImpl: new NativeAcquisition({
+      env: runtimeEnv,
+      fetchImpl: fixture.app.fetchImpl,
+      readPage: async (url) => {
+        if (url.href === fixture.showroom) {
+          automaticStarted.resolve();
+          await automaticGate.promise;
+        }
+        if (url.href === fixture.atlas) {
+          manualStarted.resolve();
+          await manualGate.promise;
+        }
+        return { html: fixture.html(url.href) };
+      },
+      readScraplingPage: async () => ({ status: 'unavailable' }),
+    }),
+  });
+  const first = options();
+  const originalSources = ['atlas-profile', 'irrelevant', 'beacon-profile'].map(
+    (name) => `https://${name}.example.org/`,
+  );
+  first.nativeImpl.discover = async () => ({
+    review_candidates: originalSources.map((source_url) => ({ source_url })),
+    candidates: [{ source_url: fixture.showroom }],
+  });
+  const post = (url, key, body) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    });
+  let jobId;
+  await withApp(first, async (base) => {
+    const jobs = base + '/api/v1/acquisition/jobs';
+    const started = await post(jobs, 'live-review-job', {
+      ...input,
+      country: 'United Kingdom',
+      product: 'roller blinds',
+      target_count: 1,
+      research_budget: 1,
+    });
+    assert.equal(started.status, 202);
+    ({ id: jobId } = await started.json());
+    const job = `${jobs}/${jobId}`;
+    const review = (index) => `${job}/reviews/${index}`;
+    const dismiss = (index) => fetch(review(index), { method: 'DELETE' });
+    try {
+      await Promise.race([
+        automaticStarted.promise,
+        delay(1500, undefined, { ref: false }).then(() => assert.fail('自动研究未进入夹具')),
+      ]);
+      const before = await (await fetch(job)).json();
+      assert.equal(before.status, 'running');
+      assert.deepEqual(
+        before.rows.map(({ source_url }) => source_url),
+        originalSources,
+      );
+
+      const correct = (index, source_url) =>
+        post(review(index), `live-review-correct-${index}`, { source_url, actor: '验收操作者' });
+      const atlasRequest = correct(0, fixture.atlas);
+      await Promise.race([
+        manualStarted.promise,
+        delay(1500, undefined, { ref: false }).then(() => assert.fail('人工核实未进入夹具')),
+      ]);
+      assert.equal((await correct(0, fixture.atlas)).status, 409);
+      assert.equal((await dismiss(0)).status, 409);
+      const maintenance = await (await fetch(base + '/api/v1/ops/maintenance')).json();
+      assert.deepEqual([maintenance.pending.direct, maintenance.pending.acquisition], [1, 1]);
+      manualGate.resolve();
+      const atlas = await atlasRequest;
+      assert.equal(atlas.status, 200, await atlas.clone().text());
+      assert.equal((await atlas.json()).resolution.status, 'inserted');
+      const removed = await dismiss(1);
+      assert.equal(removed.status, 200);
+      assert.equal((await removed.json()).resolution.status, 'dismissed');
+      assert.equal((await dismiss(1)).status, 200);
+      assert.equal((await correct(1, fixture.showroom)).status, 409);
+      assert.equal((await dismiss(0)).status, 409);
+      const beacon = await correct(2, fixture.beacon);
+      assert.equal(beacon.status, 200, await beacon.clone().text());
+      assert.equal((await beacon.json()).resolution.status, 'inserted');
+
+      const active = await (await fetch(job)).json();
+      assert.deepEqual([active.status, active.inserted, active.manualInserted], ['running', 0, 2]);
+      assert.deepEqual(
+        active.rows.map(({ review_resolution }) => review_resolution.status),
+        ['inserted', 'dismissed', 'inserted'],
+      );
+    } finally {
+      automaticGate.resolve();
+      manualGate.resolve();
+    }
+    const settled = await settledAcquisitionJob(base, jobId);
+    assert.deepEqual([settled.inserted, settled.manualInserted, settled.skipped], [0, 2, 1]);
+    assert.equal((await dismiss(3)).status, 404);
+  });
+  await withApp(options(), async (base) => {
+    const job = `${base}/api/v1/acquisition/jobs/${jobId}`;
+    const { resolution, attempts } = await (await fetch(`${job}/reviews/1`)).json();
+    assert.equal(resolution.status, 'dismissed');
+    assert.deepEqual(attempts, []);
+    const { leads } = await (await fetch(`${base}/api/v1/leads/real/list`)).json();
+    assert.deepEqual(leads.map(({ name }) => name).sort(), [
+      'Atlas Shades Limited',
+      'Beacon Shades Limited',
+    ]);
+  });
+});
 
 test('主库写入前中断后按原操作保存准备好的资料，不重复付费研究', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'acquisition-before-local-write-'));

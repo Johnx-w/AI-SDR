@@ -46,6 +46,8 @@ function safeUrl(value?: string | null) {
 }
 type ReviewRow = AcquisitionJob['rows'][number];
 type ReviewResolution = NonNullable<ReviewRow['review_resolution']>;
+const recordedReview = (resolution?: ReviewResolution) =>
+  ['inserted', 'updated', 'duplicate'].includes(resolution?.status || '');
 type HandoffContact = NonNullable<NonNullable<ReviewRow['handoff']>['contacts']>[number];
 function HandoffContacts({ contacts = [] }: { contacts?: HandoffContact[] }) {
   const presented: { contact: HandoffContact; href: string }[] = [];
@@ -275,7 +277,7 @@ function ReviewAction({
   useEffect(() => {
     if (!row.review_resolution) return;
     setResolution(row.review_resolution);
-    key.current = row.review_resolution.key;
+    key.current = row.review_resolution.key || '';
     setSourceUrl(row.review_resolution.source_url);
   }, [
     row.review_resolution?.key,
@@ -283,15 +285,16 @@ function ReviewAction({
     row.review_resolution?.updated_at,
   ]);
   const uncertain = resolution?.status === 'pending' || resolution?.status === 'uncertain';
-  const recorded = ['inserted', 'updated', 'duplicate'].includes(resolution?.status || '');
+  const recorded = recordedReview(resolution);
   async function loadEvidence() {
     if (evidence || busy) return;
     try {
       const result = await acquisitionApi.reviewEvidence(jobId, index);
       setEvidence(result.evidence);
       if (result.resolution) {
+        if (result.resolution.status === 'dismissed') return onResolved(index, result.resolution);
         setResolution(result.resolution);
-        key.current = result.resolution.key;
+        key.current = result.resolution.key || '';
         setSourceUrl(result.resolution.source_url);
       }
     } catch (cause) {
@@ -337,9 +340,23 @@ function ReviewAction({
       setError(cause instanceof Error ? cause.message : '核实失败');
       const latest = await acquisitionApi.reviewEvidence(jobId, index).catch(() => null);
       if (latest?.resolution) {
+        if (latest.resolution.status === 'dismissed') return onResolved(index, latest.resolution);
         setResolution(latest.resolution);
-        key.current = latest.resolution.key;
+        key.current = latest.resolution.key || '';
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function dismiss() {
+    if (busy || uncertain || recorded || !window.confirm('确认无关并删除这条待核实记录？')) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { resolution } = await acquisitionApi.dismissCandidate(jobId, index);
+      onResolved(index, resolution);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '待核实记录删除失败');
     } finally {
       setBusy(false);
     }
@@ -472,6 +489,16 @@ function ReviewAction({
           <button type="submit" className="btn secondary" disabled={busy}>
             {busy ? '核实中…' : uncertain ? '核对上次结果' : '核实并尝试入库'}
           </button>
+          {!uncertain && (
+            <button
+              type="button"
+              className="btn secondary"
+              disabled={busy}
+              onClick={() => void dismiss()}
+            >
+              删除待核实记录
+            </button>
+          )}
         </form>
       )}
       {error && (
@@ -484,12 +511,10 @@ function ReviewAction({
 }
 function DetailRows({
   rows,
-  allRows,
   jobId,
   onResolved,
 }: {
-  rows: AcquisitionJob['rows'];
-  allRows: AcquisitionJob['rows'];
+  rows: { row: ReviewRow; index: number }[];
   jobId: string;
   onResolved: (index: number, resolution: ReviewResolution) => void;
 }) {
@@ -502,8 +527,8 @@ function DetailRows({
         </tr>
       </thead>
       <tbody>
-        {rows.map((row, index) => (
-          <tr key={`${row.domain}-${index}`}>
+        {rows.map(({ row, index }) => (
+          <tr key={index}>
             <td>
               {safeUrl(row.source_url) ? (
                 <a href={safeUrl(row.source_url)} target="_blank" rel="noopener noreferrer">
@@ -541,12 +566,7 @@ function DetailRows({
               <CollectionAttempts attempts={row.collection_attempts} />
               <PaidRequests requests={row.paid_requests} />
               {row.result === 'review' && (
-                <ReviewAction
-                  jobId={jobId}
-                  index={allRows.indexOf(row)}
-                  row={row}
-                  onResolved={onResolved}
-                />
+                <ReviewAction jobId={jobId} index={index} row={row} onResolved={onResolved} />
               )}
             </td>
             <td>
@@ -760,7 +780,7 @@ export function BatchProgress(props: BatchProgressProps) {
         </p>
       )}
       {value ? (
-        <BatchProgressDetail {...props} job={value} />
+        <BatchProgressDetail key={value.id} {...props} job={value} />
       ) : !error ? (
         <p className="muted" role="status">
           正在读取执行详情…
@@ -772,18 +792,31 @@ export function BatchProgress(props: BatchProgressProps) {
 
 function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProps) {
   const [reviewedJob, setReviewedJob] = useState<AcquisitionJob | null>(null);
+  const [reviewUpdates, setReviewUpdates] = useState<Record<number, ReviewResolution>>({});
   const job =
     reviewedJob?.id === snapshot.id && (reviewedJob.updatedAt || '') >= (snapshot.updatedAt || '')
       ? reviewedJob
       : snapshot;
+  const rows = job.rows.map((row, index) => {
+    const update = reviewUpdates[index];
+    return {
+      index,
+      row:
+        update && update.updated_at >= (row.review_resolution?.updated_at || '')
+          ? { ...row, review_resolution: update }
+          : row,
+    };
+  });
+  const pendingReviews = rows.filter(
+    ({ row: { result, review_resolution } }) =>
+      result === 'review' &&
+      review_resolution?.status !== 'dismissed' &&
+      !recordedReview(review_resolution),
+  ).length;
   function refreshReview(index: number, resolution: ReviewResolution) {
-    setReviewedJob({
-      ...job,
-      rows: job.rows.map((row, rowIndex) =>
-        rowIndex === index ? { ...row, review_resolution: resolution } : row,
-      ),
-    });
-    void acquisitionApi.job(job.id).then(setReviewedJob, () => {});
+    setReviewUpdates((previous) => ({ ...previous, [index]: resolution }));
+    if (resolution.status !== 'dismissed')
+      void acquisitionApi.job(job.id).then(setReviewedJob, () => {});
   }
   const filteredPlatforms = (job.searchStats || []).flatMap((metric) =>
     (metric.filteredSources || [])
@@ -862,7 +895,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
       <p className="muted">
         自动新增 {job.inserted} · 人工补录新增 {job.manualInserted || 0} · 确认新增合计{' '}
         {job.confirmedInserted ?? job.inserted} · 更新 {job.updated} · 重复或既有 {job.skipped} ·
-        待核实 {job.review || 0} · 不符合条件 {job.rejected} · 失败 {job.failed} ·{' '}
+        待核实 {pendingReviews} · 不符合条件 {job.rejected} · 失败 {job.failed} ·{' '}
         {job.batch ? '执行待确认' : '写入待确认'} {job.pending}
       </p>
       <p className="muted">
@@ -1106,8 +1139,10 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
         </details>
       )}
       {(() => {
-        const insertedRows = job.rows.filter((row) => row.result === 'inserted');
-        const otherRows = job.rows.filter((row) => row.result !== 'inserted');
+        const insertedRows = rows.filter(({ row }) => row.result === 'inserted');
+        const otherRows = rows.filter(
+          ({ row }) => row.result !== 'inserted' && row.review_resolution?.status !== 'dismissed',
+        );
         return (
           <>
             {insertedRows.length > 0 && (
@@ -1119,12 +1154,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
                   aria-label="本轮新增结果列表"
                   tabIndex={0}
                 >
-                  <DetailRows
-                    rows={insertedRows}
-                    allRows={job.rows}
-                    jobId={job.id}
-                    onResolved={refreshReview}
-                  />
+                  <DetailRows rows={insertedRows} jobId={job.id} onResolved={refreshReview} />
                 </div>
               </details>
             )}
@@ -1137,12 +1167,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
                   aria-label="其他处理结果列表"
                   tabIndex={0}
                 >
-                  <DetailRows
-                    rows={otherRows}
-                    allRows={job.rows}
-                    jobId={job.id}
-                    onResolved={refreshReview}
-                  />
+                  <DetailRows rows={otherRows} jobId={job.id} onResolved={refreshReview} />
                 </div>
               </details>
             )}

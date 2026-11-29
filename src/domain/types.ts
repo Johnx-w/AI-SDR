@@ -208,10 +208,18 @@ export interface AcquisitionJob {
       }[];
     };
     review_resolution?: {
-      key: string;
+      key?: string;
       source_url: string;
-      operation_id: string;
-      status: 'pending' | 'uncertain' | 'inserted' | 'updated' | 'duplicate' | 'review' | 'failed';
+      status:
+        | 'pending'
+        | 'uncertain'
+        | 'inserted'
+        | 'updated'
+        | 'duplicate'
+        | 'review'
+        | 'failed'
+        | 'dismissed';
+      operation_id?: string;
       record_id?: string | null;
       reason?: string;
       updated_at: string;
