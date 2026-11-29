@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type {
   AcquisitionJob,
@@ -790,6 +790,59 @@ export function BatchProgress(props: BatchProgressProps) {
   );
 }
 
+const detailPageSize = 50;
+
+function BatchDetailSection<T>({
+  title,
+  items,
+  open,
+  results,
+  children,
+}: {
+  title: string;
+  items: T[];
+  open?: boolean;
+  results?: boolean;
+  children: (page: T[]) => ReactNode;
+}) {
+  const [pageIndex, setPageIndex] = useState(0);
+  const totalPages = Math.ceil(items.length / detailPageSize);
+  const currentPage = Math.min(pageIndex, Math.max(0, totalPages - 1));
+  const start = currentPage * detailPageSize;
+  return (
+    <details
+      className={results ? 'batch-details batch-result-details' : 'batch-details'}
+      open={open}
+    >
+      <summary>{title}</summary>
+      {totalPages > 1 && (
+        <div className="batch-details-pagination" role="group" aria-label={title + '分页'}>
+          <button
+            className="btn secondary"
+            type="button"
+            disabled={currentPage === 0}
+            onClick={() => setPageIndex(currentPage - 1)}
+          >
+            上一页
+          </button>
+          <span aria-live="polite">
+            第 {currentPage + 1} / {totalPages} 页
+          </span>
+          <button
+            className="btn secondary"
+            type="button"
+            disabled={currentPage + 1 === totalPages}
+            onClick={() => setPageIndex(currentPage + 1)}
+          >
+            下一页
+          </button>
+        </div>
+      )}
+      <Fragment key={currentPage}>{children(items.slice(start, start + detailPageSize))}</Fragment>
+    </details>
+  );
+}
+
 function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProps) {
   const [reviewedJob, setReviewedJob] = useState<AcquisitionJob | null>(null);
   const [reviewUpdates, setReviewUpdates] = useState<Record<number, ReviewResolution>>({});
@@ -818,7 +871,12 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
     if (resolution.status !== 'dismissed')
       void acquisitionApi.job(job.id).then(setReviewedJob, () => {});
   }
-  const filteredPlatforms = (job.searchStats || []).flatMap((metric) =>
+  const insertedRows = rows.filter(({ row }) => row.result === 'inserted');
+  const otherRows = rows.filter(
+    ({ row }) => row.result !== 'inserted' && row.review_resolution?.status !== 'dismissed',
+  );
+  const searchStats = job.searchStats ?? [];
+  const filteredPlatforms = searchStats.flatMap((metric) =>
     (metric.filteredSources || [])
       .filter((source) => source.reason === '第三方平台或目录')
       .map((source) => ({ ...source, query: metric.query })),
@@ -1042,138 +1100,152 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
           查看客户库
         </Link>
       </div>
-      {!!job.searchStats?.length && (
-        <details className="batch-details" open={job.status !== 'running'}>
-          <summary>查看实际搜索词与产出（{job.searchStats.length} 次）</summary>
-          <div className="table-scroll">
-            <table className="keyword-effect-table">
-              <thead>
-                <tr>
-                  <th>实际搜索词</th>
-                  <th>发现</th>
-                  <th>重复</th>
-                  <th>已研究</th>
-                  <th>新增收录数</th>
-                  <th>开发优先级</th>
-                </tr>
-              </thead>
-              <tbody>
-                {job.searchStats.map((metric) => (
-                  <tr key={metric.id}>
-                    <td>
-                      {metric.query}
-                      <small>
-                        {metric.directory_id ? '行业名录 · ' + metric.directory_id : '官网搜索'} ·{' '}
-                        {metric.country ||
-                          (job.input.country === WORLDWIDE_COUNTRY
-                            ? WORLDWIDE_LABEL
-                            : job.input.country)}{' '}
-                        · {metricState[metric.status] || metric.status}
-                        {metric.language && <> · {languageNames.of(metric.language)}</>}
-                        {metric.batch && <> · 第 {metric.batch} 批</>}
-                        {metric.error ? ` · ${metric.error}` : ''}
-                      </small>
-                      <PaidRequests requests={metric.paid_requests} />
-                    </td>
-                    <td>
-                      {metric.discovered}
-                      {!!metric.filtered && (
-                        <small>
-                          来源过滤 {metric.filtered} ·{' '}
-                          {Object.entries(metric.filterReasons || {})
-                            .map(([reason, count]) => `${reason} ${count}`)
-                            .join(' · ')}
-                        </small>
-                      )}
-                    </td>
-                    <td>{metric.duplicates}</td>
-                    <td>
-                      {metric.researched} / {metric.queued}
-                      <small>
-                        待核实 {metric.review} · 排除 {metric.rejected} · 失败 {metric.failed}
-                      </small>
-                    </td>
-                    <td>{metric.inserted}</td>
-                    <td>
-                      A {metric.ratings.A || 0} · B {metric.ratings.B || 0} · C{' '}
-                      {metric.ratings.C || 0}
-                      <small>未定级 {metric.ratings.unrated || 0}</small>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="muted">
-            企业归入第一次发现它的搜索词；后续再次发现计入重复。尚未研究完的候选不参与评级效果判断。
-          </p>
-          <p className="muted">
-            新增目标只统计去重后实际写入并由客户主库读回确认的企业。A/B/C 表示初始开发顺序，
-            不表示企业已采购、会回复或资料完整。
-          </p>
-        </details>
+      {searchStats.length > 0 && (
+        <BatchDetailSection
+          title={`查看实际搜索词与产出（${searchStats.length} 次）`}
+          items={searchStats}
+          open={job.status !== 'running'}
+        >
+          {(page) => (
+            <>
+              <div className="table-scroll">
+                <table className="keyword-effect-table">
+                  <thead>
+                    <tr>
+                      <th>实际搜索词</th>
+                      <th>发现</th>
+                      <th>重复</th>
+                      <th>已研究</th>
+                      <th>新增收录数</th>
+                      <th>开发优先级</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {page.map((metric) => (
+                      <tr key={metric.id}>
+                        <td>
+                          {metric.query}
+                          <small>
+                            {metric.directory_id ? '行业名录 · ' + metric.directory_id : '官网搜索'}{' '}
+                            ·{' '}
+                            {metric.country ||
+                              (job.input.country === WORLDWIDE_COUNTRY
+                                ? WORLDWIDE_LABEL
+                                : job.input.country)}{' '}
+                            · {metricState[metric.status] || metric.status}
+                            {metric.language && <> · {languageNames.of(metric.language)}</>}
+                            {metric.batch && <> · 第 {metric.batch} 批</>}
+                            {metric.error ? ` · ${metric.error}` : ''}
+                          </small>
+                          <PaidRequests requests={metric.paid_requests} />
+                        </td>
+                        <td>
+                          {metric.discovered}
+                          {!!metric.filtered && (
+                            <small>
+                              来源过滤 {metric.filtered} ·{' '}
+                              {Object.entries(metric.filterReasons || {})
+                                .map(([reason, count]) => `${reason} ${count}`)
+                                .join(' · ')}
+                            </small>
+                          )}
+                        </td>
+                        <td>{metric.duplicates}</td>
+                        <td>
+                          {metric.researched} / {metric.queued}
+                          <small>
+                            待核实 {metric.review} · 排除 {metric.rejected} · 失败 {metric.failed}
+                          </small>
+                        </td>
+                        <td>{metric.inserted}</td>
+                        <td>
+                          A {metric.ratings.A || 0} · B {metric.ratings.B || 0} · C{' '}
+                          {metric.ratings.C || 0}
+                          <small>未定级 {metric.ratings.unrated || 0}</small>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="muted">
+                企业归入第一次发现它的搜索词；后续再次发现计入重复。尚未研究完的候选不参与评级效果判断。
+              </p>
+              <p className="muted">
+                新增目标只统计去重后实际写入并由客户主库读回确认的企业。A/B/C 表示初始开发顺序，
+                不表示企业已采购、会回复或资料完整。
+              </p>
+            </>
+          )}
+        </BatchDetailSection>
       )}
       {filteredPlatforms.length > 0 && (
-        <details className="batch-details">
-          <summary>第三方平台已过滤 {filteredPlatforms.length} 条</summary>
-          <div className="table-scroll" role="region" aria-label="第三方平台过滤明细" tabIndex={0}>
-            <table className="keyword-effect-table">
-              <thead>
-                <tr>
-                  <th>域名</th>
-                  <th>搜索词</th>
-                  <th>过滤原因</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredPlatforms.map((source, index) => (
-                  <tr key={`${source.domain}-${source.query}-${index}`}>
-                    <td>{source.domain}</td>
-                    <td>{source.query}</td>
-                    <td>{source.reason}</td>
+        <BatchDetailSection
+          title={`第三方平台已过滤 ${filteredPlatforms.length} 条`}
+          items={filteredPlatforms}
+        >
+          {(page) => (
+            <div
+              className="table-scroll"
+              role="region"
+              aria-label="第三方平台过滤明细"
+              tabIndex={0}
+            >
+              <table className="keyword-effect-table">
+                <thead>
+                  <tr>
+                    <th>域名</th>
+                    <th>搜索词</th>
+                    <th>过滤原因</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </details>
+                </thead>
+                <tbody>
+                  {page.map((source, index) => (
+                    <tr key={`${source.domain}-${source.query}-${index}`}>
+                      <td>{source.domain}</td>
+                      <td>{source.query}</td>
+                      <td>{source.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </BatchDetailSection>
       )}
-      {(() => {
-        const insertedRows = rows.filter(({ row }) => row.result === 'inserted');
-        const otherRows = rows.filter(
-          ({ row }) => row.result !== 'inserted' && row.review_resolution?.status !== 'dismissed',
-        );
-        return (
-          <>
-            {insertedRows.length > 0 && (
-              <details className="batch-details batch-result-details" open>
-                <summary>本轮新增（{insertedRows.length}）</summary>
-                <div
-                  className="batch-result-list"
-                  role="region"
-                  aria-label="本轮新增结果列表"
-                  tabIndex={0}
-                >
-                  <DetailRows rows={insertedRows} jobId={job.id} onResolved={refreshReview} />
-                </div>
-              </details>
-            )}
-            {otherRows.length > 0 && (
-              <details className="batch-details batch-result-details">
-                <summary>其他处理结果（{otherRows.length}）</summary>
-                <div
-                  className="batch-result-list"
-                  role="region"
-                  aria-label="其他处理结果列表"
-                  tabIndex={0}
-                >
-                  <DetailRows rows={otherRows} jobId={job.id} onResolved={refreshReview} />
-                </div>
-              </details>
-            )}
-          </>
-        );
-      })()}
+      {insertedRows.length > 0 && (
+        <BatchDetailSection
+          title={`本轮新增（${insertedRows.length}）`}
+          items={insertedRows}
+          open
+          results
+        >
+          {(page) => (
+            <div
+              className="batch-result-list"
+              role="region"
+              aria-label="本轮新增结果列表"
+              tabIndex={0}
+            >
+              <DetailRows rows={page} jobId={job.id} onResolved={refreshReview} />
+            </div>
+          )}
+        </BatchDetailSection>
+      )}
+      {otherRows.length > 0 && (
+        <BatchDetailSection title={`其他处理结果（${otherRows.length}）`} items={otherRows} results>
+          {(page) => (
+            <div
+              className="batch-result-list"
+              role="region"
+              aria-label="其他处理结果列表"
+              tabIndex={0}
+            >
+              <DetailRows rows={page} jobId={job.id} onResolved={refreshReview} />
+            </div>
+          )}
+        </BatchDetailSection>
+      )}
     </section>
   );
 }

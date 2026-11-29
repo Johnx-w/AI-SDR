@@ -1096,7 +1096,7 @@ export function createApp({
             return json(response, 202, reviewJob(job));
           }
           if (suffix.length === 1 && request.method === 'GET')
-            return json(response, 200, reviewJob(manager.get(suffix[0])));
+            return await pageJson(response, 200, reviewJob(manager.get(suffix[0])));
           if (
             suffix.length === 2 &&
             suffix[1] === 'auto-first-touch' &&

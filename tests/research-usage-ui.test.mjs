@@ -38,6 +38,45 @@ const render = (researchUsage) =>
     ),
   );
 
+test('大任务首次展开仅渲染各表首页，保留分组条数和后续页入口', () => {
+  const row = (group, index, result) => ({ name: `${group}-row-${index + 1}`, result });
+  const html = renderToStaticMarkup(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(BatchProgress, {
+        job: {
+          ...job,
+          status: 'paused',
+          manualPaused: true,
+          target: 700,
+          inserted: 55,
+          rows: [
+            ...Array.from({ length: 55 }, (_, i) => row('inserted', i, 'inserted')),
+            ...Array.from({ length: 62 }, (_, i) => row('review', i, 'review')),
+          ],
+          searchStats: Array.from({ length: 56 }, (_, i) => ({
+            id: `search-${i}`,
+            query: `keyword-${i + 1}`,
+            ratings: {},
+            filteredSources: [{ domain: `filtered-${i + 1}.example`, reason: '第三方平台或目录' }],
+          })),
+        },
+        control: () => {},
+        busy: false,
+      }),
+    ),
+  );
+  assert.match(html, /本轮新增（55）/);
+  assert.match(html, /其他处理结果（62）/);
+  assert.match(html, /实际搜索词与产出（56 次）/);
+  assert.match(html, /第三方平台已过滤 56 条/);
+  assert.match(html, /inserted-row-50/);
+  assert.match(html, /review-row-50/);
+  assert.doesNotMatch(html, /inserted-row-51|review-row-51|keyword-51|filtered-51\.example/);
+  assert.equal((html.match(/>下一页<\/button>/g) || []).length, 4);
+});
+
 test('部分完成详情区分缺证、采集失败与供应商待确认并显示负责对象', () => {
   const request = {
     id: 'paid-123',
