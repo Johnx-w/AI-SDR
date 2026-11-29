@@ -152,9 +152,14 @@ test('计划与执行摘要不携带历史明细，完整接口和原始数据�
       assert.equal(detail.rows[199].handoff.evidence.length, 10000);
       assert.deepEqual(detail.searchStats, job.searchStats);
     }
-    const detail = await (await fetch(`${base}/jobs/${job.id}`)).json();
+    const location = `${base}/jobs/${job.id}`;
+    const detail = await (await fetch(location)).json();
     assert.equal(detail.rows.length, 200);
     assert.equal(detail.summary, undefined);
+    const compressed = await fetch(location, { headers: { 'accept-encoding': 'gzip, br' } });
+    assert.equal(compressed.headers.get('content-encoding'), 'br');
+    assert.match(compressed.headers.get('vary') || '', /Accept-Encoding/i);
+    assert.deepEqual(await compressed.json(), detail);
   } finally {
     await new Promise((resolve) => app.close(resolve));
     rmSync(folder, { recursive: true, force: true });
