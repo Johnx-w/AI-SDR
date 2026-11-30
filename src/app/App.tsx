@@ -34,10 +34,6 @@ import { outreachApi, type OutreachState } from '../outreachApi';
 const Dashboard = lazy(() =>
   import('../pages/Dashboard').then((module) => ({ default: module.Dashboard })),
 );
-const prototypeMode = import.meta.env.DEV && import.meta.env.MODE === 'inbox-prototype';
-const IntegratedInbox = prototypeMode
-  ? lazy(() => import('../pages/IntegratedInbox.prototype'))
-  : null;
 const Materials = lazy(() =>
   import('../pages/ProductKnowledge').then((module) => ({ default: module.ProductKnowledgePage })),
 );
@@ -405,16 +401,7 @@ export function App({
               <Route path="/campaigns" element={<Navigate to="/inbox?tab=campaigns" replace />} />
               <Route
                 path="/inbox"
-                element={
-                  IntegratedInbox &&
-                  (!location.search ||
-                    new URLSearchParams(location.search).has('variant') ||
-                    location.search === '?tab=inbox') ? (
-                    <IntegratedInbox />
-                  ) : (
-                    <Communication initial={boot.current} pages={outreachPages.current} />
-                  )
-                }
+                element={<Communication initial={boot.current} pages={outreachPages.current} />}
               />
               <Route path="/automation" element={<Automation />} />
               <Route path="/reports" element={<Navigate to="/" replace />} />
