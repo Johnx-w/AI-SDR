@@ -6,6 +6,6 @@ export async function withApp(options, callback) {
   try {
     return await callback(`http://127.0.0.1:${app.address().port}`);
   } finally {
-    await new Promise((resolve) => app.close(resolve));
+    await app.shutdown();
   }
 }
