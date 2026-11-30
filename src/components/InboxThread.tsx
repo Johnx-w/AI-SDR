@@ -259,7 +259,8 @@ export function MailConversationTimeline({
 
 interface ThreadProps {
   detail: MailConversationDetail;
-  identity?: OutreachMailbox;
+  identity?: Pick<OutreachMailbox, 'id' | 'owner' | 'brandName'>;
+  canManage?: boolean;
   onBack: () => void;
   marking: boolean;
   onRead: () => void;
@@ -271,6 +272,7 @@ interface ThreadProps {
 export function InboxThread({
   detail,
   identity,
+  canManage = true,
   onBack,
   marking,
   onRead,
@@ -452,7 +454,7 @@ export function InboxThread({
             </div>
           </div>
           <div className="inbox-tool-end">
-            {t.unread && (
+            {canManage && t.unread && (
               <button
                 className="inbox-icon"
                 type="button"
@@ -464,7 +466,7 @@ export function InboxThread({
                 <MailCheck size={16} />
               </button>
             )}
-            {wf && (
+            {canManage && wf && (
               <>
                 <div className="inbox-later">
                   <button
@@ -544,97 +546,109 @@ export function InboxThread({
           )}
           <MailConversationTimeline
             {...detail}
-            onReply={(id) => {
-              setNoteMode(false);
-              setReplyTarget((old) => ({ id, request: (old?.request || 0) + 1 }));
-            }}
+            onReply={
+              canManage
+                ? (id) => {
+                    setNoteMode(false);
+                    setReplyTarget((old) => ({ id, request: (old?.request || 0) + 1 }));
+                  }
+                : undefined
+            }
           />
         </div>
-        <dialog
-          open
-          ref={compose}
-          className={'inbox-compose' + (noteMode ? ' note' : '')}
-          aria-label={writing ? '展开写信' : '会话编辑区'}
-          onCancel={(event) => {
-            event.preventDefault();
-            if (writing) resizeComposer(false);
-          }}
-        >
-          {writing && <h3 className="mail-compose-subject">{subject}</h3>}
-          <div className="inbox-compose-tabs">
-            <button type="button" aria-pressed={!noteMode} onClick={() => setNoteMode(false)}>
-              <Reply size={14} />
-              回复客户
-            </button>
-            {wf && !writing && (
-              <button type="button" aria-pressed={noteMode} onClick={() => setNoteMode(true)}>
-                <StickyNote size={14} />
-                内部备注
+        {canManage ? (
+          <dialog
+            open
+            ref={compose}
+            className={'inbox-compose' + (noteMode ? ' note' : '')}
+            aria-label={writing ? '展开写信' : '会话编辑区'}
+            onCancel={(event) => {
+              event.preventDefault();
+              if (writing) resizeComposer(false);
+            }}
+          >
+            {writing && <h3 className="mail-compose-subject">{subject}</h3>}
+            <div className="inbox-compose-tabs">
+              <button type="button" aria-pressed={!noteMode} onClick={() => setNoteMode(false)}>
+                <Reply size={14} />
+                回复客户
               </button>
-            )}
-            <span className="inbox-draft-action-slot" hidden={noteMode} ref={setDraftActionHost} />
-            {!noteMode && detail.replyContext?.signature && (
-              <details className="inbox-signature">
-                <summary>签名</summary>
-                {detail.replyContext.signatureHtml && (
-                  <div
-                    className="inbox-signature-preview"
-                    dangerouslySetInnerHTML={{
-                      __html: sanitizeReplyHtml(detail.replyContext.signatureHtml),
-                    }}
-                  />
-                )}
-                {!detail.replyContext.signatureHtml && <p>{detail.replyContext.signature}</p>}
-              </details>
-            )}
-            {!noteMode && (writing || detail.replyContext?.canReply) && (
-              <button
-                ref={sizeToggle}
-                type="button"
-                className="mail-compose-resize"
-                title={writing ? '收起写信' : '展开写信'}
-                aria-label={writing ? '收起写信' : '展开写信'}
-                aria-expanded={writing}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => resizeComposer(!writing)}
-              >
-                {writing ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                {writing ? '收起' : '展开'}
-              </button>
-            )}
-          </div>
-          <div className="mail-compose-body" hidden={noteMode}>
-            <MailReplyComposer
-              key={editorVersion}
-              expanded={writing}
-              actionHost={draftActionHost}
-              detail={detail}
-              targetMessageId={replyTarget?.id}
-              replyRequest={replyTarget?.request}
-              onCompleted={onCompleted}
-            />
-          </div>
-          {noteMode && (
-            <div className="inbox-note-editor">
-              <textarea
-                aria-label="内部备注正文"
-                placeholder="添加团队可见的备注…"
-                value={note}
-                maxLength={4000}
-                onChange={(e) => setNote(e.target.value)}
+              {wf && !writing && (
+                <button type="button" aria-pressed={noteMode} onClick={() => setNoteMode(true)}>
+                  <StickyNote size={14} />
+                  内部备注
+                </button>
+              )}
+              <span
+                className="inbox-draft-action-slot"
+                hidden={noteMode}
+                ref={setDraftActionHost}
               />
-              <button
-                type="button"
-                className="btn primary"
-                disabled={!note.trim() || busy}
-                onClick={() => void saveNote()}
-              >
-                <Check size={13} />
-                添加备注
-              </button>
+              {!noteMode && detail.replyContext?.signature && (
+                <details className="inbox-signature">
+                  <summary>签名</summary>
+                  {detail.replyContext.signatureHtml && (
+                    <div
+                      className="inbox-signature-preview"
+                      dangerouslySetInnerHTML={{
+                        __html: sanitizeReplyHtml(detail.replyContext.signatureHtml),
+                      }}
+                    />
+                  )}
+                  {!detail.replyContext.signatureHtml && <p>{detail.replyContext.signature}</p>}
+                </details>
+              )}
+              {!noteMode && (writing || detail.replyContext?.canReply) && (
+                <button
+                  ref={sizeToggle}
+                  type="button"
+                  className="mail-compose-resize"
+                  title={writing ? '收起写信' : '展开写信'}
+                  aria-label={writing ? '收起写信' : '展开写信'}
+                  aria-expanded={writing}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => resizeComposer(!writing)}
+                >
+                  {writing ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  {writing ? '收起' : '展开'}
+                </button>
+              )}
             </div>
-          )}
-        </dialog>
+            <div className="mail-compose-body" hidden={noteMode}>
+              <MailReplyComposer
+                key={editorVersion}
+                expanded={writing}
+                actionHost={draftActionHost}
+                detail={detail}
+                targetMessageId={replyTarget?.id}
+                replyRequest={replyTarget?.request}
+                onCompleted={onCompleted}
+              />
+            </div>
+            {noteMode && (
+              <div className="inbox-note-editor">
+                <textarea
+                  aria-label="内部备注正文"
+                  placeholder="添加团队可见的备注…"
+                  value={note}
+                  maxLength={4000}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={!note.trim() || busy}
+                  onClick={() => void saveNote()}
+                >
+                  <Check size={13} />
+                  添加备注
+                </button>
+              </div>
+            )}
+          </dialog>
+        ) : (
+          <p className="mail-conversations-scope">当前账号只有邮件查看权限。</p>
+        )}
       </section>
       <aside
         id={contactPanelId}
@@ -690,12 +704,12 @@ export function InboxThread({
           <strong>{identity?.brandName || t.account}</strong>
           <p>{t.account}</p>
           {owner && <p className="inbox-contact-owner">负责人 · {owner}</p>}
-          {identity && (
-            <Link to={'/inbox?tab=mailboxes&mailboxId=' + encodeURIComponent(identity.id)}>
+          {identity && canManage && (
+            <Link to={'/business?tab=mailboxes&mailboxId=' + encodeURIComponent(identity.id)}>
               邮箱设置 <ArrowUpRight size={13} />
             </Link>
           )}
-          <ReceptionControls detail={detail} onChange={onRefresh} />
+          {canManage && <ReceptionControls detail={detail} onChange={onRefresh} />}
         </div>
       </aside>
     </>

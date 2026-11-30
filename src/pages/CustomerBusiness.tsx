@@ -24,6 +24,8 @@ import {
   type FollowupTaskSummary,
 } from '../services/customerBusiness';
 import { formatBeijingTime } from '../domain/date-time.mjs';
+import type { InitialPage } from '../app/initialPage';
+import { OutreachCommunication, outreachSections } from './OutreachCommunication';
 import './CustomerBusiness.css';
 
 const queues = [
@@ -37,7 +39,7 @@ const queues = [
     id: 'scheduled',
     label: '待执行',
     icon: ListChecks,
-    description: '查看待执行或正在提交的追信。',
+    description: '按计划时间从近到远查看待执行或正在提交的追信。',
   },
   { id: 'completed', label: '已发出', icon: Mail, description: '查看已发出的首封开发信和追信。' },
   { id: 'bounced', label: '已拒收', icon: ShieldQuestion, description: '查看原邮箱已确认的退信。' },
@@ -124,7 +126,7 @@ function TaskDetail({
       title={task.customerName + ' · ' + stepLabel(task)}
       subtitle={
         <Link
-          to={'/inbox?' + new URLSearchParams({ tab: 'campaigns', campaignId: task.campaignId })}
+          to={'/business?' + new URLSearchParams({ tab: 'campaigns', campaignId: task.campaignId })}
         >
           {task.campaignName || '查看所属计划'}
         </Link>
@@ -227,8 +229,13 @@ function TaskDetail({
   );
 }
 
-export function CustomerBusiness() {
+export function CustomerBusiness({
+  initial,
+  pages,
+}: { initial?: InitialPage; pages?: Pick<InitialPage, 'outreach'> } = {}) {
   const [params, setParams] = useSearchParams();
+  const tab = params.get('tab');
+  const outreach = tab === 'mailboxes' || tab === 'campaigns' || tab === 'sequences';
   const view = params.get('view'),
     replies = view === 'replies';
   const state = params.get('state');
@@ -251,7 +258,7 @@ export function CustomerBusiness() {
     setParams(next);
   }
   useEffect(() => {
-    if (replies) return;
+    if (replies || outreach) return;
     const c = new AbortController();
     let busy = false;
     async function load() {
@@ -283,7 +290,7 @@ export function CustomerBusiness() {
       clearInterval(timer);
       c.abort();
     };
-  }, [key, refresh, replies, extra, queue.id, legacyQueue]);
+  }, [key, refresh, replies, outreach, extra, queue.id, legacyQueue]);
   const selectedTask = params.get('task');
   useEffect(() => setOpened(selectedTask?.replace(/^task_/, '') || ''), [selectedTask]);
   useEffect(() => setQuery(new URLSearchParams(key).get('q') || ''), [key]);
@@ -301,8 +308,22 @@ export function CustomerBusiness() {
     <SectionWorkspace
       title="跟进任务"
       icon={ClipboardList}
-      selected={replies ? 'replies' : queue.id}
+      selected={
+        outreach ? (params.has('replySettings') ? 'agent' : tab) : replies ? 'replies' : queue.id
+      }
       onSelect={(id) => {
+        if (id === 'agent') {
+          setParams({ tab: 'mailboxes', replySettings: 'select' });
+          return;
+        }
+        if (['mailboxes', 'campaigns', 'sequences'].includes(id)) {
+          setParams({ tab: id });
+          return;
+        }
+        if (outreach) {
+          setParams(id === 'all' ? {} : { queue: id });
+          return;
+        }
         setOpened('');
         update({
           view: '',
@@ -317,153 +338,166 @@ export function CustomerBusiness() {
           q: '',
         });
       }}
-      sections={[{ items: queues.map((q) => ({ ...q, count: counts[q.id] })) }]}
+      sections={[
+        { items: queues.map((q) => ({ ...q, count: counts[q.id] })) },
+        ...outreachSections,
+      ]}
     >
-      <div className="business-page section-page">
-        <PageHeading
-          eyebrow="AUTOMATIC FOLLOW-UP"
-          title={title}
-          description={replies ? '按原会话查看客户来信与回复。' : queue.description}
-        >
-          <button type="button" className="btn secondary" onClick={() => setRefresh((n) => n + 1)}>
-            <RefreshCw size={15} />
-            刷新
-          </button>
-        </PageHeading>
-        {replies ? (
-          <MailReplyHistory
-            key={params.get('businessKind') || 'all'}
-            revision={refresh}
-            initialBusinessKind={params.get('businessKind') || 'all'}
-          />
-        ) : (
-          <>
-            <form
-              className="business-filters"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setOpened('');
-                update({ q: query.trim(), page: '', task: '' });
-              }}
+      {outreach ? (
+        <OutreachCommunication contentOnly initial={initial} pages={pages} />
+      ) : (
+        <div className="business-page section-page">
+          <PageHeading
+            eyebrow="AUTOMATIC FOLLOW-UP"
+            title={title}
+            description={replies ? '按原会话查看客户来信与回复。' : queue.description}
+          >
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={() => setRefresh((n) => n + 1)}
             >
-              <label>
-                搜索客户、邮箱或计划{' '}
-                <input
-                  type="search"
-                  maxLength={160}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+              <RefreshCw size={15} />
+              刷新
+            </button>
+          </PageHeading>
+          {replies ? (
+            <MailReplyHistory
+              key={params.get('businessKind') || 'all'}
+              revision={refresh}
+              initialBusinessKind={params.get('businessKind') || 'all'}
+            />
+          ) : (
+            <>
+              <form
+                className="business-filters"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setOpened('');
+                  update({ q: query.trim(), page: '', task: '' });
+                }}
+              >
+                <label>
+                  搜索客户、邮箱或计划{' '}
+                  <input
+                    type="search"
+                    maxLength={160}
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </label>
+                <button className="btn secondary">搜索</button>
+                {(scoped ||
+                  params.has('task') ||
+                  params.has('bucket') ||
+                  params.has('state') ||
+                  params.has('q')) && (
+                  <Link to={queue.id === 'all' ? '/business' : '/business?queue=' + queue.id}>
+                    清除筛选
+                  </Link>
+                )}
+              </form>
+              {extra && !shown?.error && (
+                <DeskList
+                  key={key}
+                  queue={queue.id}
+                  data={deskData}
+                  refresh={() => setRefresh((n) => n + 1)}
                 />
-              </label>
-              <button className="btn secondary">搜索</button>
-              {(scoped ||
-                params.has('task') ||
-                params.has('bucket') ||
-                params.has('state') ||
-                params.has('q')) && (
-                <Link to={queue.id === 'all' ? '/business' : '/business?queue=' + queue.id}>
-                  清除筛选
-                </Link>
               )}
-            </form>
-            {extra && !shown?.error && (
-              <DeskList
-                key={key}
-                queue={queue.id}
-                data={deskData}
-                refresh={() => setRefresh((n) => n + 1)}
-              />
-            )}
-            {shown?.error && <p role="alert">{shown.error}</p>}
-            {!extra && !shown && <p role="status">正在读取任务…</p>}
-            {!extra && data && data.items.length === 0 && (
-              <div className="followup-empty" role="status">
-                <Mail size={24} />
-                <strong>{scoped ? '该筛选范围暂无追信任务' : '暂无符合条件的追信任务'}</strong>
-                <p>可以调整搜索词或切换任务队列。</p>
-              </div>
-            )}
-            {!extra && !!data?.items.length && (
-              <div className="followup-list">
-                <div className="followup-columns followup-list-head" aria-hidden="true">
-                  <span>客户 / 收件邮箱</span>
-                  <span>跟进步骤</span>
-                  <span>时间（北京）</span>
-                  <span>执行状态</span>
-                  <span />
+              {shown?.error && <p role="alert">{shown.error}</p>}
+              {!extra && !shown && <p role="status">正在读取任务…</p>}
+              {!extra && data && data.items.length === 0 && (
+                <div className="followup-empty" role="status">
+                  <Mail size={24} />
+                  <strong>{scoped ? '该筛选范围暂无追信任务' : '暂无符合条件的追信任务'}</strong>
+                  <p>可以调整搜索词或切换任务队列。</p>
                 </div>
-                {data.items.map((task) => (
-                  <Fragment key={task.id}>
-                    <button
-                      type="button"
-                      className="followup-columns followup-row"
-                      aria-expanded={opened === task.id}
-                      aria-controls={opened === task.id ? 'detail-' + task.id : undefined}
-                      onClick={() => setOpened(opened === task.id ? '' : task.id)}
-                    >
-                      <span className="followup-name">
-                        <strong>{task.customerName || task.customerId}</strong>
-                        <small>{task.recipient}</small>
-                      </span>
-                      <span>
-                        {stepLabel(task)}
-                        {task.status === 'skipped' && <small>{task.reason}</small>}
-                        {task.day != null && <small>首封后第 {task.day} 天</small>}
-                      </span>
-                      <span>
-                        <time dateTime={task.dueAt || task.firstSentAt || undefined}>
-                          {when(task.dueAt || task.firstSentAt)}
-                        </time>
-                        <small>
-                          {task.status === 'accepted' && task.step == null
-                            ? '首封发送'
-                            : task.status === 'skipped'
-                              ? '跳过记录'
-                              : '计划执行'}
-                        </small>
-                      </span>
-                      <span className={'followup-status ' + task.status}>{statusLabel(task)}</span>
-                      <ChevronDown size={15} />
-                    </button>
-                    {opened === task.id && (
-                      <TaskDetail
-                        task={task}
-                        revision={refresh}
-                        refresh={() => setRefresh((n) => n + 1)}
-                      />
-                    )}
-                  </Fragment>
-                ))}
-              </div>
-            )}
-            {pagination?.total != null &&
-              pagination.page != null &&
-              pagination.pageSize != null &&
-              pagination.total > pagination.pageSize && (
-                <nav className="business-page-controls" aria-label="追信任务分页">
-                  <button
-                    className="btn secondary"
-                    disabled={pagination.page === 1}
-                    onClick={() => update({ page: String(pagination.page! - 1) })}
-                  >
-                    上一页
-                  </button>
-                  <span>
-                    第 {pagination.page} / {Math.ceil(pagination.total / pagination.pageSize)} 页 ·
-                    共 {pagination.total} 条
-                  </span>
-                  <button
-                    className="btn secondary"
-                    disabled={pagination.page * pagination.pageSize >= pagination.total}
-                    onClick={() => update({ page: String(pagination.page! + 1) })}
-                  >
-                    下一页
-                  </button>
-                </nav>
               )}
-          </>
-        )}
-      </div>
+              {!extra && !!data?.items.length && (
+                <div className="followup-list">
+                  <div className="followup-columns followup-list-head" aria-hidden="true">
+                    <span>客户 / 收件邮箱</span>
+                    <span>跟进步骤</span>
+                    <span>时间（北京）</span>
+                    <span>执行状态</span>
+                    <span />
+                  </div>
+                  {data.items.map((task) => (
+                    <Fragment key={task.id}>
+                      <button
+                        type="button"
+                        className="followup-columns followup-row"
+                        aria-expanded={opened === task.id}
+                        aria-controls={opened === task.id ? 'detail-' + task.id : undefined}
+                        onClick={() => setOpened(opened === task.id ? '' : task.id)}
+                      >
+                        <span className="followup-name">
+                          <strong>{task.customerName || task.customerId}</strong>
+                          <small>{task.recipient}</small>
+                        </span>
+                        <span>
+                          {stepLabel(task)}
+                          {task.status === 'skipped' && <small>{task.reason}</small>}
+                          {task.day != null && <small>首封后第 {task.day} 天</small>}
+                        </span>
+                        <span>
+                          <time dateTime={task.dueAt || task.firstSentAt || undefined}>
+                            {when(task.dueAt || task.firstSentAt)}
+                          </time>
+                          <small>
+                            {task.status === 'accepted' && task.step == null
+                              ? '首封发送'
+                              : task.status === 'skipped'
+                                ? '跳过记录'
+                                : '计划执行'}
+                          </small>
+                        </span>
+                        <span className={'followup-status ' + task.status}>
+                          {statusLabel(task)}
+                        </span>
+                        <ChevronDown size={15} />
+                      </button>
+                      {opened === task.id && (
+                        <TaskDetail
+                          task={task}
+                          revision={refresh}
+                          refresh={() => setRefresh((n) => n + 1)}
+                        />
+                      )}
+                    </Fragment>
+                  ))}
+                </div>
+              )}
+              {pagination?.total != null &&
+                pagination.page != null &&
+                pagination.pageSize != null &&
+                pagination.total > pagination.pageSize && (
+                  <nav className="business-page-controls" aria-label="追信任务分页">
+                    <button
+                      className="btn secondary"
+                      disabled={pagination.page === 1}
+                      onClick={() => update({ page: String(pagination.page! - 1) })}
+                    >
+                      上一页
+                    </button>
+                    <span>
+                      第 {pagination.page} / {Math.ceil(pagination.total / pagination.pageSize)} 页
+                      · 共 {pagination.total} 条
+                    </span>
+                    <button
+                      className="btn secondary"
+                      disabled={pagination.page * pagination.pageSize >= pagination.total}
+                      onClick={() => update({ page: String(pagination.page! + 1) })}
+                    >
+                      下一页
+                    </button>
+                  </nav>
+                )}
+            </>
+          )}
+        </div>
+      )}
     </SectionWorkspace>
   );
 }

@@ -229,11 +229,16 @@ try {
   page.on('dialog', (dialog) => dialog.accept());
   page.setDefaultTimeout(10000);
   const button = (name) => page.getByRole('button', { name, exact: true }),
-    tab = (name) => page.getByRole('tab', { name: new RegExp(name) });
+    tab = (name) =>
+      name === '收件箱'
+        ? page.getByRole('tab', { name })
+        : page
+            .getByRole('navigation', { name: '跟进任务栏目' })
+            .getByRole('button', { name, exact: true });
   const label = (name) => page.getByLabel(name, { exact: true });
-  await page.goto(base + '/inbox');
-  for (const name of ['邮箱管理', '触达计划', '收件箱', '跟进序列']) await tab(name).waitFor();
-  assert.equal(await tab('邮箱管理').getAttribute('aria-selected'), 'true');
+  await page.goto(base + '/business?tab=mailboxes');
+  for (const name of ['邮箱管理', '触达计划', '跟进序列']) await tab(name).waitFor();
+  assert.equal(await tab('邮箱管理').getAttribute('aria-current'), 'page');
   await button('添加邮箱').first().click();
   await label('发件邮箱').fill(me);
   await label('业务员姓名 / 发件人名称').fill('Jo');
@@ -446,7 +451,7 @@ try {
   await material.getByText('审核人 QA', { exact: true }).waitFor();
   await button('返回素材库').click();
 
-  await page.goto(base + '/inbox');
+  await page.goto(base + '/business?tab=mailboxes');
   await page.getByRole('link', { name: '自动回复设置', exact: true }).click();
   const mode = page.getByRole('combobox', { name: /接待方式/ });
   await page.locator('summary').filter({ hasText: '引用资料' }).click();
@@ -528,6 +533,7 @@ try {
     bodyText: 'What material is ZX-01 made of?',
     occurredAt: new Date().toISOString(),
   });
+  await page.getByRole('link', { name: '客户会话', exact: true }).click();
   await tab('收件箱').click();
   await page.locator('.inbox-sync-footer').getByRole('button', { name: '同步邮件' }).click();
   await page
@@ -910,12 +916,12 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const [module, view] of [
     ['获客任务', '定时计划'],
-    ['跟进任务', /^待审核(?:\s*\d+)?$/u],
+    ['跟进计划', /^待审核(?:\s*\d+)?$/u],
     ['素材库', '搜索测试'],
   ]) {
     await page.locator('.sidebar').getByRole('link', { name: module, exact: true }).click();
     const item = page
-      .getByRole('navigation', { name: module + '栏目' })
+      .getByRole('navigation', { name: (module === '跟进计划' ? '跟进任务' : module) + '栏目' })
       .getByRole('button', { name: view, exact: true });
     await item.click();
     await page.reload();

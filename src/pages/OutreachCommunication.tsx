@@ -567,7 +567,7 @@ function MailboxEditor({
               <MailKnowledgeScope ids={fileIds} onChange={setFileIds} />
             </>
           ) : (
-            <Link to={'/inbox?tab=mailboxes&replySettings=' + mailbox.id} onClick={onClose}>
+            <Link to={'/business?tab=mailboxes&replySettings=' + mailbox.id} onClick={onClose}>
               自动回复设置
             </Link>
           )}
@@ -1097,7 +1097,7 @@ function CampaignEditor({
               name="followUpEnabled"
               defaultChecked={campaign ? campaign.followUpEnabled === true : true}
             />
-            按沟通中心的跟进序列自动跟进未回复客户
+            按跟进计划的跟进序列自动跟进未回复客户
           </label>
         </div>
         <p className="outreach-hint">
@@ -1295,15 +1295,42 @@ function MessagePreview({
   );
 }
 
+export const outreachSections = [
+  {
+    group: '邮件渠道',
+    items: [
+      { id: 'mailboxes', label: '邮箱管理', icon: Mail },
+      { id: 'agent', label: '自动回复', icon: Bot },
+    ],
+  },
+  {
+    group: '外联',
+    items: [
+      { id: 'campaigns', label: '触达计划', icon: Send },
+      { id: 'sequences', label: '跟进序列', icon: Clock3 },
+    ],
+  },
+];
+
 export function OutreachCommunication({
   initial,
   pages,
-}: { initial?: InitialPage; pages?: Pick<InitialPage, 'outreach'> } = {}) {
+  mailOnly = false,
+  contentOnly = false,
+}: {
+  initial?: InitialPage;
+  pages?: Pick<InitialPage, 'outreach'>;
+  mailOnly?: boolean;
+  contentOnly?: boolean;
+} = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
-  const tab: Tab = ['mailboxes', 'campaigns', 'inbox', 'sequences'].includes(requestedTab || '')
-    ? (requestedTab as Tab)
-    : 'mailboxes';
+  const tab: Tab =
+    mailOnly || requestedTab === 'inbox'
+      ? 'inbox'
+      : requestedTab === 'campaigns' || requestedTab === 'sequences'
+        ? requestedTab
+        : 'mailboxes';
   const conversationMailboxId = searchParams.get('mailboxId') || 'all';
   function setTab(nextTab: Tab) {
     setSearchParams({ tab: nextTab });
@@ -1775,9 +1802,10 @@ export function OutreachCommunication({
   }
 
   const settingsId = tab === 'mailboxes' && searchParams.get('replySettings');
-  const settingsBox = mailboxes.find((m) => m.id === settingsId);
+  const settingsBox =
+    settingsId === 'select' ? mailboxes[0] : mailboxes.find((m) => m.id === settingsId);
   const review = tab === 'inbox' && requestedFolder === 'review';
-  const sections = [
+  const mailSections = [
     {
       group: '会话',
       items: [
@@ -1785,21 +1813,8 @@ export function OutreachCommunication({
         { id: 'review', label: '待审草稿', icon: FileText, count: state?.reviewCount },
       ],
     },
-    {
-      group: '邮件渠道',
-      items: [
-        { id: 'mailboxes', label: '邮箱管理', icon: Mail },
-        { id: 'agent', label: '自动回复', icon: Bot },
-      ],
-    },
-    {
-      group: '外联',
-      items: [
-        { id: 'campaigns', label: '触达计划', icon: Send },
-        { id: 'sequences', label: '跟进序列', icon: Clock3 },
-      ],
-    },
   ];
+  const sections = mailOnly ? mailSections : outreachSections;
   const selected = settingsId ? 'agent' : review ? 'review' : tab;
   const section = sections.find((group) => group.items.some((item) => item.id === selected))!;
   const title = section.items.find((item) => item.id === selected)!.label;
@@ -1837,6 +1852,7 @@ export function OutreachCommunication({
       onSelect={openSection}
       className="fin-center"
       panelPrefix="outreach-tab-"
+      contentOnly={contentOnly}
       sidebarExtra={
         mailboxes.length > 0 && (
           <div className="fin-accounts">
@@ -1878,7 +1894,7 @@ export function OutreachCommunication({
             <section className="fin-missing">
               <h1>自动回复</h1>
               <p>{error || (loading ? '正在读取邮箱…' : '请选择已配置的邮箱。')}</p>
-              <Link to="/inbox?tab=mailboxes">返回邮箱管理</Link>
+              <Link to="/business?tab=mailboxes">返回邮箱管理</Link>
             </section>
           )
         ) : (
@@ -1937,9 +1953,9 @@ export function OutreachCommunication({
             ) : (
               (state || canLoadInbox) && (
                 <div
-                  role="tabpanel"
+                  role={contentOnly ? undefined : 'tabpanel'}
                   id={`outreach-panel-${tab}`}
-                  aria-labelledby={`outreach-tab-${selected}`}
+                  aria-labelledby={contentOnly ? undefined : `outreach-tab-${selected}`}
                 >
                   {tab === 'inbox' && (
                     <SalesInbox
@@ -2420,7 +2436,7 @@ export function OutreachCommunication({
                                 {mailbox.replyMode && mailbox.replyMode !== 'manual' && (
                                   <Link
                                     to={
-                                      '/inbox?tab=mailboxes&replySettings=' +
+                                      '/business?tab=mailboxes&replySettings=' +
                                       mailbox.id +
                                       '&section=knowledge'
                                     }
@@ -2472,16 +2488,19 @@ export function OutreachCommunication({
                               </p>
                               <div className="outreach-card-actions">
                                 {' '}
-                                <Link to={'/inbox?tab=mailboxes&replySettings=' + mailbox.id}>
+                                <Link to={'/business?tab=mailboxes&replySettings=' + mailbox.id}>
                                   <Settings2 size={14} /> 自动回复设置
                                 </Link>
-                                <button
+                                <Link
                                   className="btn subtle"
-                                  onClick={() => openMailboxConversations(mailbox.id)}
+                                  to={
+                                    '/inbox?' +
+                                    new URLSearchParams({ tab: 'inbox', mailboxId: mailbox.id })
+                                  }
                                 >
                                   <Inbox size={15} />
                                   查看邮件
-                                </button>
+                                </Link>
                                 <button
                                   className="btn secondary"
                                   disabled={!!busy}

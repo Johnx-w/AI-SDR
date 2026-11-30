@@ -43,6 +43,7 @@ import { buildSearchQuery } from '../src/domain/search-query.mjs';
 import { OutreachMailboxes } from './outreach-mailboxes.mjs';
 import { OutreachService } from './outreach-service.mjs';
 import { handleOutreach } from './outreach-api.mjs';
+import { allowedMailboxes, mailAccessPolicy, mailAccount, mayWriteMail } from './mail-access.mjs';
 import { mailDraftModel } from './mail-draft-model.mjs';
 import { handleMaterials } from './materials-api.mjs';
 import { recordOutreachInBusiness } from './outreach-business.mjs';
@@ -98,7 +99,7 @@ export function validateInput(input, { requireOutreachConfirmation = false } = {
     throw new ApiError(400, '参数 search_query 不能为空且不能超过 500 字符');
   return { ...target, search_query: input.search_query.trim() };
 }
-async function readJson(request, maximum = maxJsonBytes) {
+export async function readJson(request, maximum = maxJsonBytes) {
   if (!request.headers['content-type']?.startsWith('application/json'))
     throw new ApiError(415, '请使用 application/json');
   const chunks = [];
@@ -135,6 +136,7 @@ export function createApp({
   localMailInspection,
 } = {}) {
   const publicOrigin = env.PUBLIC_ORIGIN;
+  const mailPolicy = mailAccessPolicy(env, publicOrigin);
   if (publicOrigin) {
     const parsed = URL.parse(publicOrigin);
     if (parsed?.protocol !== 'https:' || parsed.origin !== publicOrigin)
@@ -495,6 +497,28 @@ export function createApp({
         if (origin && !allowed.has(origin)) throw new ApiError(403, '该来源无权调用本地接口');
         if (request.headers['sec-fetch-site'] === 'cross-site')
           throw new ApiError(403, '不允许跨站调用');
+        if (url.pathname === '/api/v1/mail-access' && request.method === 'GET') {
+          const viewer = mailAccount(mailPolicy, request);
+          const boxes = mailPolicy ? allowedMailboxes(viewer, outreach().mailboxes.list()) : [];
+          response.setHeader('Cache-Control', 'no-store');
+          return json(response, 200, {
+            account: viewer.account,
+            role: viewer.role,
+            canReply: mayWriteMail(viewer),
+            configured: mailPolicy !== null,
+            mailboxes: boxes.map(
+              ({ id, email, paused, smtpStatus, configured, owner, brandName }) => ({
+                id,
+                email,
+                paused,
+                smtpStatus,
+                configured,
+                owner,
+                brandName,
+              }),
+            ),
+          });
+        }
         if (url.pathname === '/api/health' && request.method === 'GET')
           return json(response, 200, { ok: true });
         if (url.pathname === '/api/v1/ops/maintenance' && request.method === 'GET') {
@@ -612,6 +636,7 @@ export function createApp({
               service: outreach(),
               draftModel: getDraftModel(),
               localMailInspection: !!localMailInspection,
+              mailViewer: mailPolicy ? mailAccount(mailPolicy, request) : null,
               readJson: (input) =>
                 readJson(
                   input,
@@ -1292,9 +1317,8 @@ export function createApp({
       const followUpsId = pathname === '/inbox' ? campaignFollowUpsId(url.searchParams) : undefined;
       const initialRoute =
         pathname === '/leads' ||
-        (pathname === '/inbox' &&
-          !followUpsId &&
-          ['campaigns', 'mailboxes'].includes(url.searchParams.get('tab') || 'mailboxes'));
+        (pathname === '/business' &&
+          ['campaigns', 'mailboxes'].includes(url.searchParams.get('tab')));
       if (initialRoute || pathname === '/inbox')
         response.setHeader('Cache-Control', 'private, no-store');
       const directDocument =

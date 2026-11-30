@@ -12,6 +12,8 @@ import {
   previewSample,
 } from './outreach-template-preview.mjs';
 import { mailboxSequencePolicy, saveSequencePolicy } from './outreach-sequence-policy.mjs';
+import { allowedMailboxes, mayWriteMail } from './mail-access.mjs';
+import { mailboxAccountKey } from './mail-conversations.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -41,9 +43,14 @@ export async function handleOutreach({
   idempotencyKey,
   localMailInspection,
   draftModel,
+  mailViewer,
 }) {
   const path = url.pathname.slice('/api/v1/outreach'.length),
     method = request.method;
+  const scopedMailboxIds = () =>
+    mailViewer
+      ? new Set(allowedMailboxes(mailViewer, service.mailboxes.list()).map(({ id }) => id))
+      : undefined;
   if (path === '/sequence-policy/preview-options' && method === 'GET')
     return previewOptions(service);
   if (path === '/sequence-policy/sample' && method === 'GET')
@@ -75,8 +82,18 @@ export async function handleOutreach({
       return service.tags.list();
     });
   }
-  if (path === '/reply-history' && method === 'GET')
-    return service.conversations.replyHistory(Object.fromEntries(url.searchParams));
+  if (path === '/reply-history' && method === 'GET') {
+    const filters = Object.fromEntries(url.searchParams);
+    const allowedMailboxIds = scopedMailboxIds();
+    if (
+      filters.mailboxId &&
+      filters.mailboxId !== 'all' &&
+      allowedMailboxIds &&
+      !allowedMailboxIds.has(filters.mailboxId)
+    )
+      throw fail(404, '邮箱不存在或当前账号无权访问');
+    return service.conversations.replyHistory({ ...filters, allowedMailboxIds });
+  }
   if (path === '/state' && method === 'GET') return service.state(url.searchParams);
   const delivery = path.match(/^\/deliveries\/([\w-]+)$/);
   if (delivery && method === 'GET') return service.deliveryRecord(delivery[1]);
@@ -90,9 +107,14 @@ export async function handleOutreach({
     const { candidate, ...publicResult } = result;
     return publicResult;
   }
-  if (path === '/conversations' && method === 'GET')
+  if (path === '/conversations' && method === 'GET') {
+    const mailboxId = url.searchParams.get('mailboxId') || 'all';
+    const allowedMailboxIds = scopedMailboxIds();
+    if (mailboxId !== 'all' && allowedMailboxIds && !allowedMailboxIds.has(mailboxId))
+      throw fail(404, '邮箱不存在或当前账号无权访问');
     return service.conversations.list({
-      mailboxId: url.searchParams.get('mailboxId') || 'all',
+      mailboxId,
+      allowedMailboxIds,
       customerId: url.searchParams.get('customerId') || '',
       q: url.searchParams.get('q') || '',
       unread: url.searchParams.get('unread') === '1',
@@ -102,19 +124,40 @@ export async function handleOutreach({
       page: url.searchParams.get('page'),
       pageSize: url.searchParams.get('pageSize'),
     });
+  }
   if (path === '/conversations/sync' && method === 'POST') {
     const body = await readJson(request);
     if (body.mailboxId !== undefined && typeof body.mailboxId !== 'string')
       throw fail(400, '请选择有效邮箱');
-    return service.conversations.sync({ mailboxId: body.mailboxId || 'all' });
+    const mailboxId = body.mailboxId || 'all';
+    const allowedMailboxIds = scopedMailboxIds();
+    if (
+      mailViewer &&
+      (!mayWriteMail(mailViewer) ||
+        !allowedMailboxIds.size ||
+        (mailboxId !== 'all' && !allowedMailboxIds.has(mailboxId)))
+    )
+      throw fail(403, '当前账号没有此邮箱的同步权限');
+    return service.conversations.sync({ mailboxId, allowedMailboxIds });
   }
   if (path === '/reception' && method === 'GET')
-    return service.reception.list(Object.fromEntries(url.searchParams));
+    return service.reception.list({
+      ...Object.fromEntries(url.searchParams),
+      allowedMailboxKeys: mailViewer
+        ? allowedMailboxes(mailViewer, service.mailboxes.list()).map(mailboxAccountKey)
+        : undefined,
+    });
   const conversation = path.match(
     /^\/conversations\/([\w-]+)(?:\/(read|draft|reply|ownership|regenerate|generate-draft|workflow|notes|photo-check))?$/,
   );
   if (conversation) {
     const [, id, action] = conversation;
+    if (mailViewer) {
+      const box = service.conversations.threadMailbox(id);
+      if (!box?.configured || !mailViewer.mailboxIds.has(box.id)) throw fail(404, '邮件会话不存在');
+      if (method !== 'GET' && !mayWriteMail(mailViewer))
+        throw fail(403, '当前账号没有此邮件操作权限');
+    }
     if (!action && method === 'GET') {
       const detail = service.conversations.detail(id);
       const externalIds = new Set(detail.messages.map((m) => m.messageId).filter(Boolean));
@@ -129,11 +172,17 @@ export async function handleOutreach({
       const recordIds = new Set(records.map((m) => m.id));
       const extras = service.replies.detailExtras(id);
       extras.replyContext = { ...extras.replyContext, draftModel: draftModel?.name || null };
-      if (localMailInspection && extras.replyContext.canReply)
+      if (
+        (localMailInspection || (mailViewer && !mayWriteMail(mailViewer))) &&
+        extras.replyContext.canReply
+      )
         extras.replyContext = {
           ...extras.replyContext,
+          canReply: !mailViewer || mayWriteMail(mailViewer),
           canSend: false,
-          reason: '本地验收可保存草稿，发送已关闭。',
+          reason: localMailInspection
+            ? '本地验收可保存草稿，发送已关闭。'
+            : '当前账号没有邮件发送权限。',
         };
       return {
         ...detail,

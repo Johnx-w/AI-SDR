@@ -307,7 +307,7 @@ export function FollowUpSequences({
     <section className="sequence-page">
       <div className="outreach-section-heading">
         <h2>开发信与跟进信</h2>
-        <Link to="/inbox?tab=campaigns">打开触达计划</Link>
+        <Link to="/business?tab=campaigns">打开触达计划</Link>
       </div>
       <SequencePolicyPanel refreshToken={refreshToken} mailboxes={mailboxes} />
     </section>

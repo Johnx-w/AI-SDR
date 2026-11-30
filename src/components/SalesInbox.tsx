@@ -23,6 +23,10 @@ import { outreachApi } from '../outreachApi';
 import '../mail-conversations.css';
 
 export type InboxView = 'all' | 'unread' | 'hasReply' | 'later' | 'done';
+export type InboxMailbox = Pick<
+  OutreachMailbox,
+  'id' | 'email' | 'configured' | 'owner' | 'brandName'
+>;
 const primaryViews = [
   ['all', '全部'],
   ['unread', '未读'],
@@ -112,7 +116,7 @@ export function MailSyncSummary({ statuses: syncStatuses }: { statuses: MailboxS
 
 export function SalesInbox({
   mailboxes,
-  mailboxesLoading,
+  mailboxesLoading = false,
   mailboxId = 'all',
   customerId = '',
   inboundOnly = false,
@@ -125,10 +129,11 @@ export function SalesInbox({
   reviewCount,
   refreshButton,
   refreshToken = 0,
+  canManage = true,
   onExitReview,
 }: {
-  mailboxes: OutreachMailbox[];
-  mailboxesLoading: boolean;
+  mailboxes: InboxMailbox[];
+  mailboxesLoading?: boolean;
   mailboxId?: string;
   customerId?: string;
   inboundOnly?: boolean;
@@ -141,6 +146,7 @@ export function SalesInbox({
   reviewCount?: number;
   refreshButton: ReactNode;
   refreshToken?: number;
+  canManage?: boolean;
   onExitReview: () => void;
 }) {
   const queueCount = review ? reviewCount : undefined;
@@ -663,21 +669,23 @@ export function SalesInbox({
           {!review && (
             <div className="inbox-sync-footer">
               <MailSyncSummary statuses={syncStatuses} />
-              <button
-                type="button"
-                className="inbox-sync-action"
-                aria-label="同步邮件"
-                title={mailboxId === 'all' ? '同步全部邮箱' : '同步所选邮箱'}
-                disabled={syncing || !scopeMailboxes.some((box) => box.configured)}
-                onClick={() => void sync()}
-              >
-                <RefreshCw
-                  size={13}
-                  aria-hidden="true"
-                  className={syncing ? 'outreach-spin' : undefined}
-                />
-                {syncing ? '同步中…' : '同步'}
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  className="inbox-sync-action"
+                  aria-label="同步邮件"
+                  title={mailboxId === 'all' ? '同步全部邮箱' : '同步所选邮箱'}
+                  disabled={syncing || !scopeMailboxes.some((box) => box.configured)}
+                  onClick={() => void sync()}
+                >
+                  <RefreshCw
+                    size={13}
+                    aria-hidden="true"
+                    className={syncing ? 'outreach-spin' : undefined}
+                  />
+                  {syncing ? '同步中…' : '同步'}
+                </button>
+              )}
             </div>
           )}
         </aside>
@@ -686,6 +694,7 @@ export function SalesInbox({
             key={shownDetail.conversation.id}
             detail={shownDetail}
             identity={identity || undefined}
+            canManage={canManage}
             onBack={backToList}
             marking={marking}
             onRead={() => void markRead(shownDetail.conversation)}

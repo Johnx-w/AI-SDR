@@ -28,7 +28,7 @@ page.on('request', (r) => {
   if (r.method() !== 'GET') requests.push({ url: r.url(), method: r.method() });
 });
 try {
-  await page.goto('http://127.0.0.1:14419/inbox?tab=sequences');
+  await page.goto('http://127.0.0.1:14419/business?tab=sequences');
   const dialog = page.getByRole('dialog');
   const boxes = page.getByRole('region', { name: '未回复跟进规则' }).getByLabel('发件邮箱'),
     category = page.getByLabel('预览客户大类');
