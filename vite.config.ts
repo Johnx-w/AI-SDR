@@ -4,13 +4,14 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     {
       name: 'local-draft-api',
       apply: 'serve',
       configureServer(server) {
+        if (mode === 'social-prototype') return;
         const env = loadEnv(server.config.mode, server.config.root, '');
         if (env.SHADEFLOW_LOCAL_DRAFT_API !== '1') return;
         // Keep the regular API in charge of mail transport, polling and background jobs.
@@ -94,6 +95,9 @@ export default defineConfig({
     host: '127.0.0.1',
     port: Number(process.env.VITE_PORT || 5174),
     strictPort: true,
-    proxy: { '/api': `http://127.0.0.1:${process.env.VITE_API_PORT || 4311}` },
+    proxy:
+      mode === 'social-prototype'
+        ? undefined
+        : { '/api': `http://127.0.0.1:${process.env.VITE_API_PORT || 4311}` },
   },
-});
+}));
