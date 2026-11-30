@@ -1,4 +1,5 @@
 import { CustomerBusiness } from '../server/customer-business.mjs';
+import { CustomerBusinessApi } from '../server/customer-business-api.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -13,6 +14,37 @@ const ids = { customers: 't2', products: 't5', demands: 't1', messages: 't3', ta
 const ok = (data) => Response.json({ code: 0, data });
 const time = (offset = 0) => new Date(Date.now() + offset).toISOString();
 const beforeTime = time(-60000);
+
+test('业务镜像集中补写客户进度时允许前台读请求穿插', async (t) => {
+  const customers = Array.from({ length: 20 }, (_, i) => ({
+    id: 'buyer-' + i,
+    name: 'Buyer ' + i,
+    grade: i % 2 ? 'A' : 'B',
+    status: '待开发',
+    fields: {},
+  }));
+  const firstWrite = Promise.withResolvers();
+  const saveCustomerFields = t.mock.fn(async () => firstWrite.resolve());
+  const api = new CustomerBusinessApi({
+    getEnv: () => ({}),
+    loadCustomers: async () => customers,
+    knowledge: () => ({ list: () => [] }),
+    saveCustomerFields,
+    fetchImpl: assert.fail,
+  });
+  t.after(() => api.close());
+  const waiting = firstWrite.promise.then(
+    () =>
+      new Promise((resolve) => setImmediate(() => resolve(saveCustomerFields.mock.callCount()))),
+  );
+  const sync = api.synchronize();
+  assert.ok((await waiting) < customers.length);
+  await sync;
+  assert.deepEqual(
+    saveCustomerFields.mock.calls.map(({ arguments: [id, values] }) => [id, values.初评结果]),
+    customers.map(({ id, grade }) => [id, grade]),
+  );
+});
 
 test('业务首页冷启动只读数据库，独立结构检查才连接飞书', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'business-local-read-'));

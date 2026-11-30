@@ -7,7 +7,12 @@ import { resolve, extname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { gzip, brotliCompress, constants as zlib } from 'node:zlib';
 import { promisify } from 'node:util';
-import { pageRenderer } from './initial-page.mjs';
+import {
+  campaignFollowUpsId,
+  outreachPreloads,
+  pagePreloader,
+  pageRenderer,
+} from './initial-page.mjs';
 import { decorateLeadDevelopment } from './lead-development.mjs';
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
@@ -394,13 +399,15 @@ export function createApp({
         if (outbound || jobs().outreachJobs().length) wakeAutomaticOutreach();
       },
     }));
+  const overviewCustomers = (snapshot) => ({
+    ...snapshot,
+    leads: snapshot.leads.map(business.state().store.development()),
+  });
   const overview = new OverviewService({
-    customers: async () =>
-      decorateLeadDevelopment(await library().list(), business.state().store.view()),
-    customerSnapshot: () =>
-      decorateLeadDevelopment(library().snapshot(), business.state().store.view()),
+    customers: async () => overviewCustomers(await library().list()),
+    customerSnapshot: () => overviewCustomers(library().snapshot()),
     business: (page) => ({
-      ...business.state().store.view(),
+      ...business.state().store.overview(),
       ...outreach().conversations.positiveReplyPage(page),
     }),
     acquisition: () => ({ ...jobs().overview(), schedules: plans().list() }),
@@ -462,6 +469,7 @@ export function createApp({
     }
   };
   const renderPage = pageRenderer(dist);
+  const preloadPage = pagePreloader(dist);
   const localDossier = (id) => {
     const data = library().localDetail(id);
     const lead = provider.decorateLeads({ leads: [data.lead] }).leads[0];
@@ -601,7 +609,7 @@ export function createApp({
             const positiveReplies = outreach().conversations.positiveReplyCount();
             return json(response, 200, { count: due.count + draft.count + positiveReplies });
           }
-          return json(
+          return await pageJson(
             response,
             200,
             await overview.read({
@@ -614,7 +622,7 @@ export function createApp({
         if (url.pathname.startsWith('/api/v1/outreach/')) {
           const reply =
             request.method === 'GET' &&
-            /^\/api\/v1\/outreach\/(?:state|reply-history|sequences(?:\/[\w-]+)?)$/.test(
+            /^\/api\/v1\/outreach\/(?:state|reply-history|(?:conversations|sequences)(?:\/[\w-]+)?|(?:campaigns|deliveries)\/[\w-]+)$/.test(
               url.pathname,
             )
               ? pageJson
@@ -653,13 +661,9 @@ export function createApp({
         }
         const followup = /^\/api\/v1\/business\/followups(?:\/([\w-]+))?$/.exec(url.pathname);
         if (followup && request.method === 'GET')
-          return json(
-            response,
-            200,
-            followup[1]
-              ? readFollowupTask(outreach(), followup[1])
-              : listFollowupTasks(outreach(), url.searchParams),
-          );
+          return followup[1]
+            ? json(response, 200, readFollowupTask(outreach(), followup[1]))
+            : await pageJson(response, 200, listFollowupTasks(outreach(), url.searchParams));
         const timeline = url.pathname.match(
           /^\/api\/v1\/business\/timeline\/([\w-]{1,100})(?:\/(message|delivery|followup)\/([\w-]+))?$/,
         );
@@ -1120,8 +1124,16 @@ export function createApp({
             const job = manager.create(input, request.headers['idempotency-key']);
             return json(response, 202, reviewJob(job));
           }
-          if (suffix.length === 1 && request.method === 'GET')
-            return await pageJson(response, 200, reviewJob(manager.get(suffix[0])));
+          if (suffix.length === 1 && request.method === 'GET') {
+            const detail = reviewJob(manager.get(suffix[0]));
+            if (url.searchParams.get('view') === 'workspace')
+              detail.rows = detail.rows.map((row) => {
+                if (!row.assessment) return row;
+                const { grade, score, status } = row.assessment;
+                return { ...row, assessment: { grade, score, status } };
+              });
+            return await pageJson(response, 200, detail);
+          }
           if (
             suffix.length === 2 &&
             suffix[1] === 'auto-first-touch' &&
@@ -1302,19 +1314,23 @@ export function createApp({
       } catch {
         throw new ApiError(404, '请先运行 npm run build，或使用 npm run dev');
       }
+      const followUpsId = pathname === '/inbox' ? campaignFollowUpsId(url.searchParams) : undefined;
       const initialRoute =
         pathname === '/leads' ||
         (pathname === '/business' &&
           ['campaigns', 'mailboxes'].includes(url.searchParams.get('tab')));
-      if (initialRoute) response.setHeader('Cache-Control', 'private, no-store');
-      let rendered = false;
-      if (
-        initialRoute &&
+      if (initialRoute || pathname === '/inbox')
+        response.setHeader('Cache-Control', 'private, no-store');
+      const directDocument =
         request.method === 'GET' &&
         request.headers['sec-fetch-dest'] === 'document' &&
         ['none', 'same-origin'].includes(request.headers['sec-fetch-site']) &&
         !request.headers.origin &&
-        !isMaintaining() &&
+        !isMaintaining();
+      let rendered = false;
+      if (
+        initialRoute &&
+        directDocument &&
         existsSync(resolve(dist, 'server-render', 'entry-server.js'))
       ) {
         apiRequests++;
@@ -1356,6 +1372,14 @@ export function createApp({
         } catch (error) {
           if (error.status !== 404) console.warn('服务端首屏不可用：', error.name);
         }
+      }
+      if (target === resolve(dist, 'index.html')) {
+        const links =
+          (await preloadPage(pathname)) +
+          (pathname === '/inbox' && directDocument
+            ? outreachPreloads(url.searchParams, followUpsId)
+            : '');
+        if (links) content = Buffer.from(content.toString().replace('</head>', links + '</head>'));
       }
       const encodedAsset =
         target.startsWith(resolve(dist, 'assets') + sep) &&

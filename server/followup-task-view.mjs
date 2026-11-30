@@ -90,9 +90,7 @@ export function listFollowupTasks(service, params) {
   const base = `WITH tasks AS (${taskSource}
     UNION ALL ${candidateSource} UNION ALL ${bounceSource} UNION ALL ${skippedSource}), scoped AS (
     SELECT * FROM tasks WHERE ($customer='' OR customerId=$customer)
-      AND ($campaign='' OR campaignId=$campaign)), matched AS (
-    SELECT * FROM scoped WHERE ($id='' OR id=$id)
-      AND ($q='' OR instr(lower(concat_ws(' ',customerName,recipient,campaignName,'第 '||step||' 次追信')), $q)>0))`;
+      AND ($campaign='' OR campaignId=$campaign))`;
   // Use the dashboard's Beijing-day links and the four queue predicates on the same read model.
   const status = {
     candidate: queues.completed,
@@ -110,21 +108,22 @@ export function listFollowupTasks(service, params) {
     due: 'dueAt < $end',
   };
   const queue = Object.hasOwn(queues, params.get('queue')) ? params.get('queue') : 'all';
-  const filters =
-    [
-      queues[queue],
-      Object.hasOwn(status, params.get('state')) && status[params.get('state')],
-      Object.hasOwn(periods, params.get('bucket')) &&
-        `status='pending' AND ${periods[params.get('bucket')]}`,
-    ]
-      .filter(Boolean)
-      .join(' AND ') || '1';
-  const sql = `${base}, filtered AS (SELECT * FROM matched WHERE ${filters})`;
-  const count = service.db.prepare(`${sql} SELECT count(*) AS total,
-    (SELECT count(*) FROM scoped) AS allCount,
-    ${['scheduled', 'completed', 'bounced', 'skipped', 'upcoming'].map((key) => `(SELECT count(*) FROM scoped WHERE ${queues[key]}) AS ${key}`).join(',')},
-    (SELECT count(*) FROM scoped WHERE ${attention}) AS review,
-    (SELECT count(*) FROM scoped WHERE ${replied}) AS responded FROM filtered`);
+  const filters = [
+    "($id='' OR id=$id)",
+    "($q='' OR instr(lower(concat_ws(' ',customerName,recipient,campaignName,'第 '||step||' 次追信')), $q)>0)",
+    queues[queue],
+    Object.hasOwn(status, params.get('state')) && status[params.get('state')],
+    Object.hasOwn(periods, params.get('bucket')) &&
+      `status='pending' AND ${periods[params.get('bucket')]}`,
+  ]
+    .filter(Boolean)
+    .join(' AND ');
+  const count = service.db.prepare(`${base} SELECT count(*) FILTER (WHERE ${filters}) AS total,
+    count(*) AS allCount,
+    ${Object.entries(queues)
+      .map(([key, condition]) => `count(*) FILTER (WHERE ${condition}) AS ${key}`)
+      .join(',')}
+    FROM scoped`);
   count.setAllowUnknownNamedParameters(true);
   const { total, allCount, ...counts } = count.get(bindings);
   const pageSize = 25,
@@ -133,7 +132,8 @@ export function listFollowupTasks(service, params) {
       Math.min(Math.ceil(total / pageSize), Math.trunc(Number(params.get('page'))) || 1),
     );
   const order = queue === 'scheduled' || queue === 'upcoming' ? 'ASC NULLS LAST' : 'DESC';
-  const rows = service.db.prepare(`${sql} SELECT *, (${replied}) AS replied FROM filtered
+  const rows = service.db
+    .prepare(`${base} SELECT *, (${replied}) AS replied FROM scoped WHERE ${filters}
     ORDER BY coalesce(dueAt,firstSentAt) ${order},id LIMIT $limit OFFSET $offset`);
   rows.setAllowUnknownNamedParameters(true);
   return {

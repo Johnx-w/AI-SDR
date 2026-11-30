@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fieldText, mapFeishuRecord } from './feishu.mjs';
 import {
   fieldValue,
@@ -133,7 +134,7 @@ export class CustomerArchive {
   }
   async record(id) {
     this.assertOpen();
-    const { lead } = await this.library.detail(id);
+    const { lead } = this.library.localDetail(id, { withMetadata: false });
     return (
       this.entry(id)?.record || { record_id: id, fields: lead.fields, created_time: lead.createdAt }
     );
@@ -368,7 +369,9 @@ export class CustomerArchive {
   }
   async synchronize() {
     let definitions;
-    for (const queued of this.entries().filter((entry) => entry.revision > entry.syncedRevision)) {
+    const pending = this.entries().filter((entry) => entry.revision > entry.syncedRevision);
+    for (const [index, queued] of pending.entries()) {
+      if (index % 8 === 0) await delay(15);
       checkMirrorMaintenance(this.isMaintaining);
       const id = queued.record.record_id;
       let insertingRegisteredMirror = false;

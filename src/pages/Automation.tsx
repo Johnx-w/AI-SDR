@@ -250,6 +250,7 @@ export function Automation() {
     };
   }, [editId]);
   useEffect(() => {
+    if (tab !== 'new') return;
     let alive = true;
     acquisitionApi
       .status()
@@ -276,8 +277,9 @@ export function Automation() {
     return () => {
       alive = false;
     };
-  }, [revision]);
+  }, [revision, tab]);
   useEffect(() => {
+    if (tab !== 'new') return;
     let alive = true;
     const load = () =>
       acquisitionApi
@@ -295,8 +297,9 @@ export function Automation() {
       alive = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [tab]);
   useEffect(() => {
+    if (tab !== 'new') return;
     const controller = new AbortController();
     setPreview([]);
     setPreviewError('');
@@ -322,7 +325,7 @@ export function Automation() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [JSON.stringify(input), revision]);
+  }, [JSON.stringify(input), revision, tab]);
   const active = activeJobs.find((job) => job.input.country === input.country);
   const taskCountry = input.country === WORLDWIDE_COUNTRY ? WORLDWIDE_LABEL : input.country;
   const scheduleName =

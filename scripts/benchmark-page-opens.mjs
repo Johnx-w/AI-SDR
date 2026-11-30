@@ -8,6 +8,14 @@ import { createApp } from '../server/app.mjs';
 import { LeadLibrary } from '../server/lead-library.mjs';
 import { CustomerBusiness } from '../server/customer-business.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
+import {
+  benchmarkBackgroundMirror,
+  benchmarkSubpages,
+  seedSubpages,
+} from './benchmark-subpages.mjs';
+
+const mirror = process.argv.includes('--mirror-probe');
+const matrix = process.argv.includes('--matrix') || mirror;
 
 const folder = await mkdtemp(join(tmpdir(), 'shadeflow-page-opens-'));
 const env = {
@@ -41,16 +49,16 @@ const mailbox = {
   dailyLimit: 50,
   intervalSeconds: 60,
 };
+const accounts = matrix
+  ? [mailbox, { ...mailbox, id: 'bench-second', email: 'second@bench.example' }]
+  : [mailbox];
 const service = new OutreachService({
   mailboxes: {
-    list: () => [mailbox],
-    get: (id) => {
-      assert.equal(id, mailbox.id);
-      return mailbox;
-    },
+    list: () => accounts,
+    get: (id) => accounts.find((account) => account.id === id),
   },
   customers: () => [],
-  acquisitionSources: offline,
+  acquisitionSources: () => [],
 });
 let app, browser;
 const samples = (times) => {
@@ -98,6 +106,10 @@ try {
       name: `Plan ${index}`,
       status: index % 3 ? 'paused' : 'completed',
       mode: 'production',
+      scope: service.getScope(),
+      followUpEnabled: true,
+      mailboxIds: [mailbox.id],
+      filters: { markets: [], grades: [], products: [], categories: [] },
       customerIds: Array.from({ length: 120 }, (_, number) => `buyer-${number}`),
       productScopes: [{ evidence: 'x'.repeat(2000) }],
       createdAt: '2026-01-01T00:00:00Z',
@@ -106,6 +118,12 @@ try {
     service.putDelivery({
       id: `mail-${index}`,
       campaignId: `plan-${index % 41}`,
+      mode: 'production',
+      customerId: `buyer-${index % 1111}`,
+      mailboxId: mailbox.id,
+      from: mailbox.email,
+      sentAt: new Date(Date.UTC(2026, 0, 1) + index * 60_000).toISOString(),
+      messageId: `<sent-${index}@bench.example>`,
       companyName: `Buyer ${index}`,
       to: `buyer${index}@example.test`,
       subject: 'Product enquiry',
@@ -113,15 +131,30 @@ try {
       candidate: { evidence: 'x'.repeat(10000) },
       bodyHtml: 'x'.repeat(index % 20 ? 5000 : 200000),
     });
+  for (let index = 0; index < 1203; index += 5) {
+    if (index % 7 === 0) continue;
+    service.followUps.put({
+      id: `followup-${index}`,
+      firstId: `mail-${index}`,
+      campaignId: `plan-${index % 41}`,
+      customerId: `buyer-${index % 1111}`,
+      mailboxId: mailbox.id,
+      from: mailbox.email,
+      to: `buyer${index}@example.test`,
+      status: 'pending',
+      dueAt: new Date(Date.now() + 2 * 86400000).toISOString(),
+      step: 1,
+    });
+  }
   service.transaction(() => {
     for (let i = 0; i < 1203; i++) {
       service.conversations.putMessage(mailbox, {
         identity: 'benchmark-' + i,
         messageId: '<benchmark-' + i + '@buyer.example>',
-        inReplyTo: '<sent-' + i + '@bench.example>',
+        inReplyTo: '<inbound-parent-' + i + '@bench.example>',
         source: 'imap',
         direction: 'inbound',
-        from: 'buyer' + i + '@example.test',
+        from: 'inbound' + i + '@example.test',
         to: mailbox.email,
         subject: 'Benchmark reply ' + i,
         deliveryStatus: 'received',
@@ -131,11 +164,51 @@ try {
       });
     }
   });
+  if (matrix)
+    Object.assign(env, {
+      BATCH_DB_PATH: join(folder, 'jobs.sqlite'),
+      SCHEDULE_DB_PATH: join(folder, 'schedules.sqlite'),
+      PRODUCT_KNOWLEDGE_DB_PATH: join(folder, 'materials.sqlite'),
+    });
+  const threadIds = matrix ? seedSubpages(env, service, accounts) : [];
   app = createApp({ env, fetchImpl: offline, outreachServiceFactory: () => service });
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${app.address().port}`;
+  env.PORT = String(app.address().port);
+  const base = `http://127.0.0.1:${env.PORT}`;
   const legacy = process.argv.includes('--legacy');
-  for (const [name, path, check] of [
+  if (mirror) await benchmarkBackgroundMirror(base);
+  if (process.argv.includes('--background')) {
+    service.conversations.importDeliveries();
+    const probe = base + '/api/health';
+    await fetch(probe);
+    const start = performance.now();
+    const read = fetch(probe).then(async (response) => {
+      assert.equal(response.status, 200);
+      await response.text();
+      return Math.ceil(performance.now() - start);
+    });
+    await service.runTick();
+    const tickMs = Math.ceil(performance.now() - start);
+    const readMs = await read;
+    console.log('后台追信期间 /api/health', JSON.stringify({ readMs, tickMs }));
+    if (!legacy) assert.ok(readMs <= 800, `后台任务期间 HTTP 读取耗时 ${readMs} ms（目标 800 ms）`);
+  }
+  const apiCases = [
+    [
+      '运营总览',
+      '/overview',
+      (data) => data.metrics.companies === 1111 && data.sources.business.state === 'ready',
+    ],
+    [
+      '跟进任务',
+      '/business/followups?queue=upcoming',
+      (data) => data.total === 206 && data.items.length === 25,
+    ],
+    [
+      '跟进任务筛选',
+      '/business/followups?queue=upcoming&customerId=buyer-5',
+      (data) => data.total === 1 && data.items[0].id === 'followup-5',
+    ],
     [
       '客户库',
       `/leads/real/list${legacy ? '' : '?page=1'}`,
@@ -191,7 +264,8 @@ try {
       '/outreach/reply-history?kind=reply&page=30',
       (data) => data.page === 30 && data.total === 1069 && data.items.length === 25,
     ],
-  ]) {
+  ];
+  for (const [name, path, check] of matrix ? [] : apiCases) {
     const times = [];
     let bytes;
     for (let iteration = 0; iteration < 7; iteration++) {
@@ -209,14 +283,21 @@ try {
     }
     console.log(name, JSON.stringify({ ...samples(times), bytes }));
   }
-  if (process.env.PLAYWRIGHT_MODULE) {
-    const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
+  if ((matrix || process.env.PLAYWRIGHT_MODULE) && !mirror) {
+    const { chromium } = process.env.PLAYWRIGHT_MODULE
+      ? await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
+      : await import('playwright-core');
     browser = await chromium.launch({
       headless: true,
       executablePath: process.env.MAIL_BROWSER_PATH,
     });
+  }
+  if (matrix && !mirror) await benchmarkSubpages({ browser, base, threadIds });
+  else if (browser) {
     const context = await browser.newContext();
     const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
     const session = await context.newCDPSession(page);
     await session.send('Network.enable');
     await session.send('Network.emulateNetworkConditions', {
@@ -249,13 +330,19 @@ try {
       await plain.close();
     }
     const cases = [
+      ['运营总览', '/', '.ov-metrics:not(.ov-skeleton) .ov-metric-value'],
+      ['跟进任务', '/business', '.followup-row'],
+      ['邮件来信跟进', '/business?view=replies', '.reply-table tbody tr'],
       ...serverRendered,
       ['收件箱', '/inbox?tab=inbox', '.mail-conversation-row'],
       [
         '跟进序列',
         legacy ? '/inbox?tab=sequences' : '/business?tab=sequences',
-        '.sequence-page tbody tr',
+        '.sequence-mailbox select:has(option[value="bench-sales"])',
       ],
+      ['获客任务', '/automation', '.acq-summary-count'],
+      ['素材库空态', '/materials', '.kb-empty button'],
+      ['API 连接', '/settings', '.connection-group fieldset input'],
     ];
     let worst = 0;
     for (const [label, path, selector] of cases) {
@@ -292,13 +379,20 @@ try {
       console.log('浏览器 ' + label, JSON.stringify(stats));
     }
     const clicks = [
+      ['运营总览', 'nav a[href="/"]', '.ov-metrics:not(.ov-skeleton) .ov-metric-value'],
+      ['跟进任务', 'a[href="/business"]', '.followup-row'],
       ['客户库', 'a[href="/leads"]', '.reference-lead-table tbody tr'],
       ['客户详情', '.reference-lead-table tbody tr', '.prospect-title h2'],
       ['邮箱管理', legacy ? 'a[href="/inbox"]' : null, '.outreach-mailbox-card h3'],
       ['触达计划', legacy ? '#outreach-tab-campaigns' : null, '.outreach-campaign-table tbody tr'],
-      ['跟进序列', legacy ? '#outreach-tab-sequences' : null, '.sequence-page tbody tr'],
       ['收件箱', legacy ? '#outreach-tab-inbox' : 'a[href="/inbox"]', '.mail-conversation-row'],
+      [
+        '跟进序列',
+        legacy ? '#outreach-tab-sequences' : null,
+        '.sequence-mailbox select:has(option[value="bench-sales"])',
+      ],
     ];
+    await page.goto(base + (legacy ? '/inbox?tab=sequences' : '/business?tab=sequences'));
     const timings = clicks.map(() => []);
     if (!legacy) await page.locator('#root[data-interactive]').waitFor({ state: 'attached' });
     for (let iteration = 0; iteration < 6; iteration++) {
@@ -349,8 +443,27 @@ try {
       console.log('点击 ' + label, JSON.stringify(stats));
       worst = Math.max(worst, stats.maxMs);
     }
+    assert.deepEqual(pageErrors, [], '页面交互与首屏接管不得抛出浏览器错误');
     if (!legacy) assert.ok(worst <= 700, `页面有效内容最慢 ${worst} ms（目标 700 ms）`);
     if (!legacy) {
+      const inbox = await context.newPage();
+      const mailboxState = Promise.withResolvers();
+      await inbox.route('**/api/v1/outreach/state?view=inbox', async (route) => {
+        await mailboxState.promise;
+        await route.continue();
+      });
+      try {
+        await inbox.goto(base + '/inbox?tab=inbox&mailboxId=bench-sales');
+        await inbox.locator('.mail-conversation-row').first().waitFor({ timeout: 700 });
+        assert.equal(await inbox.locator('.mail-conversation-row').count(), 25);
+      } finally {
+        mailboxState.resolve();
+      }
+      await inbox
+        .locator('option[value="bench-sales"]')
+        .filter({ hasText: mailbox.email })
+        .waitFor({ state: 'attached' });
+      await inbox.close();
       const first = await context.newPage();
       const reads = ['/leads/real/list?', '/outreach/state?view=current'].map((path) =>
         first.waitForResponse((res) => res.url().includes(path) && res.ok(), { timeout: 5000 }),

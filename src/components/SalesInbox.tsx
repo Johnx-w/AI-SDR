@@ -116,6 +116,7 @@ export function MailSyncSummary({ statuses: syncStatuses }: { statuses: MailboxS
 
 export function SalesInbox({
   mailboxes,
+  mailboxesLoading = false,
   mailboxId = 'all',
   customerId = '',
   inboundOnly = false,
@@ -132,6 +133,7 @@ export function SalesInbox({
   onExitReview,
 }: {
   mailboxes: InboxMailbox[];
+  mailboxesLoading?: boolean;
   mailboxId?: string;
   customerId?: string;
   inboundOnly?: boolean;
@@ -149,6 +151,7 @@ export function SalesInbox({
 }) {
   const queueCount = review ? reviewCount : undefined;
   const [query, setQuery] = useState(initialQuery);
+  const loadedQuery = useRef(initialQuery);
   const unread = view === 'unread';
   const hasReply = view === 'hasReply';
   const folder = view === 'later' || view === 'done' ? view : undefined;
@@ -272,6 +275,7 @@ export function SalesInbox({
               return;
             }
             setList(value);
+            loadedQuery.current = query;
             const retained =
               !review && loadedFilter.current === filterKey
                 ? selected.current
@@ -289,7 +293,7 @@ export function SalesInbox({
             if (!controller.signal.aborted) setLoading(false);
           });
       },
-      query ? 250 : 0,
+      query && query !== loadedQuery.current ? 100 : 0,
     );
     return () => {
       window.clearTimeout(timeout);
@@ -500,7 +504,9 @@ export function SalesInbox({
                   </option>
                 ))}
                 {mailboxId !== 'all' && !mailboxes.some((box) => box.id === mailboxId) && (
-                  <option value={mailboxId}>邮箱不存在</option>
+                  <option value={mailboxId}>
+                    {mailboxesLoading ? '正在读取邮箱…' : '邮箱不存在'}
+                  </option>
                 )}
               </select>
             )}

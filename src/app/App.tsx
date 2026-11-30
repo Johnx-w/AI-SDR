@@ -23,29 +23,56 @@ import {
   Zap,
 } from 'lucide-react';
 import { useWorkspace } from './WorkspaceProvider';
-import { CustomerBusiness } from '../pages/CustomerBusiness';
-import { CustomerConversations } from '../pages/CustomerConversations';
-import { MailConversationsPage } from '../pages/MailConversationsPage';
-import { LeadLibrary } from '../pages/LeadLibrary';
 import { overviewApi } from '../services/overview';
 import type { OverviewData } from '../services/overview';
 import { OverviewReminders } from '../components/OverviewReminders';
 import type { InitialPage } from './initialPage';
 import { leadLibrary as defaultLibrary, type LeadLibraryClient } from '../services/leadLibrary';
 import { outreachApi, type OutreachState } from '../outreachApi';
-const Dashboard = lazy(() =>
-  import('../pages/Dashboard').then((module) => ({ default: module.Dashboard })),
-);
-const Materials = lazy(() =>
-  import('../pages/ProductKnowledge').then((module) => ({ default: module.ProductKnowledgePage })),
-);
-const ApiConnections = lazy(() =>
-  import('../pages/ApiConnections').then((module) => ({ default: module.ApiConnections })),
-);
-const Automation = lazy(() =>
-  import('../pages/Automation').then((module) => ({ default: module.Automation })),
-);
 const conversationPreview = import.meta.env.MODE === 'chatwoot-preview';
+const LazyCustomerConversations = lazy(() =>
+  import('../pages/CustomerConversations').then(({ CustomerConversations }) => ({
+    default: CustomerConversations,
+  })),
+);
+const routeLoaders = {
+  '/': () => import('../pages/Dashboard').then(({ Dashboard }) => ({ default: Dashboard })),
+  '/automation': () =>
+    import('../pages/Automation').then(({ Automation }) => ({ default: Automation })),
+  '/leads': () =>
+    import('../pages/LeadLibrary').then(({ LeadLibrary }) => ({ default: LeadLibrary })),
+  '/business': () =>
+    import('../pages/CustomerBusiness').then(({ CustomerBusiness }) => ({
+      default: CustomerBusiness,
+    })),
+  '/inbox': () =>
+    import('../pages/MailConversationsPage').then(({ MailConversationsPage }) => ({
+      default: MailConversationsPage,
+    })),
+  '/materials': () =>
+    import('../pages/ProductKnowledge').then(({ ProductKnowledgePage }) => ({
+      default: ProductKnowledgePage,
+    })),
+  '/settings': () =>
+    import('../pages/ApiConnections').then(({ ApiConnections }) => ({ default: ApiConnections })),
+};
+type PageComponents = {
+  [Path in keyof typeof routeLoaders]?: Awaited<ReturnType<(typeof routeLoaders)[Path]>>['default'];
+};
+
+export async function loadPageComponent(path: string): Promise<PageComponents | undefined> {
+  if (!Object.hasOwn(routeLoaders, path)) return;
+  const { default: Page } = await routeLoaders[path as keyof typeof routeLoaders]();
+  return { [path]: Page };
+}
+
+const LazyDashboard = lazy(routeLoaders['/']);
+const LazyAutomation = lazy(routeLoaders['/automation']);
+const LazyLeadLibrary = lazy(routeLoaders['/leads']);
+const LazyCustomerBusiness = lazy(routeLoaders['/business']);
+const LazyCommunication = lazy(routeLoaders['/inbox']);
+const LazyMaterials = lazy(routeLoaders['/materials']);
+const LazyApiConnections = lazy(routeLoaders['/settings']);
 
 const nav = [
   { path: '/', name: '运营总览', icon: LayoutDashboard },
@@ -126,7 +153,19 @@ function WorkspaceNavigation({ onNavigate }: { onNavigate: () => void }) {
 export function App({
   library,
   initial,
-}: { library?: LeadLibraryClient; initial?: InitialPage } = {}) {
+  pageComponents,
+}: {
+  library?: LeadLibraryClient;
+  initial?: InitialPage;
+  pageComponents?: PageComponents;
+} = {}) {
+  const Dashboard = pageComponents?.['/'] ?? LazyDashboard;
+  const Automation = pageComponents?.['/automation'] ?? LazyAutomation;
+  const LeadPage = pageComponents?.['/leads'] ?? LazyLeadLibrary;
+  const CustomerBusiness = pageComponents?.['/business'] ?? LazyCustomerBusiness;
+  const CommunicationPage = pageComponents?.['/inbox'] ?? LazyCommunication;
+  const Materials = pageComponents?.['/materials'] ?? LazyMaterials;
+  const ApiConnections = pageComponents?.['/settings'] ?? LazyApiConnections;
   const { toast, notify } = useWorkspace();
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -224,6 +263,11 @@ export function App({
     inboxTab !== 'inbox' &&
     inboxTab !== 'mail';
   const boot = useRef(initial);
+  const initialLocationKey = useRef(location.key);
+  const initialPage = location.key === initialLocationKey.current ? boot.current : undefined;
+  useEffect(() => {
+    if (location.key !== initialLocationKey.current) boot.current = undefined;
+  }, [location.key]);
   const outreachPages = useRef<Pick<InitialPage, 'outreach'>>({});
   const warmed = useRef(false);
   useEffect(() => {
@@ -231,28 +275,28 @@ export function App({
       outreachPages.current = {};
       warmed.current = false;
     }
-    if (warmed.current || !['/', '/leads', '/business'].includes(location.pathname)) return;
+    if (warmed.current || !['/', '/leads', '/business', '/inbox'].includes(location.pathname))
+      return;
     const customerList = library ?? defaultLibrary;
     const pages = outreachPages.current;
+    const inbox = location.pathname === '/inbox';
+    const tab = new URLSearchParams(location.search).get('tab') || 'mailboxes';
     const warm = () => {
       if (warmed.current || document.hidden) return;
       warmed.current = true;
-      const currentPlans =
-        location.pathname === '/business' &&
-        new URLSearchParams(location.search).get('tab') === 'campaigns';
       if (location.pathname !== '/leads' && !customerList.cachedList())
         void customerList
           .list('page=1&q=&market=&grade=&product=&status=', false, true)
           .catch(() => {});
       const viewKey = 'view=current&status=all&q=&page=1&pageSize=20';
-      if (!pages.outreach && !currentPlans)
+      if (!pages.outreach && !(location.pathname === '/business' && tab === 'campaigns'))
         void outreachApi<OutreachState>('/state?' + viewKey)
           .then((data) => {
             pages.outreach ??= { ...data, viewKey };
           })
           .catch(() => {});
     };
-    const timer = window.setTimeout(warm, 150);
+    const timer = window.setTimeout(warm, inbox ? 1000 : 150);
     document.addEventListener('visibilitychange', warm);
     return () => {
       window.clearTimeout(timer);
@@ -260,7 +304,6 @@ export function App({
     };
   }, [library, location.pathname, location.search]);
   useEffect(() => {
-    boot.current = undefined;
     document.getElementById('root')?.setAttribute('data-interactive', 'true');
   }, []);
   return (
@@ -406,17 +449,17 @@ export function App({
               <Route
                 path="/leads"
                 element={
-                  <LeadLibrary
+                  <LeadPage
                     library={library}
-                    initialKey={boot.current?.list?.key}
-                    initialDetailId={boot.current?.detail?.lead.id}
+                    initialKey={initialPage?.list?.key}
+                    initialDetailId={initialPage?.detail?.lead.id}
                   />
                 }
               />
               <Route path="/tasks" element={<Navigate to="/business?tab=tasks" replace />} />
               <Route
                 path="/business"
-                element={<CustomerBusiness initial={boot.current} pages={outreachPages.current} />}
+                element={<CustomerBusiness initial={initialPage} pages={outreachPages.current} />}
               />
               <Route path="/materials" element={<Materials />} />
               <Route
@@ -429,9 +472,9 @@ export function App({
                   movedTab ? (
                     <Navigate to={'/business?' + inboxParams} replace />
                   ) : showConversationPreview ? (
-                    <CustomerConversations />
+                    <LazyCustomerConversations />
                   ) : (
-                    <MailConversationsPage preview={conversationPreview} />
+                    <CommunicationPage preview={conversationPreview} />
                   )
                 }
               />
