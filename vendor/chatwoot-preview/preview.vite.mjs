@@ -11,7 +11,14 @@ function replace(source, from, to) {
 }
 
 const dashboard = '/app/javascript/dashboard/';
+function removeNavigationCommands(code) {
+  return code.replace(/  \{\n    id: '(?:goto_my_inbox|open_profile_settings)',.*?\n  \},\n/gs, '');
+}
+
 const edits = {
+  'routes/dashboard/settings/profile/profile.routes.js': () => 'export default { routes: [] };',
+  'modules/command-bar/composables/useGoToCommands.js': removeNavigationCommands,
+  'composables/commands/useGoToCommandHotKeys.js': removeNavigationCommands,
   'i18n/index.js': (code) => code.replace(/^    '\.\/locale\/(?!en\/|zh_CN\/).*\n/gm, ''),
   'components/widgets/WootWriter/Editor.vue': (code) =>
     replace(
@@ -46,6 +53,7 @@ const edits = {
     if (brand < 0 || actions <= brand || footer <= actions || resize <= footer)
       throw new Error('Pinned Chatwoot sidebar changed');
     code = code.slice(0, brand) + code.slice(actions, footer) + code.slice(resize);
+    code = replace(code, "  store.dispatch('notifications/unReadCount');\n", '');
     code = code.replace(
       /^import (Logo|SidebarAccountSwitcher|SidebarProfileMenu|SidebarChangelogCard|SidebarChangelogButton) from .*;\n/gm,
       '',
@@ -58,7 +66,7 @@ const edits = {
     return replace(
       code,
       '  ];\n});\n</script>',
-      `  ].filter(item => !['Captain', 'Calls', 'Reports', 'Campaigns', 'Portals'].includes(item.name))
+      `  ].filter(item => !['Inbox', 'Captain', 'Calls', 'Reports', 'Campaigns', 'Portals'].includes(item.name))
     .map(item => item.name === 'Settings'
       ? { ...item, children: item.children.filter(child =>
         !['Settings Macros', 'Settings Canned Responses', 'Settings Sla'].includes(child.name)) }

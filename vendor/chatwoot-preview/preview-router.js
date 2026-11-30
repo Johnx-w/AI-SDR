@@ -6,9 +6,16 @@ export function connectPreviewRouter(router) {
     !value.includes('\\') &&
     !value.includes('..');
   router.beforeEach(async (route) => {
+    if (route.name === 'inbox_view') return home;
+    if (route.name === 'inbox_view_conversation') {
+      const { type, id } = route.params;
+      return type === 'conversation' && /^\d+$/.test(id)
+        ? `/app/accounts/1/conversations/${id}`
+        : home;
+    }
     if (!route.path.startsWith('/app/accounts/1/')) return home;
     if (
-      /^\/app\/accounts\/1\/(captain|calls|reports|campaigns|portals|settings\/(macros|canned-response|sla))(\/|$)/.test(
+      /^\/app\/accounts\/1\/(profile|captain|calls|reports|campaigns|portals|settings\/(macros|canned-response|sla))(\/|$)/.test(
         route.path,
       )
     )

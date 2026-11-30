@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { useMailAccess } from '../services/mailAccess';
 import './CustomerConversations.css';
 
@@ -18,12 +18,7 @@ export function CustomerConversations() {
   const { access, error } = useMailAccess();
   if (error) return <p role="alert">{error}</p>;
   if (!access) return <p role="status">正在读取会话权限…</p>;
-  if (!access.account)
-    return (
-      <p>
-        已退出本地预览。 <Link to="/roles">前往角色权限</Link>
-      </p>
-    );
+  if (!access.account) return <p>当前登录账号无法访问客户会话。</p>;
   return <ConversationFrame />;
 }
 

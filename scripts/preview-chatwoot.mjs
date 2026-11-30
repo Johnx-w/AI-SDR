@@ -120,7 +120,6 @@ const official = createApp({
   outreachServiceFactory: () => emailReplies?.service ?? service,
 });
 const officialHandler = official.listeners('request')[0];
-const sandboxSession = 'chatwoot-preview-signed-out';
 const chatwoot = createChatwootPreview({
   email,
   emailReplies: emailReplies && {
@@ -145,9 +144,8 @@ const chatwoot = createChatwootPreview({
 });
 const api = createServer((request, response) => {
   const path = new URL(request.url, origin).pathname;
-  const signedOut = request.headers.cookie?.split(/;\s*/).includes(`${sandboxSession}=1`);
   delete request.headers['x-shadeflow-account'];
-  if (!signedOut) request.headers['x-shadeflow-account'] = actor;
+  request.headers['x-shadeflow-account'] = actor;
   if (path.startsWith('/chatwoot-preview/api/')) {
     const { host: requestHost, origin: requestOrigin, 'sec-fetch-site': site } = request.headers;
     if (
@@ -157,24 +155,6 @@ const api = createServer((request, response) => {
       site === 'same-site'
     ) {
       response.writeHead(403, { 'Cache-Control': 'no-store' }).end();
-      return;
-    }
-    const sessionAction = path.match(
-      /^\/chatwoot-preview\/api\/v1\/profile\/(logout|session)$/,
-    )?.[1];
-    if (sessionAction && request.method === 'POST') {
-      response
-        .writeHead(204, {
-          'Cache-Control': 'no-store',
-          'Set-Cookie': `${sandboxSession}=${sessionAction === 'logout' ? '1' : '; Max-Age=0'}; Path=/; HttpOnly; SameSite=Strict`,
-        })
-        .end();
-      return;
-    }
-    if (signedOut) {
-      response
-        .writeHead(401, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
-        .end('{"error":"请重新进入本地预览"}');
       return;
     }
     void chatwoot(request, response);

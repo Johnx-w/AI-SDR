@@ -256,8 +256,6 @@ export function createChatwootPreview({
     accounts: [workspace],
     confirmed: true,
     availability: 'online',
-    display_name: agent.name,
-    auto_offline: true,
     ui_settings: { locale: 'zh_CN', conversation_display_type: 'condensed' },
   };
   const usable = channels.filter(({ id, connected }) => connected && membership.includes(id));
@@ -464,14 +462,8 @@ export function createChatwootPreview({
       const path = url.pathname.replace(/^\/chatwoot-preview\/api\/v1\//, '').replace(/\/$/, '');
       if (path === 'profile' && method === 'GET') return reply(profile);
       if (path === 'profile' && method === 'PUT') {
-        const { profile: { ui_settings, display_name, availability, auto_offline } = {} } =
-          await readJson(request);
+        const { profile: { ui_settings } = {} } = await readJson(request);
         Object.assign(profile.ui_settings, ui_settings);
-        if (typeof display_name === 'string' && display_name.trim() && display_name.length <= 80)
-          profile.available_name = profile.display_name = display_name.trim();
-        if (['online', 'busy', 'offline'].includes(availability))
-          profile.availability = availability;
-        if (typeof auto_offline === 'boolean') profile.auto_offline = auto_offline;
         return reply(profile);
       }
       if (path === 'profile/set_active_account' && method === 'PUT') return reply(profile);

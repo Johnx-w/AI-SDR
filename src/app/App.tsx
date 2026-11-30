@@ -17,7 +17,6 @@ import {
   Menu,
   Search,
   Settings2,
-  ShieldCheck,
   Sparkles,
   UsersRound,
   X,
@@ -27,7 +26,6 @@ import { useWorkspace } from './WorkspaceProvider';
 import { CustomerBusiness } from '../pages/CustomerBusiness';
 import { CustomerConversations } from '../pages/CustomerConversations';
 import { MailConversationsPage } from '../pages/MailConversationsPage';
-import { RolePermissions } from '../pages/RolePermissions';
 import { LeadLibrary } from '../pages/LeadLibrary';
 import { overviewApi } from '../services/overview';
 import type { OverviewData } from '../services/overview';
@@ -57,7 +55,6 @@ const nav = [
   { path: '/inbox', name: '客户会话', icon: MessageSquare },
   { path: '/materials', name: '素材库', icon: FolderOpen },
   { path: '/settings', name: 'API 连接', icon: Settings2 },
-  { path: '/roles', name: '角色权限', icon: ShieldCheck },
 ];
 function WorkspaceNavigation({ onNavigate }: { onNavigate: () => void }) {
   const [hint, setHint] = useState<{ name: string; left: number; top: number } | null>(null);
@@ -441,7 +438,6 @@ export function App({
               <Route path="/automation" element={<Automation />} />
               <Route path="/reports" element={<Navigate to="/" replace />} />
               <Route path="/settings" element={<ApiConnections />} />
-              <Route path="/roles" element={<RolePermissions preview={conversationPreview} />} />
               <Route
                 path="*"
                 element={

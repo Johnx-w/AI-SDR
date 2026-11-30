@@ -90,7 +90,10 @@ try {
   const channel = (id) => workspace.locator(`aside a[href$="/inbox/${id}"]`);
   const initial = workspace.getByText('请从左侧窗格选择一个对话', { exact: true });
   await initial.waitFor();
+  assert.equal(await desktop.locator('.sidebar-footer').evaluate((node) => node.tagName), 'DIV');
+  assert.match(await desktop.locator('.sidebar-footer').innerText(), /J\s*外贸团队/);
   const secondSidebar = workspace.locator('aside.shadeflow-conversation-sidebar');
+  assert.equal(await secondSidebar.locator('a[href$="/inbox-view"]').count(), 0);
   assert.equal(
     await secondSidebar.evaluate((node) => getComputedStyle(node).backgroundColor),
     await desktop
@@ -265,35 +268,14 @@ try {
   assert.equal(submitted.status(), 200);
   assert.equal((await submitted.json()).reply.status, 'accepted');
   await desktop.getByText('服务商已接受回复', { exact: true }).first().waitFor();
-  await desktop.getByRole('link', { name: '角色权限' }).click();
-  await desktop.getByRole('heading', { name: '角色权限', exact: true }).waitFor();
-  for (const id of [17, 18])
-    await desktop.getByText(`sales-${id}@brand.example · 可回复`).waitFor();
-  for (const removed of ['更改外观', '阅读文档', '更新日志', '键盘快捷键']) {
-    assert.equal(await desktop.getByText(removed, { exact: true }).count(), 0);
+  for (const legacy of ['inbox-view', 'inbox-view/conversation/101']) {
+    await desktop.goto(
+      base + '/inbox?' + new URLSearchParams({ desk: '/app/accounts/1/' + legacy }),
+    );
+    if (legacy === 'inbox-view') await initial.waitFor();
+    else await workspace.getByRole('button', { name: '#101' }).waitFor();
+    await desktop.waitForURL((url) => !url.searchParams.get('desk')?.includes('/inbox-view'));
   }
-  await desktop.getByLabel('显示名称').fill('隔离验收业务员');
-  await desktop.getByLabel('在线状态').selectOption('busy');
-  await desktop.getByLabel('自动离线').uncheck();
-  await desktop.getByRole('button', { name: '保存个人设置' }).click();
-  await desktop.getByText('个人设置已保存').waitFor();
-  await desktop.reload();
-  await desktop.getByLabel('显示名称').waitFor();
-  assert.equal(await desktop.getByLabel('显示名称').inputValue(), '隔离验收业务员');
-  assert.equal(await desktop.getByLabel('在线状态').inputValue(), 'busy');
-  assert.equal(await desktop.getByLabel('自动离线').isChecked(), false);
-  await desktop.getByRole('button', { name: '打开完整个人设置' }).click();
-  const profile = desktop.frameLocator('iframe[title="完整个人设置"]');
-  await profile.getByText('个人资料设置', { exact: true }).first().waitFor();
-  await profile.locator('.shadeflow-conversation-sidebar').waitFor({ state: 'hidden' });
-  await desktop.getByRole('button', { name: '收起完整个人设置' }).click();
-  await desktop.getByRole('button', { name: '退出登录' }).click();
-  await desktop.getByText('已退出本地预览。').waitFor();
-  await desktop.getByRole('link', { name: '客户会话' }).click();
-  await desktop.getByRole('link', { name: '前往角色权限' }).click();
-  await desktop.getByRole('button', { name: '重新进入预览' }).click();
-  await desktop.getByText('preview-agent · 业务员').waitFor();
-
   const readerHost = 'http://127.0.0.1:14574';
   readerApp = spawn(process.execPath, ['scripts/preview-chatwoot.mjs'], {
     env: {
@@ -332,10 +314,6 @@ try {
     ).status(),
     404,
   );
-  await reader.getByRole('link', { name: '角色权限' }).click();
-  await reader.getByText('preview-reader · 查看者').waitFor();
-  await reader.getByText('sales-17@brand.example · 仅查看').waitFor();
-  assert.equal(await reader.getByText('sales-18@brand.example', { exact: false }).count(), 0);
   await reader.close();
 
   await desktop.getByRole('link', { name: '跟进计划' }).click();
@@ -407,7 +385,7 @@ try {
   await mobile.locator('.followup-row').first().waitFor();
   await checkSticky(mobile, '.section-nav');
   console.log(
-    '隔离预览通过 · 两个邮箱原线程回复与提交结果、查看者越权对照、角色权限与侧栏颜色、渠道 A–E、两页追信和吸顶',
+    '隔离预览通过 · 两个邮箱原线程回复与提交结果、查看者越权对照与侧栏颜色、渠道 A–E、两页追信和吸顶',
   );
 
   if (process.env.CHATWOOT_ORIGINAL_DIR) {

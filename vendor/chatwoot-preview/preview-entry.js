@@ -17,8 +17,6 @@ window.globalConfig = {
   IS_ENTERPRISE: false,
 };
 window.browserConfig = {};
-if (new URLSearchParams(location.search).has('profile'))
-  document.documentElement.dataset.shadeflowProfile = 'true';
 if (
   window.parent !== window &&
   document.referrer &&
