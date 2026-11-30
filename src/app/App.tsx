@@ -13,7 +13,6 @@ import {
   Globe2,
   LayoutDashboard,
   MessageSquare,
-  MessagesSquare,
   FolderOpen,
   Menu,
   Search,
@@ -47,11 +46,6 @@ const Automation = lazy(() =>
 const CustomerBusiness = lazy(() =>
   import('../pages/CustomerBusiness').then((module) => ({ default: module.CustomerBusiness })),
 );
-const socialPrototype = import.meta.env.DEV && import.meta.env.MODE === 'social-prototype';
-const socialPath = '/prototype/social';
-const SocialConversationsPrototype = socialPrototype
-  ? lazy(() => import('../pages/SocialConversationsPrototype'))
-  : null;
 
 const nav = [
   { path: '/', name: '运营总览', icon: LayoutDashboard },
@@ -59,7 +53,6 @@ const nav = [
   { path: '/leads', name: '客户库', icon: UsersRound },
   { path: '/business', name: '跟进任务', icon: ClipboardList },
   { path: '/inbox', name: '沟通中心', icon: MessageSquare },
-  ...(socialPrototype ? [{ path: socialPath, name: '社媒沟通', icon: MessagesSquare }] : []),
   { path: '/materials', name: '素材库', icon: FolderOpen },
   { path: '/settings', name: 'API 连接', icon: Settings2 },
 ];
@@ -182,7 +175,6 @@ export function App({
   const [reminderRevision, setReminderRevision] = useState(0);
   const [reminderCount, setReminderCount] = useState(0);
   useEffect(() => {
-    if (socialPrototype) return;
     const controller = new AbortController();
     setReminderLoading(true);
     setReminderError('');
@@ -389,11 +381,7 @@ export function App({
             />
           </div>
         )}
-        <main
-          className={
-            socialPrototype && current?.path === socialPath ? 'social-prototype-main' : undefined
-          }
-        >
+        <main>
           <Suspense fallback={<p role="status">正在读取页面…</p>}>
             <Routes>
               <Route path="/" element={<Dashboard />} />
@@ -415,9 +403,6 @@ export function App({
                 path="/inbox"
                 element={<Communication initial={boot.current} pages={outreachPages.current} />}
               />
-              {SocialConversationsPrototype && (
-                <Route path={socialPath} element={<SocialConversationsPrototype />} />
-              )}
               <Route path="/automation" element={<Automation />} />
               <Route path="/reports" element={<Navigate to="/" replace />} />
               <Route path="/settings" element={<ApiConnections />} />
