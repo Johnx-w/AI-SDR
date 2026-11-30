@@ -7,7 +7,12 @@ import { resolve, extname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { gzip, brotliCompress, constants as zlib } from 'node:zlib';
 import { promisify } from 'node:util';
-import { pagePreloader, pageRenderer } from './initial-page.mjs';
+import {
+  campaignFollowUpsId,
+  outreachPreloads,
+  pagePreloader,
+  pageRenderer,
+} from './initial-page.mjs';
 import { decorateLeadDevelopment } from './lead-development.mjs';
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
@@ -593,7 +598,7 @@ export function createApp({
         if (url.pathname.startsWith('/api/v1/outreach/')) {
           const reply =
             request.method === 'GET' &&
-            /^\/api\/v1\/outreach\/(?:state|conversations|reply-history|sequences(?:\/[\w-]+)?)$/.test(
+            /^\/api\/v1\/outreach\/(?:state|reply-history|(?:conversations|sequences)(?:\/[\w-]+)?|(?:campaigns|deliveries)\/[\w-]+)$/.test(
               url.pathname,
             )
               ? pageJson
@@ -1284,19 +1289,24 @@ export function createApp({
       } catch {
         throw new ApiError(404, '请先运行 npm run build，或使用 npm run dev');
       }
+      const followUpsId = pathname === '/inbox' ? campaignFollowUpsId(url.searchParams) : undefined;
       const initialRoute =
         pathname === '/leads' ||
         (pathname === '/inbox' &&
+          !followUpsId &&
           ['campaigns', 'mailboxes'].includes(url.searchParams.get('tab') || 'mailboxes'));
-      if (initialRoute) response.setHeader('Cache-Control', 'private, no-store');
-      let rendered = false;
-      if (
-        initialRoute &&
+      if (initialRoute || pathname === '/inbox')
+        response.setHeader('Cache-Control', 'private, no-store');
+      const directDocument =
         request.method === 'GET' &&
         request.headers['sec-fetch-dest'] === 'document' &&
         ['none', 'same-origin'].includes(request.headers['sec-fetch-site']) &&
         !request.headers.origin &&
-        !isMaintaining() &&
+        !isMaintaining();
+      let rendered = false;
+      if (
+        initialRoute &&
+        directDocument &&
         existsSync(resolve(dist, 'server-render', 'entry-server.js'))
       ) {
         apiRequests++;
@@ -1340,7 +1350,11 @@ export function createApp({
         }
       }
       if (target === resolve(dist, 'index.html')) {
-        const links = await preloadPage(pathname);
+        const links =
+          (await preloadPage(pathname)) +
+          (pathname === '/inbox' && directDocument
+            ? outreachPreloads(url.searchParams, followUpsId)
+            : '');
         if (links) content = Buffer.from(content.toString().replace('</head>', links + '</head>'));
       }
       const encodedAsset =

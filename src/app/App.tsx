@@ -263,11 +263,11 @@ export function App({
     if (warmed.current || !['/', '/leads', '/inbox'].includes(location.pathname)) return;
     const customerList = library ?? defaultLibrary;
     const pages = outreachPages.current;
+    const inbox = location.pathname === '/inbox';
+    const tab = new URLSearchParams(location.search).get('tab') || 'mailboxes';
     const warm = () => {
       if (warmed.current || document.hidden) return;
       warmed.current = true;
-      const inbox = location.pathname === '/inbox';
-      const tab = new URLSearchParams(location.search).get('tab') || 'mailboxes';
       if (location.pathname !== '/leads' && !customerList.cachedList())
         void customerList
           .list('page=1&q=&market=&grade=&product=&status=', false, true)
@@ -280,7 +280,7 @@ export function App({
           })
           .catch(() => {});
     };
-    const timer = window.setTimeout(warm, 150);
+    const timer = window.setTimeout(warm, inbox ? 1000 : 150);
     document.addEventListener('visibilitychange', warm);
     return () => {
       window.clearTimeout(timer);

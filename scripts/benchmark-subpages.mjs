@@ -10,6 +10,15 @@ import { LeadLibrary } from '../server/lead-library.mjs';
 const materialId = 'pk_' + '1'.repeat(32);
 const documentId = 'pd_' + '2'.repeat(64);
 const month = new Date().toISOString();
+const parentBudgetCases = new Set([
+  '沟通 / 输入关键词搜索',
+  '沟通 / 输入关键词搜索第二封',
+  '沟通 / 输入关键词搜索无匹配',
+  '沟通 / 从会话列表换邮件',
+  '沟通 / 从会话列表换邮件回到第一邮箱',
+  '沟通 / 计划首封邮件',
+  '沟通 / 计划首封邮件第二个计划',
+]);
 
 function waitPaint(page, ready) {
   const match = /:has-text\("([^"]+)"\)$/.exec(ready);
@@ -241,6 +250,10 @@ export function seedSubpages(env, service, accounts) {
   for (const i of [5, 10, 15]) {
     const first = service.deliveryRecord('mail-' + i);
     service.putDelivery({ ...first, bodyText: 'Fixture first-email body ' + i, bodyHtml: '' });
+  }
+  for (const i of [1149, 1191]) {
+    const first = service.deliveryRecord('mail-' + i);
+    service.putDelivery({ ...first, bodyText: 'Fixture campaign first body ' + i, bodyHtml: '' });
   }
   service.followUps.put({
     ...service.followUps.get('followup-15'),
@@ -491,8 +504,22 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
     [
       '沟通 / 输入关键词搜索',
       inbox,
-      byText('.mail-conversation-row', 'Benchmark reply 15'),
+      '.mail-conversation-row-subject[title="Benchmark reply 15"]',
       fill('搜索邮件会话', 'Benchmark reply 15'),
+      '.mail-conversation-row',
+    ],
+    [
+      '沟通 / 输入关键词搜索第二封',
+      inbox,
+      '.mail-conversation-row-subject[title="Benchmark reply 295"]',
+      fill('搜索邮件会话', 'Benchmark reply 295'),
+      '.mail-conversation-row',
+    ],
+    [
+      '沟通 / 输入关键词搜索无匹配',
+      inbox,
+      byText('.mail-conversation-list', '没有符合筛选的会话'),
+      fill('搜索邮件会话', 'fixture-no-matching-mail'),
       '.mail-conversation-row',
     ],
     [
@@ -513,6 +540,13 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
       byText(tbody, 'Fixture original mail body 1'),
       (p) => p.locator('.mail-conversation-row').filter({ hasText: 'Fixture enquiry 1' }).click(),
       byText(tbody, 'Fixture original mail body 0'),
+    ],
+    [
+      '沟通 / 从会话列表换邮件回到第一邮箱',
+      inbox + '&thread=' + threadIds[1],
+      byText(tbody, 'Fixture original mail body 0'),
+      (p) => p.locator('.mail-conversation-row').filter({ hasText: 'Fixture enquiry 0' }).click(),
+      byText(tbody, 'Fixture original mail body 1'),
     ],
     [
       '沟通 / 联系人资料',
@@ -641,9 +675,24 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
     [
       '沟通 / 计划首封邮件',
       campaigns + '&campaignId=plan-1&campaignTab=followups',
-      byText('dialog[open]', 'Product enquiry'),
-      click('查看首封'),
-      '.sequence-recipients tbody tr',
+      byText('dialog[open] .mail-conversation-body', 'Fixture campaign first body 1149'),
+      (p) =>
+        p
+          .getByRole('row', { name: /buyer1149@example.test/ })
+          .getByRole('button', { name: '查看首封' })
+          .click(),
+      byText('.sequence-recipients tbody tr', 'buyer1149@example.test'),
+    ],
+    [
+      '沟通 / 计划首封邮件第二个计划',
+      campaigns + '&campaignId=plan-2&campaignTab=followups',
+      byText('dialog[open] .mail-conversation-body', 'Fixture campaign first body 1191'),
+      (p) =>
+        p
+          .getByRole('row', { name: /buyer1191@example.test/ })
+          .getByRole('button', { name: '查看首封' })
+          .click(),
+      byText('.sequence-recipients tbody tr', 'buyer1191@example.test'),
     ],
     ['沟通 / 跟进序列', sequences, '.sequence-mailbox select:has(option[value="bench-sales"])'],
     [
@@ -806,9 +855,10 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
         }
         const timing = await waitPaint(page, ready);
         const elapsed = timing.action ?? timing.page;
+        const measured = parentBudgetCases.has(label) ? timing.page : elapsed;
         (i < coldRuns ? cold : warm).push(elapsed);
         if (timing.action != null) includingParent.push(timing.page);
-        if (elapsed > 800)
+        if (measured > 800 || process.env.BENCH_TRACE === '1')
           console.log(
             'TRACE',
             label,
@@ -821,7 +871,9 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
           );
       }
       console.log('CASE', JSON.stringify({ label, cold, warm, includingParent }));
-      const max = Math.max(...cold, ...warm);
+      const max = Math.max(
+        ...(parentBudgetCases.has(label) ? includingParent : [...cold, ...warm]),
+      );
       if (max > 800) failures.push(label + ' ' + max + ' ms');
     } catch (error) {
       const state = await page

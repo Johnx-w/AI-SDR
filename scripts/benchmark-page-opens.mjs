@@ -173,7 +173,8 @@ try {
   const threadIds = matrix ? seedSubpages(env, service, accounts) : [];
   app = createApp({ env, fetchImpl: offline, outreachServiceFactory: () => service });
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${app.address().port}`;
+  env.PORT = String(app.address().port);
+  const base = `http://127.0.0.1:${env.PORT}`;
   const legacy = process.argv.includes('--legacy');
   if (mirror) await benchmarkBackgroundMirror(base);
   if (process.argv.includes('--background')) {

@@ -530,6 +530,57 @@ test('search includes earlier message bodies and full text beyond the list previ
   assert.equal(h.inbox.list({ q: 'requested-specification' }).items.length, 1);
 });
 
+test('旧正文检索升级后只转换索引一次，并对新增与更新邮件保持原文和邮箱范围', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'mail-search-fold-'));
+  let service;
+  t.after(async () => {
+    await service?.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const boxes = [
+    { id: 'one', email: 'sales@brand.example' },
+    { id: 'two', email: 'other@brand.example' },
+  ];
+  const open = () =>
+    new OutreachService({
+      path: join(folder, 'outreach.sqlite'),
+      mailboxes: { list: () => boxes },
+    });
+  const original = 'L'.repeat(500) + ' ÉTAGÈRE pour fenêtre';
+  const old = open();
+  old.conversations.putMessage(boxes[0], received('legacy-case', { bodyText: original }));
+  old.db.exec(`DROP TRIGGER IF EXISTS mail_thread_search_fold_insert;
+    CREATE TRIGGER IF NOT EXISTS mail_thread_search_insert AFTER INSERT ON mailbox_thread_messages BEGIN
+      INSERT INTO mailbox_search_text VALUES(new.id,new.thread_id,json_extract(new.data,'$.bodyText'));
+    END;
+    UPDATE mailbox_search_text SET content=upper(content);`);
+  await old.close();
+
+  service = open();
+  const inbox = service.conversations;
+  const [lead] = inbox.list({ q: 'étagère', mailboxId: 'one' }).items;
+  assert.equal(inbox.detail(lead.id).messages[0].bodyText, original);
+  assert.match(
+    service.db.prepare('SELECT content FROM mailbox_search_text').get().content,
+    /étagère/u,
+  );
+
+  inbox.putMessage(boxes[1], received('new-case', { bodyText: 'R'.repeat(500) + ' ÄNDERUNG' }));
+  assert.equal(inbox.list({ q: 'Änderung', mailboxId: 'one' }).total, 0);
+  const [second] = inbox.list({ q: 'änderung', mailboxId: 'two' }).items;
+  assert.equal(inbox.detail(second.id).messages[0].bodyText, 'R'.repeat(500) + ' ÄNDERUNG');
+  service.db
+    .prepare(
+      "UPDATE mailbox_thread_messages SET data=json_set(data,'$.bodyText',?) WHERE thread_id=?",
+    )
+    .run('R'.repeat(500) + ' ÖFFNUNG', second.id);
+  assert.equal(inbox.list({ q: 'änderung', mailboxId: 'two' }).total, 0);
+  assert.deepEqual(
+    inbox.list({ q: 'öffnung', mailboxId: 'two' }).items.map(({ id }) => id),
+    [second.id],
+  );
+});
+
 test('sync persists safe failure diagnostics, distinguishes local storage, and retains the last failure after recovery', async (t) => {
   const h = harness(t);
   h.respond(() => {

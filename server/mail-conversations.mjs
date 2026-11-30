@@ -106,9 +106,6 @@ export class MailConversations {
     initializeReplyHistory(db);
     initializeThreadSearch(db);
     initializeThreadWorkflow(db);
-    this.db.function('mail_text_fold', { deterministic: true }, (value) =>
-      String(value ?? '').toLowerCase(),
-    );
     this.db
       .exec(`CREATE INDEX IF NOT EXISTS mailbox_thread_order ON mailbox_threads(account_key,json_extract(data,'$.updatedAt') DESC,id);
       CREATE INDEX IF NOT EXISTS mailbox_inbound_thread ON mailbox_reply_headers(thread_id) WHERE direction='inbound';

@@ -1713,12 +1713,14 @@ export function OutreachCommunication({
     JSON.stringify(testMailboxes.map((mailbox) => [mailbox.id, mailbox.email])) !==
     JSON.stringify(connected.map((mailbox) => [mailbox.id, mailbox.email]));
   const shownDetail = detail?.campaign.id === detailId ? detail : null;
+  const showingFollowUps =
+    shownDetail?.campaign.mode === 'production' && campaignTab === 'followups';
   const sample =
     shownDetail?.deliveries.find((delivery) => delivery.id === sampleId) ||
     shownDetail?.deliveries.find((delivery) => delivery.status === 'draft') ||
     shownDetail?.deliveries.find((delivery) => delivery.status !== 'cancelled') ||
     shownDetail?.deliveries[0];
-  const sampleKey = sample ? JSON.stringify(sample) : '';
+  const sampleKey = sample && !showingFollowUps ? JSON.stringify(sample) : '';
   useEffect(() => {
     setSampleBody(null);
     if (!sampleKey) return;
@@ -2727,7 +2729,7 @@ export function OutreachCommunication({
                           ))}
                         </nav>
                       )}
-                      {shownDetail.campaign.mode === 'production' && campaignTab === 'followups' ? (
+                      {showingFollowUps ? (
                         <CampaignFollowUps
                           key={shownDetail.campaign.id}
                           id={shownDetail.campaign.id}

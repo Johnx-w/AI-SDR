@@ -7,26 +7,34 @@ const searchable = (alias, fields) =>
     .map((field) => 'coalesce(json_extract(' + alias + ".data,'$." + field + "'),'')")
     .join("||' '||");
 
+export function registerMailTextFold(db) {
+  db.function('mail_text_fold', { deterministic: true }, (value) =>
+    String(value ?? '').toLowerCase(),
+  );
+}
+
 export function initializeThreadSearch(db) {
-  if (
-    db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='mail_thread_search_delete'",
-      )
-      .get()
-  )
-    return;
+  registerMailTextFold(db);
+  const hasTrigger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?");
+  if (hasTrigger.get('mail_thread_search_fold_insert')) return;
   db.exec('SAVEPOINT mailbox_search_init');
   try {
     const fields = ['subject', 'from', 'to', 'bodyText'];
+    const existing = hasTrigger.get('mail_thread_search_insert');
     db.exec(`CREATE TABLE IF NOT EXISTS mailbox_search_text(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,content TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS mail_search_thread ON mailbox_search_text(thread_id);
-      INSERT OR REPLACE INTO mailbox_search_text SELECT m.id,m.thread_id,${searchable('m', fields)} FROM mailbox_thread_messages m;
-      CREATE TRIGGER IF NOT EXISTS mail_thread_search_insert AFTER INSERT ON mailbox_thread_messages BEGIN
-        INSERT INTO mailbox_search_text VALUES(new.id,new.thread_id,${searchable('new', fields)});
+      CREATE INDEX IF NOT EXISTS mail_search_thread ON mailbox_search_text(thread_id);`);
+    db.exec(
+      existing
+        ? 'UPDATE mailbox_search_text SET content=mail_text_fold(content)'
+        : `INSERT OR REPLACE INTO mailbox_search_text SELECT m.id,m.thread_id,mail_text_fold(${searchable('m', fields)}) FROM mailbox_thread_messages m`,
+    );
+    db.exec(`DROP TRIGGER IF EXISTS mail_thread_search_insert;
+      DROP TRIGGER IF EXISTS mail_thread_search_update;
+      CREATE TRIGGER IF NOT EXISTS mail_thread_search_fold_insert AFTER INSERT ON mailbox_thread_messages BEGIN
+        INSERT INTO mailbox_search_text VALUES(new.id,new.thread_id,mail_text_fold(${searchable('new', fields)}));
       END;
       CREATE TRIGGER IF NOT EXISTS mail_thread_search_update AFTER UPDATE OF data,thread_id ON mailbox_thread_messages BEGIN
-        UPDATE mailbox_search_text SET thread_id=new.thread_id,content=${searchable('new', fields)} WHERE id=new.id;
+        UPDATE mailbox_search_text SET thread_id=new.thread_id,content=mail_text_fold(${searchable('new', fields)}) WHERE id=new.id;
       END;
       CREATE TRIGGER IF NOT EXISTS mail_thread_search_delete AFTER DELETE ON mailbox_thread_messages BEGIN
         DELETE FROM mailbox_search_text WHERE id=old.id;
@@ -86,7 +94,7 @@ export function listThreadPage(
     }
     if (query) {
       where.push(`(${byEmail} OR instr(mail_text_fold(${searchable('t', ['account', 'participant', 'participantName', 'subject', 'preview', 'companyName'])}),?)>0 OR EXISTS(
-        SELECT 1 FROM mailbox_search_text m WHERE m.thread_id=t.id AND instr(mail_text_fold(m.content),?)>0))`);
+        SELECT 1 FROM mailbox_search_text m WHERE m.thread_id=t.id AND instr(m.content,?)>0))`);
       args.push(JSON.stringify(nameMatches), query, query);
     }
   }

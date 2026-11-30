@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Clock3, Mail } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { outreachApi, type OutreachDelivery, type OutreachMailbox } from '../outreachApi';
+import { campaignSequencePath } from '../domain/outreach-page-paths.mjs';
 import { Empty, Modal } from './ui';
 import { MailMessageBody } from './MailMessageBody';
 import { SequencePolicyPanel } from './SequencePolicy';
@@ -168,10 +169,7 @@ export function CampaignFollowUps({
     const c = new AbortController();
     setError('');
     setData(null);
-    outreachApi<SequenceDetail>(
-      '/sequences/' + encodeURIComponent(id) + '?page=' + page + '&pageSize=20',
-      { signal: c.signal },
-    )
+    outreachApi<SequenceDetail>(campaignSequencePath(id, page), { signal: c.signal })
       .then((v) => {
         if (!c.signal.aborted) setData(v);
       })
