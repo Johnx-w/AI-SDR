@@ -37,7 +37,7 @@ const queues = [
     id: 'scheduled',
     label: '待执行',
     icon: ListChecks,
-    description: '查看待执行或正在提交的追信。',
+    description: '按计划时间从近到远查看待执行或正在提交的追信。',
   },
   { id: 'completed', label: '已发出', icon: Mail, description: '查看已发出的首封开发信和追信。' },
   { id: 'bounced', label: '已拒收', icon: ShieldQuestion, description: '查看原邮箱已确认的退信。' },

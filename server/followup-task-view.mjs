@@ -132,8 +132,9 @@ export function listFollowupTasks(service, params) {
       1,
       Math.min(Math.ceil(total / pageSize), Math.trunc(Number(params.get('page'))) || 1),
     );
+  const order = queue === 'scheduled' || queue === 'upcoming' ? 'ASC NULLS LAST' : 'DESC';
   const rows = service.db.prepare(`${sql} SELECT *, (${replied}) AS replied FROM filtered
-    ORDER BY coalesce(dueAt,firstSentAt) ${queue === 'upcoming' ? 'ASC' : 'DESC'},id LIMIT $limit OFFSET $offset`);
+    ORDER BY coalesce(dueAt,firstSentAt) ${order},id LIMIT $limit OFFSET $offset`);
   rows.setAllowUnknownNamedParameters(true);
   return {
     total,
