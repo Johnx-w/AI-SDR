@@ -9,6 +9,7 @@
   "scripts": {
     "postinstall": "node scripts/check-docling.mjs && node scripts/check-scrapling.mjs",
     "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
+    "prototype:inbox": "vite --mode inbox-prototype --config vite.inbox-prototype.config.ts --host 127.0.0.1 --port 4596 --strictPort --open /inbox",
     "build": "tsc -b && vite build && vite build --ssr src/entry-server.tsx --outDir dist/server-render --emptyOutDir",
     "start": "node --env-file-if-exists=.env server/index.mjs",
     "release": "node scripts/release.mjs",
