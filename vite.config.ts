@@ -90,6 +90,17 @@ export default defineConfig({
       },
     },
   ],
+  build: {
+    manifest: true,
+    rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (id.includes('/node_modules/lucide-react/')) return 'icons';
+        },
+      },
+    },
+  },
   server: {
     host: '127.0.0.1',
     port: Number(process.env.VITE_PORT || 5174),

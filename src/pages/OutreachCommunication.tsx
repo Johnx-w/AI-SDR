@@ -1,6 +1,6 @@
 import { siteAllowsProduct } from '../domain/mail-site.mjs';
 import { SectionWorkspace } from '../components/SectionWorkspace';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { InitialPage } from '../app/initialPage';
@@ -38,7 +38,6 @@ import { MailKnowledgeScope } from '../components/MailKnowledgeScope';
 import { siteBrand } from '../domain/mail-site.mjs';
 import { deliveryGroup, deliveryGroupLabels } from '../domain/outreach-status.mjs';
 import type { MailSignatureDesign } from '../domain/mail-signature.mjs';
-import { SearchableLocation } from '../components/SearchableLocation';
 import { countryFor, outreachMarkets } from '../domain/country-catalog';
 import { Badge, Empty, Modal } from '../components/ui';
 import { outreachApi } from '../outreachApi';
@@ -52,6 +51,12 @@ import type {
   OutreachState,
 } from '../outreachApi';
 import '../outreach.css';
+
+const SearchableLocation = lazy(() =>
+  import('../components/SearchableLocation').then(({ SearchableLocation }) => ({
+    default: SearchableLocation,
+  })),
+);
 
 type Tab = 'mailboxes' | 'campaigns' | 'inbox' | 'sequences';
 type MailboxInput = Omit<
@@ -905,14 +910,16 @@ function CampaignEditor({
           </label>
           <div className="outreach-full outreach-market-field">
             <label htmlFor="campaign-markets">目标市场</label>
-            <SearchableLocation
-              id="campaign-markets"
-              label="目标市场"
-              multiple
-              options={outreachMarkets}
-              value={markets}
-              onChange={setMarkets}
-            />
+            <Suspense fallback={<span role="status">正在读取国家选项…</span>}>
+              <SearchableLocation
+                id="campaign-markets"
+                label="目标市场"
+                multiple
+                options={outreachMarkets}
+                value={markets}
+                onChange={setMarkets}
+              />
+            </Suspense>
             <small>可多选获客范围内的国家，支持搜索国家名称或代码。留空表示全部市场。</small>
           </div>
         </div>
@@ -1302,6 +1309,7 @@ export function OutreachCommunication({
     setSearchParams({ tab: nextTab });
   }
   const requestedFolder = searchParams.get('folder');
+  const canLoadInbox = tab === 'inbox' && requestedFolder !== 'review';
   const inboxView: InboxView =
     requestedFolder === 'later' || requestedFolder === 'done'
       ? requestedFolder
@@ -1705,12 +1713,14 @@ export function OutreachCommunication({
     JSON.stringify(testMailboxes.map((mailbox) => [mailbox.id, mailbox.email])) !==
     JSON.stringify(connected.map((mailbox) => [mailbox.id, mailbox.email]));
   const shownDetail = detail?.campaign.id === detailId ? detail : null;
+  const showingFollowUps =
+    shownDetail?.campaign.mode === 'production' && campaignTab === 'followups';
   const sample =
     shownDetail?.deliveries.find((delivery) => delivery.id === sampleId) ||
     shownDetail?.deliveries.find((delivery) => delivery.status === 'draft') ||
     shownDetail?.deliveries.find((delivery) => delivery.status !== 'cancelled') ||
     shownDetail?.deliveries[0];
-  const sampleKey = sample ? JSON.stringify(sample) : '';
+  const sampleKey = sample && !showingFollowUps ? JSON.stringify(sample) : '';
   useEffect(() => {
     setSampleBody(null);
     if (!sampleKey) return;
@@ -1904,7 +1914,7 @@ export function OutreachCommunication({
                 </div>
               </header>
             )}
-            {tab === 'inbox' && !state && !loading && refreshButton}
+            {tab === 'inbox' && !canLoadInbox && !state && !loading && refreshButton}
             <InlineError value={error} />
             {notice && (
               <div className="outreach-alert success" role="status">
@@ -1919,13 +1929,13 @@ export function OutreachCommunication({
                 </button>
               </div>
             )}
-            {!state && loading ? (
+            {!canLoadInbox && !state && loading ? (
               <div className="outreach-loading">
                 <LoaderCircle size={22} className="outreach-spin" />
                 正在读取邮箱和计划…
               </div>
             ) : (
-              state && (
+              (state || canLoadInbox) && (
                 <div
                   role="tabpanel"
                   id={`outreach-panel-${tab}`}
@@ -1949,9 +1959,10 @@ export function OutreachCommunication({
                       inboundOnly={searchParams.get('inboundOnly') === '1'}
                       mailboxId={conversationMailboxId}
                       mailboxes={mailboxes}
+                      mailboxesLoading={!state && !error}
                       onMailboxChange={openMailboxConversations}
                       review={searchParams.get('folder') === 'review'}
-                      reviewCount={state.reviewCount}
+                      reviewCount={state?.reviewCount}
                       refreshToken={inboxRefresh}
                       onExitReview={() => setSearchParams({ tab: 'inbox' })}
                     />
@@ -2718,7 +2729,7 @@ export function OutreachCommunication({
                           ))}
                         </nav>
                       )}
-                      {shownDetail.campaign.mode === 'production' && campaignTab === 'followups' ? (
+                      {showingFollowUps ? (
                         <CampaignFollowUps
                           key={shownDetail.campaign.id}
                           id={shownDetail.campaign.id}

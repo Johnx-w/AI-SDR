@@ -14,7 +14,7 @@ test('只有同源文档导航取得无缓存首屏；脚本边界、作用域�
   await writeFile(join(dist, 'assets', 'style-demo1234.css'), 'body{margin:0}');
   await writeFile(
     join(dist, 'index.html'),
-    '<link rel="stylesheet" href="/assets/style-demo1234.css"><div id="root"></div>',
+    '<head><link rel="stylesheet" href="/assets/style-demo1234.css"></head><div id="root"></div>',
   );
   await writeFile(
     join(dist, 'server-render', 'entry-server.js'),
@@ -55,8 +55,42 @@ test('只有同源文档导航取得无缓存首屏；脚本边界、作用域�
   );
   assert.ok(!(await (await read({ 'Sec-Fetch-Dest': 'iframe' })).text()).includes('initial-page'));
   assert.equal((await fetch(url + '/server-render/entry-server.js')).status, 404);
+  const outreachPage = async (params, extra) =>
+    fetch(url + '/inbox?' + new URLSearchParams(params), { headers: { ...headers, ...extra } });
+  const inbox = await outreachPage({
+    tab: 'inbox',
+    mailboxId: 'second',
+    thread: 'thread-b',
+    q: '中文 "<tag>"',
+    folder: 'later',
+    unread: '1',
+  });
+  assert.match(inbox.headers.get('cache-control'), /private, no-store/);
+  const inboxBody = await inbox.text();
+  assert.match(
+    inboxBody,
+    /as="fetch" crossorigin href="\/api\/v1\/outreach\/conversations\?mailboxId=second&amp;page=1&amp;pageSize=25&amp;folder=later&amp;q=%E4%B8%AD%E6%96%87\+%22%3Ctag%3E%22"/,
+  );
+  assert.match(
+    inboxBody,
+    /as="fetch" crossorigin href="\/api\/v1\/outreach\/conversations\/thread-b"/,
+  );
+  const followUps = { tab: 'campaigns', campaignId: 'safe', campaignTab: 'followups' };
+  const nested = await (await outreachPage(followUps)).text();
+  assert.match(nested, /href="\/api\/v1\/outreach\/state\?view=current/);
+  assert.match(nested, /href="\/api\/v1\/outreach\/campaigns\/safe\?summary=1"/);
+  assert.match(nested, /href="\/api\/v1\/outreach\/sequences\/safe\?page=1&amp;pageSize=20"/);
+  assert.doesNotMatch(nested, /initial-page/);
+  for (const response of [
+    await outreachPage({ tab: 'inbox', folder: 'review' }),
+    await outreachPage({ ...followUps, campaignId: '../wrong' }),
+    await outreachPage(followUps, { 'Sec-Fetch-Site': 'cross-site' }),
+    await outreachPage(followUps, { 'Sec-Fetch-Dest': 'iframe' }),
+  ])
+    assert.doesNotMatch(await response.text(), /as="fetch"/);
   await writeFile(maintenance, '{}');
   assert.ok(!(await (await read({})).text()).includes('initial-page'));
+  assert.doesNotMatch(await (await outreachPage(followUps)).text(), /as="fetch"/);
 });
 
 test('准备计划只查该客户的历史，额度统计不取正文或候选证据', (t) => {

@@ -133,7 +133,12 @@ test('未来十二步逐客户检查接管和退订，不加载全部跟进记�
     service.followUps.schedule(first, campaign);
   }
   const fullReads = t.mock.method(service.followUps, 'all');
-  await service.followUps.tick();
+  const checks = t.mock.method(service.followUps, 'guard');
+  const foreground = new Promise((resolve) => setImmediate(() => resolve(checks.mock.callCount())));
+  const backlog = service.followUps.tick();
+  assert.ok((await foreground) < 36, 'the event loop must run before the full backlog is checked');
+  await backlog;
+  assert.equal(checks.mock.callCount(), 36);
   assert.equal(fullReads.mock.callCount(), 0);
   assert.equal(send.mock.callCount(), 0);
   assert.deepEqual(

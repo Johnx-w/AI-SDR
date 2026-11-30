@@ -12,6 +12,7 @@ import {
 import assert from 'node:assert/strict';
 import { followWritingRequirement } from './mail-writing-options.mjs';
 import { createHash } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { knownReplyType } from './communication-rounds.mjs';
 import { mailSite, mentionsOtherSite, siteAllowsProduct } from '../src/domain/mail-site.mjs';
 import { eligibleOutreachFacts, outreachMaterialVersion } from './outreach-content.mjs';
@@ -499,7 +500,8 @@ export class OutreachFollowUps {
         )
         .all())
         await this.mirror(JSON.parse(data));
-    for (const queued of this.pending()) {
+    for (const [index, queued] of this.pending().entries()) {
+      if (index && index % 16 === 0) await setImmediate();
       if (s.closed || s.isMaintaining()) return;
       const item = this.get(queued.id);
       if (item?.status !== 'pending') continue;

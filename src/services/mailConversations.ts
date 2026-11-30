@@ -1,4 +1,5 @@
 import { outreachApi } from '../outreachApi';
+import { conversationListPath } from '../domain/outreach-page-paths.mjs';
 import type { ReplySource } from '../components/ReplyPreview';
 
 export type InboxFolder = 'open' | 'later' | 'done';
@@ -187,18 +188,7 @@ export const mailConversationsApi = {
     },
     signal?: AbortSignal,
   ) {
-    const params = new URLSearchParams({
-      mailboxId: filters.mailboxId,
-      page: String(filters.page),
-      pageSize: String(filters.pageSize),
-    });
-    if (filters.folder) params.set('folder', filters.folder);
-    if (filters.customerId) params.set('customerId', filters.customerId);
-    if (filters.q.trim()) params.set('q', filters.q.trim());
-    if (filters.unread) params.set('unread', '1');
-    if (filters.hasReply) params.set('hasReply', '1');
-    if (filters.inboundOnly) params.set('inboundOnly', '1');
-    return outreachApi<MailConversationList>(`/conversations?${params}`, { signal });
+    return outreachApi<MailConversationList>(conversationListPath(filters), { signal });
   },
   detail(id: string, signal?: AbortSignal) {
     return outreachApi<MailConversationDetail>(`/conversations/${encodeURIComponent(id)}`, {

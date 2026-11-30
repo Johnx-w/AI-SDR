@@ -116,7 +116,7 @@ export const acquisitionApi = {
     }),
   jobs: () => list<{ jobs: AcquisitionJob[] }>('jobs'),
   job: (id: string, signal?: AbortSignal) =>
-    request<AcquisitionJob>(`/jobs/${encodeURIComponent(id)}`, { signal }),
+    request<AcquisitionJob>(`/jobs/${encodeURIComponent(id)}?view=workspace`, { signal }),
   reviewEvidence: (jobId: string, index: number) =>
     request<{
       resolution: AcquisitionJob['rows'][number]['review_resolution'] | null;

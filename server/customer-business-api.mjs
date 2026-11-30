@@ -1,6 +1,7 @@
 import { emptyBusinessCounts } from '../src/domain/reply-classification.mjs';
 import { extractAutomaticDemands } from './automatic-demands.mjs';
 import { createHash } from 'node:crypto';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { CustomerBusiness } from './customer-business.mjs';
 import { CustomerBusinessFeishu } from './customer-business-feishu.mjs';
 import { isOriginalT5, ProductKnowledgeFeishu } from './product-knowledge-feishu.mjs';
@@ -143,8 +144,12 @@ export class CustomerBusinessApi {
             model: this.communicationModel,
             isMaintaining: this.isMaintaining,
           });
+          await setImmediate();
+          checkMirrorMaintenance(this.isMaintaining);
           const workspace = state.store.view();
           workspace.tasks = workspace.tasks.filter((task) => task.origin === 'automatic-followup');
+          await setImmediate();
+          checkMirrorMaintenance(this.isMaintaining);
           const customers = await this.loadCustomers();
           checkMirrorMaintenance(this.isMaintaining);
           // Historical communication may outlive a local dossier; retain it in SQLite.
@@ -175,16 +180,22 @@ export class CustomerBusinessApi {
             : null;
           if (this.saveCustomerFields) {
             const byId = new Map(customers.map((lead) => [lead.id, lead]));
-            for (const { id, fields } of customerMirrorFields(customers, workspace, {
+            const updates = customerMirrorFields(customers, workspace, {
               emailValidity: Boolean(state.env.FEISHU_MESSAGES_TABLE_ID?.trim()),
-            })) {
+            });
+            let writes = 0;
+            for (const { id, fields } of updates) {
               checkMirrorMaintenance(this.isMaintaining);
               const changed = Object.fromEntries(
                 Object.entries(fields).filter(
                   ([key, value]) => fieldText(byId.get(id).fields?.[key]) !== fieldText(value),
                 ),
               );
-              if (Object.keys(changed).length) await this.saveCustomerFields(id, changed);
+              if (Object.keys(changed).length) {
+                if (writes++ % 8 === 0) await delay(15);
+                checkMirrorMaintenance(this.isMaintaining);
+                await this.saveCustomerFields(id, changed);
+              }
             }
           }
           await this.syncCustomers?.();

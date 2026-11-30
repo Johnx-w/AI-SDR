@@ -90,6 +90,8 @@ export class MailConversations {
         data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS mailbox_thread_messages_thread ON mailbox_thread_messages(thread_id);
+      CREATE INDEX IF NOT EXISTS mailbox_thread_messages_message_id
+        ON mailbox_thread_messages(json_extract(data,'$.messageId'),thread_id);
       CREATE TABLE IF NOT EXISTS mailbox_thread_links (
         account_key TEXT NOT NULL, external_id TEXT NOT NULL, thread_id TEXT NOT NULL,
         PRIMARY KEY(account_key,external_id)
@@ -104,9 +106,6 @@ export class MailConversations {
     initializeReplyHistory(db);
     initializeThreadSearch(db);
     initializeThreadWorkflow(db);
-    this.db.function('mail_text_fold', { deterministic: true }, (value) =>
-      String(value ?? '').toLowerCase(),
-    );
     this.db
       .exec(`CREATE INDEX IF NOT EXISTS mailbox_thread_order ON mailbox_threads(account_key,json_extract(data,'$.updatedAt') DESC,id);
       CREATE INDEX IF NOT EXISTS mailbox_inbound_thread ON mailbox_reply_headers(thread_id) WHERE direction='inbound';

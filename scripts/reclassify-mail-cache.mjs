@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { classifyInboundReply, incomingClassification } from '../server/communication-rounds.mjs';
 import { initializeReplyHistory } from '../server/mail-reply-history.mjs';
+import { registerMailTextFold } from '../server/mail-thread-page.mjs';
 
 export function reclassifyMailCache(path, apply = false) {
   if (!path || !isAbsolute(path)) throw Error('请指定隔离副本的绝对路径 --db');
@@ -25,7 +26,10 @@ export function reclassifyMailCache(path, apply = false) {
   try {
     db.exec('PRAGMA busy_timeout=10000');
     db.exec(apply ? 'BEGIN IMMEDIATE' : 'BEGIN');
-    if (apply) initializeReplyHistory(db);
+    if (apply) {
+      initializeReplyHistory(db);
+      registerMailTextFold(db);
+    }
     const update =
       apply &&
       db.prepare(

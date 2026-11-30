@@ -2,7 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { WorkspaceProvider } from './app/WorkspaceProvider';
-import { App } from './app/App';
+import { App, loadPageComponent } from './app/App';
 import type { InitialPage } from './app/initialPage';
 import { leadLibrary } from './services/leadLibrary';
 import './theme.css';
@@ -16,17 +16,22 @@ const seed = document.getElementById('initial-page');
 const initial: InitialPage | undefined = seed ? JSON.parse(seed.textContent!) : undefined;
 seed?.remove();
 if (initial?.list) leadLibrary.prime(initial.list.key, initial.list.data, initial.detail);
-const app = (
-  <React.StrictMode>
-    <BrowserRouter>
-      <WorkspaceProvider>
-        <App initial={initial} />
-      </WorkspaceProvider>
-    </BrowserRouter>
-  </React.StrictMode>
-);
-if (initial) ReactDOM.hydrateRoot(root, app);
-else ReactDOM.createRoot(root).render(app);
+async function mount() {
+  // Use the preloaded route on the first render, including hydration of a server-rendered page.
+  const pageComponents = await loadPageComponent(location.pathname).catch(() => undefined);
+  const app = (
+    <React.StrictMode>
+      <BrowserRouter>
+        <WorkspaceProvider>
+          <App initial={initial} pageComponents={pageComponents} />
+        </WorkspaceProvider>
+      </BrowserRouter>
+    </React.StrictMode>
+  );
+  if (initial) ReactDOM.hydrateRoot(root, app);
+  else ReactDOM.createRoot(root).render(app);
+}
+void mount();
 const embedded = document.querySelector<HTMLStyleElement>('style[data-initial-css]');
 if (embedded?.dataset.initialCss) {
   const path = embedded.dataset.initialCss,
