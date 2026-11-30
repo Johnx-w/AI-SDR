@@ -691,7 +691,7 @@ export function InboxThread({
           <p>{t.account}</p>
           {owner && <p className="inbox-contact-owner">负责人 · {owner}</p>}
           {identity && (
-            <Link to={'/inbox?tab=mailboxes&mailboxId=' + encodeURIComponent(identity.id)}>
+            <Link to={'/business?tab=mailboxes&mailboxId=' + encodeURIComponent(identity.id)}>
               邮箱设置 <ArrowUpRight size={13} />
             </Link>
           )}

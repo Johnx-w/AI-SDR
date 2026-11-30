@@ -93,7 +93,7 @@ export function validateInput(input, { requireOutreachConfirmation = false } = {
     throw new ApiError(400, '参数 search_query 不能为空且不能超过 500 字符');
   return { ...target, search_query: input.search_query.trim() };
 }
-async function readJson(request, maximum = maxJsonBytes) {
+export async function readJson(request, maximum = maxJsonBytes) {
   if (!request.headers['content-type']?.startsWith('application/json'))
     throw new ApiError(415, '请使用 application/json');
   const chunks = [];
@@ -1279,8 +1279,8 @@ export function createApp({
       }
       const initialRoute =
         pathname === '/leads' ||
-        (pathname === '/inbox' &&
-          ['campaigns', 'mailboxes'].includes(url.searchParams.get('tab') || 'mailboxes'));
+        (pathname === '/business' &&
+          ['campaigns', 'mailboxes'].includes(url.searchParams.get('tab')));
       if (initialRoute) response.setHeader('Cache-Control', 'private, no-store');
       let rendered = false;
       if (

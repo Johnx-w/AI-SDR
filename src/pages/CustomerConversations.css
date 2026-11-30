@@ -1,0 +1,11 @@
+.main-shell > main.customer-conversations-main {
+  max-width: none;
+  padding: 0;
+}
+
+.customer-conversations-frame {
+  display: block;
+  width: 100%;
+  height: calc(100dvh - 60px);
+  border: 0;
+}

@@ -157,7 +157,7 @@ export function CustomerBusinessSummary({ customerId }: { customerId: string }) 
           : r.source === 'task' && r.kind === 'auto'
             ? '/business?' + new URLSearchParams({ customerId, task: r.id })
             : r.campaign && r.kind !== 'mail'
-              ? '/inbox?' + new URLSearchParams({ tab: 'campaigns', campaignId: r.campaign })
+              ? '/business?' + new URLSearchParams({ tab: 'campaigns', campaignId: r.campaign })
               : null;
     const tone = ['sent', 'completed', 'accepted'].includes(r.state)
       ? 'green'

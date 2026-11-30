@@ -83,7 +83,7 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
   page.setDefaultTimeout(10000);
   const open = async (box) => {
-    await page.goto(base + '/inbox?tab=mailboxes');
+    await page.goto(base + '/business?tab=mailboxes');
     await page
       .locator('.outreach-mailbox-card')
       .filter({ hasText: box.email })

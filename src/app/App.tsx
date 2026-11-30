@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from './WorkspaceProvider';
 import { OutreachCommunication as Communication } from '../pages/OutreachCommunication';
+import { CustomerBusiness } from '../pages/CustomerBusiness';
+import { CustomerConversations } from '../pages/CustomerConversations';
 import { LeadLibrary } from '../pages/LeadLibrary';
 import { overviewApi } from '../services/overview';
 import type { OverviewData } from '../services/overview';
@@ -43,16 +45,14 @@ const ApiConnections = lazy(() =>
 const Automation = lazy(() =>
   import('../pages/Automation').then((module) => ({ default: module.Automation })),
 );
-const CustomerBusiness = lazy(() =>
-  import('../pages/CustomerBusiness').then((module) => ({ default: module.CustomerBusiness })),
-);
+const conversationPreview = import.meta.env.MODE === 'chatwoot-preview';
 
 const nav = [
   { path: '/', name: '运营总览', icon: LayoutDashboard },
   { path: '/automation', name: '获客任务', icon: Zap },
   { path: '/leads', name: '客户库', icon: UsersRound },
-  { path: '/business', name: '跟进任务', icon: ClipboardList },
-  { path: '/inbox', name: '沟通中心', icon: MessageSquare },
+  { path: '/business', name: '跟进计划', icon: ClipboardList },
+  { path: '/inbox', name: conversationPreview ? '客户会话' : '沟通中心', icon: MessageSquare },
   { path: '/materials', name: '素材库', icon: FolderOpen },
   { path: '/settings', name: 'API 连接', icon: Settings2 },
 ];
@@ -214,6 +214,15 @@ export function App({
     };
   }, []);
   const current = nav.find((item) => item.path === location.pathname);
+  const inboxParams = new URLSearchParams(location.search);
+  const inboxTab = inboxParams.get('tab');
+  const movedTab = inboxTab === 'mailboxes' || inboxTab === 'campaigns' || inboxTab === 'sequences';
+  const linkedMail =
+    inboxTab === 'inbox' &&
+    ['thread', 'customerId', 'mailboxId'].some((key) => inboxParams.get(key)) &&
+    inboxParams.get('folder') !== 'review';
+  const showConversationPreview =
+    conversationPreview && current?.path === '/inbox' && !movedTab && !linkedMail;
   const boot = useRef(initial);
   const outreachPages = useRef<Pick<InitialPage, 'outreach'>>({});
   const warmed = useRef(false);
@@ -222,20 +231,21 @@ export function App({
       outreachPages.current = {};
       warmed.current = false;
     }
-    if (warmed.current || !['/', '/leads', '/inbox'].includes(location.pathname)) return;
+    if (warmed.current || !['/', '/leads', '/business'].includes(location.pathname)) return;
     const customerList = library ?? defaultLibrary;
     const pages = outreachPages.current;
     const warm = () => {
       if (warmed.current || document.hidden) return;
       warmed.current = true;
-      const inbox = location.pathname === '/inbox';
-      const tab = new URLSearchParams(location.search).get('tab') || 'mailboxes';
+      const currentPlans =
+        location.pathname === '/business' &&
+        new URLSearchParams(location.search).get('tab') === 'campaigns';
       if (location.pathname !== '/leads' && !customerList.cachedList())
         void customerList
           .list('page=1&q=&market=&grade=&product=&status=', false, true)
           .catch(() => {});
       const viewKey = 'view=current&status=all&q=&page=1&pageSize=20';
-      if (!pages.outreach && !(inbox && tab === 'campaigns'))
+      if (!pages.outreach && !currentPlans)
         void outreachApi<OutreachState>('/state?' + viewKey)
           .then((data) => {
             pages.outreach ??= { ...data, viewKey };
@@ -381,7 +391,7 @@ export function App({
             />
           </div>
         )}
-        <main>
+        <main className={showConversationPreview ? 'customer-conversations-main' : undefined}>
           <Suspense fallback={<p role="status">正在读取页面…</p>}>
             <Routes>
               <Route path="/" element={<Dashboard />} />
@@ -396,12 +406,26 @@ export function App({
                 }
               />
               <Route path="/tasks" element={<Navigate to="/business?tab=tasks" replace />} />
-              <Route path="/business" element={<CustomerBusiness />} />
+              <Route
+                path="/business"
+                element={<CustomerBusiness initial={boot.current} pages={outreachPages.current} />}
+              />
               <Route path="/materials" element={<Materials />} />
-              <Route path="/campaigns" element={<Navigate to="/inbox?tab=campaigns" replace />} />
+              <Route
+                path="/campaigns"
+                element={<Navigate to="/business?tab=campaigns" replace />}
+              />
               <Route
                 path="/inbox"
-                element={<Communication initial={boot.current} pages={outreachPages.current} />}
+                element={
+                  movedTab ? (
+                    <Navigate to={'/business?' + inboxParams} replace />
+                  ) : showConversationPreview ? (
+                    <CustomerConversations />
+                  ) : (
+                    <Communication mailOnly contentOnly={conversationPreview} />
+                  )
+                }
               />
               <Route path="/automation" element={<Automation />} />
               <Route path="/reports" element={<Navigate to="/" replace />} />
