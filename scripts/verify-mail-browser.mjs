@@ -533,7 +533,7 @@ try {
     bodyText: 'What material is ZX-01 made of?',
     occurredAt: new Date().toISOString(),
   });
-  await page.getByRole('link', { name: '沟通中心', exact: true }).click();
+  await page.getByRole('link', { name: '客户会话', exact: true }).click();
   await tab('收件箱').click();
   await page.locator('.inbox-sync-footer').getByRole('button', { name: '同步邮件' }).click();
   await page
