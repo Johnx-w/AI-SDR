@@ -7,7 +7,7 @@ import { LeadLibraryClient } from './services/leadLibrary';
 import { LeadLibrary } from './pages/LeadLibrary';
 import { OutreachCommunication } from './pages/OutreachCommunication';
 
-const serverPages = { LeadLibrary, Communication: OutreachCommunication };
+const serverPages = { '/leads': LeadLibrary, '/inbox': OutreachCommunication };
 
 export function renderPage(path: string, initial: InitialPage) {
   const library = new LeadLibraryClient();

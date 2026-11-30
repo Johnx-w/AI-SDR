@@ -165,7 +165,7 @@ export function MailReplyComposer({
     savedKey.current = contentKey(value);
     contentRef.current = value;
     setContent(value);
-    setEditorHtml(value.bodyHtml);
+    setEditorHtml(value.bodyHtml || plainTextHtml(value.bodyText));
     setEditorReset((n) => n + 1);
     setProvenance(draft.provenance);
     setSaveState('saved');

@@ -383,13 +383,17 @@ export class LeadLibrary {
     return this.localDetail(id);
   }
 
-  localDetail(id) {
+  localDetail(id, { withMetadata = true } = {}) {
     this.assertOpen();
     const row = this.db
       .prepare('SELECT detail,version FROM lead_library_customers WHERE scope=? AND record_id=?')
       .get(this.scope, id);
     if (!row) throw fail(404, '客户不存在，请刷新客户库');
-    return { lead: JSON.parse(row.detail), version: row.version, ...this.metadata() };
+    return {
+      lead: JSON.parse(row.detail),
+      version: row.version,
+      ...(withMetadata ? this.metadata() : {}),
+    };
   }
 
   upsert(patch, { mirror } = {}) {

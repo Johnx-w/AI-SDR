@@ -1,6 +1,6 @@
 import { siteAllowsProduct } from '../domain/mail-site.mjs';
 import { SectionWorkspace } from '../components/SectionWorkspace';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { InitialPage } from '../app/initialPage';
@@ -38,7 +38,6 @@ import { MailKnowledgeScope } from '../components/MailKnowledgeScope';
 import { siteBrand } from '../domain/mail-site.mjs';
 import { deliveryGroup, deliveryGroupLabels } from '../domain/outreach-status.mjs';
 import type { MailSignatureDesign } from '../domain/mail-signature.mjs';
-import { SearchableLocation } from '../components/SearchableLocation';
 import { countryFor, outreachMarkets } from '../domain/country-catalog';
 import { Badge, Empty, Modal } from '../components/ui';
 import { outreachApi } from '../outreachApi';
@@ -52,6 +51,12 @@ import type {
   OutreachState,
 } from '../outreachApi';
 import '../outreach.css';
+
+const SearchableLocation = lazy(() =>
+  import('../components/SearchableLocation').then(({ SearchableLocation }) => ({
+    default: SearchableLocation,
+  })),
+);
 
 type Tab = 'mailboxes' | 'campaigns' | 'inbox' | 'sequences';
 type MailboxInput = Omit<
@@ -905,14 +910,16 @@ function CampaignEditor({
           </label>
           <div className="outreach-full outreach-market-field">
             <label htmlFor="campaign-markets">目标市场</label>
-            <SearchableLocation
-              id="campaign-markets"
-              label="目标市场"
-              multiple
-              options={outreachMarkets}
-              value={markets}
-              onChange={setMarkets}
-            />
+            <Suspense fallback={<span role="status">正在读取国家选项…</span>}>
+              <SearchableLocation
+                id="campaign-markets"
+                label="目标市场"
+                multiple
+                options={outreachMarkets}
+                value={markets}
+                onChange={setMarkets}
+              />
+            </Suspense>
             <small>可多选获客范围内的国家，支持搜索国家名称或代码。留空表示全部市场。</small>
           </div>
         </div>

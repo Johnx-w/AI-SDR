@@ -114,6 +114,12 @@ test('计划与执行摘要不携带历史明细，完整接口和原始数据�
       result: 'inserted',
       domain: `company${index}.example`,
       handoff: { evidence: 'x'.repeat(10000) },
+      assessment: {
+        grade: index % 2 ? 'A' : 'B',
+        score: 50,
+        status: 'assessed',
+        facts: ['saved evidence'],
+      },
     })),
     queue: [],
     seen: [],
@@ -160,6 +166,17 @@ test('计划与执行摘要不携带历史明细，完整接口和原始数据�
     assert.equal(compressed.headers.get('content-encoding'), 'br');
     assert.match(compressed.headers.get('vary') || '', /Accept-Encoding/i);
     assert.deepEqual(await compressed.json(), detail);
+    const workspace = await (await fetch(location + '?view=workspace')).json();
+    assert.equal(workspace.rows.length, detail.rows.length);
+    assert.deepEqual(
+      workspace.rows.map(({ domain }) => domain),
+      detail.rows.map(({ domain }) => domain),
+    );
+    assert.deepEqual(workspace.rows[0].assessment, { grade: 'B', score: 50, status: 'assessed' });
+    assert.deepEqual(workspace.rows[199].assessment, { grade: 'A', score: 50, status: 'assessed' });
+    assert.deepEqual(detail.rows[0].assessment.facts, ['saved evidence']);
+    assert.deepEqual(workspace.searchStats, detail.searchStats);
+    assert.equal((await fetch(base + '/jobs/missing?view=workspace')).status, 404);
   } finally {
     await new Promise((resolve) => app.close(resolve));
     rmSync(folder, { recursive: true, force: true });

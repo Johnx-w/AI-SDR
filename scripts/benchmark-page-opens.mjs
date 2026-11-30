@@ -8,6 +8,14 @@ import { createApp } from '../server/app.mjs';
 import { LeadLibrary } from '../server/lead-library.mjs';
 import { CustomerBusiness } from '../server/customer-business.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
+import {
+  benchmarkBackgroundMirror,
+  benchmarkSubpages,
+  seedSubpages,
+} from './benchmark-subpages.mjs';
+
+const mirror = process.argv.includes('--mirror-probe');
+const matrix = process.argv.includes('--matrix') || mirror;
 
 const folder = await mkdtemp(join(tmpdir(), 'shadeflow-page-opens-'));
 const env = {
@@ -41,13 +49,13 @@ const mailbox = {
   dailyLimit: 50,
   intervalSeconds: 60,
 };
+const accounts = matrix
+  ? [mailbox, { ...mailbox, id: 'bench-second', email: 'second@bench.example' }]
+  : [mailbox];
 const service = new OutreachService({
   mailboxes: {
-    list: () => [mailbox],
-    get: (id) => {
-      assert.equal(id, mailbox.id);
-      return mailbox;
-    },
+    list: () => accounts,
+    get: (id) => accounts.find((account) => account.id === id),
   },
   customers: () => [],
   acquisitionSources: () => [],
@@ -100,6 +108,8 @@ try {
       mode: 'production',
       scope: service.getScope(),
       followUpEnabled: true,
+      mailboxIds: [mailbox.id],
+      filters: { markets: [], grades: [], products: [], categories: [] },
       customerIds: Array.from({ length: 120 }, (_, number) => `buyer-${number}`),
       productScopes: [{ evidence: 'x'.repeat(2000) }],
       createdAt: '2026-01-01T00:00:00Z',
@@ -154,10 +164,18 @@ try {
       });
     }
   });
+  if (matrix)
+    Object.assign(env, {
+      BATCH_DB_PATH: join(folder, 'jobs.sqlite'),
+      SCHEDULE_DB_PATH: join(folder, 'schedules.sqlite'),
+      PRODUCT_KNOWLEDGE_DB_PATH: join(folder, 'materials.sqlite'),
+    });
+  const threadIds = matrix ? seedSubpages(env, service, accounts) : [];
   app = createApp({ env, fetchImpl: offline, outreachServiceFactory: () => service });
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.address().port}`;
   const legacy = process.argv.includes('--legacy');
+  if (mirror) await benchmarkBackgroundMirror(base);
   if (process.argv.includes('--background')) {
     service.conversations.importDeliveries();
     const probe = base + '/api/health';
@@ -174,7 +192,7 @@ try {
     console.log('后台追信期间 /api/health', JSON.stringify({ readMs, tickMs }));
     if (!legacy) assert.ok(readMs <= 800, `后台任务期间 HTTP 读取耗时 ${readMs} ms（目标 800 ms）`);
   }
-  for (const [name, path, check] of [
+  const apiCases = [
     [
       '运营总览',
       '/overview',
@@ -245,7 +263,8 @@ try {
       '/outreach/reply-history?kind=reply&page=30',
       (data) => data.page === 30 && data.total === 1069 && data.items.length === 25,
     ],
-  ]) {
+  ];
+  for (const [name, path, check] of matrix ? [] : apiCases) {
     const times = [];
     let bytes;
     for (let iteration = 0; iteration < 7; iteration++) {
@@ -263,12 +282,17 @@ try {
     }
     console.log(name, JSON.stringify({ ...samples(times), bytes }));
   }
-  if (process.env.PLAYWRIGHT_MODULE) {
-    const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
+  if ((matrix || process.env.PLAYWRIGHT_MODULE) && !mirror) {
+    const { chromium } = process.env.PLAYWRIGHT_MODULE
+      ? await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
+      : await import('playwright-core');
     browser = await chromium.launch({
       headless: true,
       executablePath: process.env.MAIL_BROWSER_PATH,
     });
+  }
+  if (matrix && !mirror) await benchmarkSubpages({ browser, base, threadIds });
+  else if (browser) {
     const context = await browser.newContext();
     const page = await context.newPage();
     const pageErrors = [];

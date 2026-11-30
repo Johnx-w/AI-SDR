@@ -292,6 +292,7 @@ try {
   await row.getByText('更多', { exact: true }).click();
   await row.getByRole('button', { name: '编辑', exact: true }).click();
   const selections = page.locator('.outreach-market-field .geo__multi-value__label');
+  await marketInput.waitFor();
   assert.deepEqual(await selections.allTextContents(), ['德国.Germany', '澳大利亚.Australia']);
   await marketInput.focus();
   await marketInput.press('Backspace');

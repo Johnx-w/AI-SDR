@@ -85,6 +85,57 @@ function fixture(t) {
   return { remote, open };
 }
 
+test('本地档案内部按客户读取，跳过全库镜像状态汇总', async (t) => {
+  const { open } = fixture(t);
+  const { archive, library } = open();
+  for (const id of ['north', 'south'])
+    library.upsert(
+      mapFeishuRecord({
+        record_id: id,
+        fields: { 公司名称: id, 企业官网: 'https://' + id + '.example' },
+      }),
+    );
+  const mirrorStatus = t.mock.method(library, 'mirrorStatus');
+  for (const id of ['north', 'south']) {
+    const record = await archive.record(id);
+    assert.equal(record.record_id, id);
+    assert.equal(record.fields.公司名称, id);
+  }
+  await assert.rejects(archive.record('missing'), { status: 404 });
+  assert.equal(mirrorStatus.mock.callCount(), 0);
+  assert.equal(library.localDetail('north').sync.pendingWrites, 0);
+  assert.equal(mirrorStatus.mock.callCount(), 1);
+});
+
+test('飞书不可用时批量重试让出事件循环并保存每条待同步记录', async (t) => {
+  const { remote, open } = fixture(t);
+  const { archive } = open();
+  for (let i = 0; i < 20; i++)
+    await archive.write(
+      'insert',
+      { ...fields, 企业官网: `https://fixture-${i}.example/` },
+      null,
+      'fixture-' + i,
+    );
+  const firstRetry = Promise.withResolvers();
+  const retries = t.mock.method(remote, 'fields', async () => {
+    firstRetry.resolve();
+    throw new Error('offline');
+  });
+  const waiting = firstRetry.promise.then(
+    () => new Promise((resolve) => setImmediate(() => resolve(retries.mock.callCount()))),
+  );
+  const sync = archive.sync();
+  assert.ok((await waiting) < 20);
+  await sync;
+  assert.equal(retries.mock.callCount(), 20);
+  assert.equal(
+    archive.entries().filter((row) => row.error && row.revision > row.syncedRevision).length,
+    20,
+  );
+  assert.equal(remote.writes, 0);
+});
+
 test('维护完成当前客户读回后让出，剩余客户持久化并可恢复，不重复新增', async (t) => {
   const { remote, open } = fixture(t);
   let maintaining = false;

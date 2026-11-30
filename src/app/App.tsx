@@ -29,29 +29,44 @@ import { OverviewReminders } from '../components/OverviewReminders';
 import type { InitialPage } from './initialPage';
 import { leadLibrary as defaultLibrary, type LeadLibraryClient } from '../services/leadLibrary';
 import { outreachApi, type OutreachState } from '../outreachApi';
-const Communication = lazy(() =>
-  import('../pages/OutreachCommunication').then((module) => ({
-    default: module.OutreachCommunication,
-  })),
-);
-const LeadLibrary = lazy(() =>
-  import('../pages/LeadLibrary').then((module) => ({ default: module.LeadLibrary })),
-);
-const Dashboard = lazy(() =>
-  import('../pages/Dashboard').then((module) => ({ default: module.Dashboard })),
-);
-const Materials = lazy(() =>
-  import('../pages/ProductKnowledge').then((module) => ({ default: module.ProductKnowledgePage })),
-);
-const ApiConnections = lazy(() =>
-  import('../pages/ApiConnections').then((module) => ({ default: module.ApiConnections })),
-);
-const Automation = lazy(() =>
-  import('../pages/Automation').then((module) => ({ default: module.Automation })),
-);
-const CustomerBusiness = lazy(() =>
-  import('../pages/CustomerBusiness').then((module) => ({ default: module.CustomerBusiness })),
-);
+const routeLoaders = {
+  '/': () => import('../pages/Dashboard').then(({ Dashboard }) => ({ default: Dashboard })),
+  '/automation': () =>
+    import('../pages/Automation').then(({ Automation }) => ({ default: Automation })),
+  '/leads': () =>
+    import('../pages/LeadLibrary').then(({ LeadLibrary }) => ({ default: LeadLibrary })),
+  '/business': () =>
+    import('../pages/CustomerBusiness').then(({ CustomerBusiness }) => ({
+      default: CustomerBusiness,
+    })),
+  '/inbox': () =>
+    import('../pages/OutreachCommunication').then(({ OutreachCommunication }) => ({
+      default: OutreachCommunication,
+    })),
+  '/materials': () =>
+    import('../pages/ProductKnowledge').then(({ ProductKnowledgePage }) => ({
+      default: ProductKnowledgePage,
+    })),
+  '/settings': () =>
+    import('../pages/ApiConnections').then(({ ApiConnections }) => ({ default: ApiConnections })),
+};
+type PageComponents = {
+  [Path in keyof typeof routeLoaders]?: Awaited<ReturnType<(typeof routeLoaders)[Path]>>['default'];
+};
+
+export async function loadPageComponent(path: string): Promise<PageComponents | undefined> {
+  if (!Object.hasOwn(routeLoaders, path)) return;
+  const { default: Page } = await routeLoaders[path as keyof typeof routeLoaders]();
+  return { [path]: Page };
+}
+
+const LazyDashboard = lazy(routeLoaders['/']);
+const LazyAutomation = lazy(routeLoaders['/automation']);
+const LazyLeadLibrary = lazy(routeLoaders['/leads']);
+const LazyCustomerBusiness = lazy(routeLoaders['/business']);
+const LazyCommunication = lazy(routeLoaders['/inbox']);
+const LazyMaterials = lazy(routeLoaders['/materials']);
+const LazyApiConnections = lazy(routeLoaders['/settings']);
 
 const nav = [
   { path: '/', name: '运营总览', icon: LayoutDashboard },
@@ -136,13 +151,15 @@ export function App({
 }: {
   library?: LeadLibraryClient;
   initial?: InitialPage;
-  pageComponents?: {
-    Communication?: typeof import('../pages/OutreachCommunication').OutreachCommunication;
-    LeadLibrary?: typeof import('../pages/LeadLibrary').LeadLibrary;
-  };
+  pageComponents?: PageComponents;
 } = {}) {
-  const LeadPage = pageComponents?.LeadLibrary ?? LeadLibrary;
-  const CommunicationPage = pageComponents?.Communication ?? Communication;
+  const Dashboard = pageComponents?.['/'] ?? LazyDashboard;
+  const Automation = pageComponents?.['/automation'] ?? LazyAutomation;
+  const LeadPage = pageComponents?.['/leads'] ?? LazyLeadLibrary;
+  const CustomerBusiness = pageComponents?.['/business'] ?? LazyCustomerBusiness;
+  const CommunicationPage = pageComponents?.['/inbox'] ?? LazyCommunication;
+  const Materials = pageComponents?.['/materials'] ?? LazyMaterials;
+  const ApiConnections = pageComponents?.['/settings'] ?? LazyApiConnections;
   const { toast, notify } = useWorkspace();
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {

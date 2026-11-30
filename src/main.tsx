@@ -2,7 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { WorkspaceProvider } from './app/WorkspaceProvider';
-import { App } from './app/App';
+import { App, loadPageComponent } from './app/App';
 import type { InitialPage } from './app/initialPage';
 import { leadLibrary } from './services/leadLibrary';
 import './theme.css';
@@ -17,14 +17,8 @@ const initial: InitialPage | undefined = seed ? JSON.parse(seed.textContent!) : 
 seed?.remove();
 if (initial?.list) leadLibrary.prime(initial.list.key, initial.list.data, initial.detail);
 async function mount() {
-  // A direct inbox open can use the preloaded module on the first React render.
-  const pageComponents =
-    !initial && location.pathname === '/inbox'
-      ? await import('./pages/OutreachCommunication').then(
-          ({ OutreachCommunication }) => ({ Communication: OutreachCommunication }),
-          () => undefined,
-        )
-      : undefined;
+  // Use the preloaded route on the first render, including hydration of a server-rendered page.
+  const pageComponents = await loadPageComponent(location.pathname).catch(() => undefined);
   const app = (
     <React.StrictMode>
       <BrowserRouter>

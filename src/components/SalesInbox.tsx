@@ -145,6 +145,7 @@ export function SalesInbox({
 }) {
   const queueCount = review ? reviewCount : undefined;
   const [query, setQuery] = useState(initialQuery);
+  const loadedQuery = useRef(initialQuery);
   const unread = view === 'unread';
   const hasReply = view === 'hasReply';
   const folder = view === 'later' || view === 'done' ? view : undefined;
@@ -268,6 +269,7 @@ export function SalesInbox({
               return;
             }
             setList(value);
+            loadedQuery.current = query;
             const retained =
               !review && loadedFilter.current === filterKey
                 ? selected.current
@@ -285,7 +287,7 @@ export function SalesInbox({
             if (!controller.signal.aborted) setLoading(false);
           });
       },
-      query ? 250 : 0,
+      query && query !== loadedQuery.current ? 100 : 0,
     );
     return () => {
       window.clearTimeout(timeout);

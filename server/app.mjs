@@ -1094,8 +1094,16 @@ export function createApp({
             const job = manager.create(input, request.headers['idempotency-key']);
             return json(response, 202, reviewJob(job));
           }
-          if (suffix.length === 1 && request.method === 'GET')
-            return await pageJson(response, 200, reviewJob(manager.get(suffix[0])));
+          if (suffix.length === 1 && request.method === 'GET') {
+            const detail = reviewJob(manager.get(suffix[0]));
+            if (url.searchParams.get('view') === 'workspace')
+              detail.rows = detail.rows.map((row) => {
+                if (!row.assessment) return row;
+                const { grade, score, status } = row.assessment;
+                return { ...row, assessment: { grade, score, status } };
+              });
+            return await pageJson(response, 200, detail);
+          }
           if (
             suffix.length === 2 &&
             suffix[1] === 'auto-first-touch' &&
