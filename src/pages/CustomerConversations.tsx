@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useMailAccess } from '../services/mailAccess';
 import './CustomerConversations.css';
 
 const home = '/app/accounts/1/dashboard';
@@ -14,6 +15,19 @@ function validRoute(value: unknown): value is string {
 }
 
 export function CustomerConversations() {
+  const { access, error } = useMailAccess();
+  if (error) return <p role="alert">{error}</p>;
+  if (!access) return <p role="status">正在读取会话权限…</p>;
+  if (!access.account)
+    return (
+      <p>
+        已退出本地预览。 <Link to="/roles">前往角色权限</Link>
+      </p>
+    );
+  return <ConversationFrame />;
+}
+
+function ConversationFrame() {
   const [params, setParams] = useSearchParams();
   const frame = useRef<HTMLIFrameElement>(null);
   const desk = params.get('desk');

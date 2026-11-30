@@ -38,8 +38,24 @@ const edits = {
   });`,
     );
   },
-  'components-next/sidebar/Sidebar.vue': (code) =>
-    replace(
+  'components-next/sidebar/Sidebar.vue': (code) => {
+    const brand = code.indexOf('      <div\n        class="flex gap-2 items-center min-w-0"');
+    const actions = code.indexOf('      <div\n        class="flex gap-2 min-w-0"');
+    const footer = code.indexOf('    <section\n      class="flex relative flex-col flex-shrink-0');
+    const resize = code.indexOf('    <!-- Resize Handle (desktop only) -->');
+    if (brand < 0 || actions <= brand || footer <= actions || resize <= footer)
+      throw new Error('Pinned Chatwoot sidebar changed');
+    code = code.slice(0, brand) + code.slice(actions, footer) + code.slice(resize);
+    code = code.replace(
+      /^import (Logo|SidebarAccountSwitcher|SidebarProfileMenu|SidebarChangelogCard|SidebarChangelogButton) from .*;\n/gm,
+      '',
+    );
+    code = replace(
+      code,
+      'class="bg-n-background flex flex-col text-sm',
+      'class="shadeflow-conversation-sidebar flex flex-col text-sm',
+    );
+    return replace(
       code,
       '  ];\n});\n</script>',
       `  ].filter(item => !['Captain', 'Calls', 'Reports', 'Campaigns', 'Portals'].includes(item.name))
@@ -49,14 +65,56 @@ const edits = {
       : item);
 });
 </script>`,
-    ),
+    );
+  },
   'App.vue': (code) =>
     replace(
       code,
       code.slice(code.indexOf('      vueActionCable.init('), code.indexOf('\n    },\n  },\n};')),
       '',
     ),
+  'components/widgets/conversation/MessagesView.vue': (code) => {
+    code = replace(
+      code,
+      '    replyWindowBannerMessage() {',
+      `    replyWindowBannerMessage() {
+      if (this.isAnEmailChannel) {
+        return this.currentChat.additional_attributes?.email_reply_disabled_reason || '此邮箱当前不可回复';
+      }`,
+    );
+    return replace(
+      code,
+      '    replyWindowLink() {',
+      "    replyWindowLink() {\n      if (this.isAnEmailChannel) return '';",
+    );
+  },
   'components/widgets/conversation/ReplyBox.vue': (code) => {
+    code = replace(
+      code,
+      "import ReplyEmailHead from './ReplyEmailHead.vue';",
+      "import ReplyEmailHead from './ReplyEmailHead.vue';\nimport MessageFormatter from 'shared/helpers/MessageFormatter';",
+    );
+    code = replace(
+      code,
+      '      if (this.isAnEmailChannel && !this.isPrivate) {',
+      `      if (this.isAnEmailChannel && !this.isPrivate) {
+        if (this.currentChat.additional_attributes?.email_reply) {
+          messagePayload.emailHtmlContent = new MessageFormatter(messageWithQuote).formatMessage();
+        }`,
+    );
+    code = replace(
+      code,
+      '<ReplyEmailHead\n          v-if="showReplyHead && isDefaultEditorMode"',
+      `<div
+          v-if="showReplyHead && isDefaultEditorMode && currentChat.additional_attributes?.email_reply"
+          class="px-4 py-2 text-sm text-n-slate-11"
+        >
+          <div>收件人 {{ currentChat.additional_attributes.email_reply.to }}</div>
+          <div>主题 {{ currentChat.additional_attributes.email_reply.subject }}</div>
+        </div>
+        <ReplyEmailHead
+          v-else-if="showReplyHead && isDefaultEditorMode"`,
+    );
     code = replace(
       code,
       "import ReplyBoxBanner from './ReplyBoxBanner.vue';",

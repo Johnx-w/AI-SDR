@@ -8,13 +8,19 @@ import { createApp } from '../server/app.mjs';
 import { OutreachMailboxes } from '../server/outreach-mailboxes.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
 import { createChatwootPreview } from './chatwoot-preview-api.mjs';
+import { createPreviewEmailReplies } from './chatwoot-preview-email-replies.mjs';
+import { readChatwootPreviewMail } from './chatwoot-preview-mail.mjs';
 
 const host = '127.0.0.1';
 const port = Number(process.env.CHATWOOT_PREVIEW_PORT || 14572);
-const dist = resolve('node_modules/.cache/chatwoot-preview');
+const origin = `http://${host}:${port}`;
+const dist = resolve(process.env.CHATWOOT_PREVIEW_DIST || 'node_modules/.cache/chatwoot-preview');
 if (!existsSync(join(dist, 'chatwoot-preview/index.html'))) {
   throw new Error('请先用 scripts/build-chatwoot-preview.sh 构建固定版本的本地会话工作区。');
 }
+const emailAccount = process.env.CHATWOOT_PREVIEW_MAIL_ACCOUNT?.trim();
+const email = emailAccount ? await readChatwootPreviewMail(emailAccount) : null;
+const emailReplies = email ? null : await createPreviewEmailReplies();
 const directory = mkdtempSync(join(tmpdir(), 'shadeflow-chatwoot-'));
 const denied = () => {
   throw new Error('本地预览已隔离外部连接');
@@ -99,16 +105,93 @@ const app = createApp({
   localMailInspection: { sync: denied },
 });
 const application = app.listeners('request')[0];
-const chatwoot = createChatwootPreview();
+const grants = {
+  'preview-agent': { role: 'agent', mailboxes: ['preview-mail-17', 'preview-mail-18'] },
+  'preview-reader': { role: 'viewer', mailboxes: ['preview-mail-17'] },
+  'preview-denied': { role: 'viewer', mailboxes: [] },
+};
+const actor = process.env.CHATWOOT_PREVIEW_ACTOR || 'preview-agent';
+if (!Object.hasOwn(grants, actor)) throw new Error('无效的本地预览账号');
+const grant = grants[actor];
+const official = createApp({
+  dist,
+  env: { ...env, SHADEFLOW_MAIL_ACCESS: JSON.stringify(grants) },
+  fetchImpl: denied,
+  outreachServiceFactory: () => emailReplies?.service ?? service,
+});
+const officialHandler = official.listeners('request')[0];
+const sandboxSession = 'chatwoot-preview-signed-out';
+const chatwoot = createChatwootPreview({
+  email,
+  emailReplies: emailReplies && {
+    ...emailReplies,
+    inboxes: emailReplies.inboxes.map((inbox) => ({
+      ...inbox,
+      authorized: grant.mailboxes.includes(`preview-mail-${inbox.channel.id}`),
+    })),
+  },
+  canReplyToEmail: grant.role === 'agent',
+  origin,
+  officialMail: async (path, method = 'GET', body) => {
+    const response = await fetch(`${upstream}/api/v1/outreach/conversations${path}`, {
+      method,
+      ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    });
+    const result = await response.json();
+    if (!response.ok)
+      throw Object.assign(new Error(result.message || result.error), { status: response.status });
+    return result;
+  },
+});
 const api = createServer((request, response) => {
-  if (request.url.startsWith('/chatwoot-preview/api/')) {
+  const path = new URL(request.url, origin).pathname;
+  const signedOut = request.headers.cookie?.split(/;\s*/).includes(`${sandboxSession}=1`);
+  delete request.headers['x-shadeflow-account'];
+  if (!signedOut) request.headers['x-shadeflow-account'] = actor;
+  if (path.startsWith('/chatwoot-preview/api/')) {
+    const { host: requestHost, origin: requestOrigin, 'sec-fetch-site': site } = request.headers;
+    if (
+      requestHost !== `${host}:${port}` ||
+      (requestOrigin && requestOrigin !== origin) ||
+      site === 'cross-site' ||
+      site === 'same-site'
+    ) {
+      response.writeHead(403, { 'Cache-Control': 'no-store' }).end();
+      return;
+    }
+    const sessionAction = path.match(
+      /^\/chatwoot-preview\/api\/v1\/profile\/(logout|session)$/,
+    )?.[1];
+    if (sessionAction && request.method === 'POST') {
+      response
+        .writeHead(204, {
+          'Cache-Control': 'no-store',
+          'Set-Cookie': `${sandboxSession}=${sessionAction === 'logout' ? '1' : '; Max-Age=0'}; Path=/; HttpOnly; SameSite=Strict`,
+        })
+        .end();
+      return;
+    }
+    if (signedOut) {
+      response
+        .writeHead(401, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
+        .end('{"error":"请重新进入本地预览"}');
+      return;
+    }
     void chatwoot(request, response);
+  } else if (
+    path === '/api/v1/mail-access' ||
+    /^\/api\/v1\/outreach\/conversations(?:\/|$)/.test(path)
+  ) {
+    void officialHandler(request, response);
   } else {
     void application(request, response);
   }
 });
 await new Promise((done) => api.listen(0, host, done));
-api.on('close', () => app.emit('close'));
+api.on('close', () => {
+  app.emit('close');
+  official.emit('close');
+});
 const upstream = `http://${host}:${api.address().port}`;
 const vite = await createVite({
   configFile: false,
@@ -118,8 +201,12 @@ const vite = await createVite({
   server: {
     host,
     port,
+    cors: email ? false : undefined,
     strictPort: true,
-    proxy: { '/api': upstream, '/chatwoot-preview/': upstream },
+    proxy: {
+      '/api': upstream,
+      '/chatwoot-preview/': { target: upstream, changeOrigin: false },
+    },
   },
 });
 await vite.listen();
@@ -128,5 +215,6 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, async () => {
     await vite.close();
     api.close();
+    await emailReplies?.close();
   });
 }

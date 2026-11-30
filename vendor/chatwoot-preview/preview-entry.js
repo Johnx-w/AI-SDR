@@ -17,5 +17,17 @@ window.globalConfig = {
   IS_ENTERPRISE: false,
 };
 window.browserConfig = {};
+if (new URLSearchParams(location.search).has('profile'))
+  document.documentElement.dataset.shadeflowProfile = 'true';
+if (
+  window.parent !== window &&
+  document.referrer &&
+  new URL(document.referrer).origin === location.origin
+) {
+  const surface = window.parent
+    .getComputedStyle(window.parent.document.documentElement)
+    .getPropertyValue('--color-surface-muted');
+  document.documentElement.style.setProperty('--shadeflow-sidebar-background', surface);
+}
 
 await import('./app/javascript/entrypoints/dashboard.js');

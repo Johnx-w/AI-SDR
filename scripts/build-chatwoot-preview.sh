@@ -7,7 +7,7 @@ source_dir="$(cd "$source_dir" && pwd)"
 ref=f4a557e92b461634de7c7a241ceb479ad672bf22
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
-target="$project/node_modules/.cache/chatwoot-preview"
+target="${CHATWOOT_PREVIEW_DIST:-$project/node_modules/.cache/chatwoot-preview}"
 
 git -C "$source_dir" archive "$ref" | tar -x -C "$work"
 ln -s "$source_dir/node_modules" "$work/node_modules"

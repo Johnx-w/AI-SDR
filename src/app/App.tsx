@@ -17,15 +17,17 @@ import {
   Menu,
   Search,
   Settings2,
+  ShieldCheck,
   Sparkles,
   UsersRound,
   X,
   Zap,
 } from 'lucide-react';
 import { useWorkspace } from './WorkspaceProvider';
-import { OutreachCommunication as Communication } from '../pages/OutreachCommunication';
 import { CustomerBusiness } from '../pages/CustomerBusiness';
 import { CustomerConversations } from '../pages/CustomerConversations';
+import { MailConversationsPage } from '../pages/MailConversationsPage';
+import { RolePermissions } from '../pages/RolePermissions';
 import { LeadLibrary } from '../pages/LeadLibrary';
 import { overviewApi } from '../services/overview';
 import type { OverviewData } from '../services/overview';
@@ -52,9 +54,10 @@ const nav = [
   { path: '/automation', name: '获客任务', icon: Zap },
   { path: '/leads', name: '客户库', icon: UsersRound },
   { path: '/business', name: '跟进计划', icon: ClipboardList },
-  { path: '/inbox', name: conversationPreview ? '客户会话' : '沟通中心', icon: MessageSquare },
+  { path: '/inbox', name: '客户会话', icon: MessageSquare },
   { path: '/materials', name: '素材库', icon: FolderOpen },
   { path: '/settings', name: 'API 连接', icon: Settings2 },
+  { path: '/roles', name: '角色权限', icon: ShieldCheck },
 ];
 function WorkspaceNavigation({ onNavigate }: { onNavigate: () => void }) {
   const [hint, setHint] = useState<{ name: string; left: number; top: number } | null>(null);
@@ -217,12 +220,12 @@ export function App({
   const inboxParams = new URLSearchParams(location.search);
   const inboxTab = inboxParams.get('tab');
   const movedTab = inboxTab === 'mailboxes' || inboxTab === 'campaigns' || inboxTab === 'sequences';
-  const linkedMail =
-    inboxTab === 'inbox' &&
-    ['thread', 'customerId', 'mailboxId'].some((key) => inboxParams.get(key)) &&
-    inboxParams.get('folder') !== 'review';
   const showConversationPreview =
-    conversationPreview && current?.path === '/inbox' && !movedTab && !linkedMail;
+    conversationPreview &&
+    current?.path === '/inbox' &&
+    !movedTab &&
+    inboxTab !== 'inbox' &&
+    inboxTab !== 'mail';
   const boot = useRef(initial);
   const outreachPages = useRef<Pick<InitialPage, 'outreach'>>({});
   const warmed = useRef(false);
@@ -336,6 +339,14 @@ export function App({
             <strong>{current?.name || '工作空间'}</strong>
           </div>
           <div className="topbar-right">
+            {conversationPreview && current?.path === '/inbox' && (
+              <NavLink
+                className="btn secondary"
+                to={showConversationPreview ? '/inbox?tab=mail' : '/inbox'}
+              >
+                {showConversationPreview ? '邮箱会话' : '返回全部会话'}
+              </NavLink>
+            )}
             <form
               className="global-search"
               onSubmit={(event) => {
@@ -423,13 +434,14 @@ export function App({
                   ) : showConversationPreview ? (
                     <CustomerConversations />
                   ) : (
-                    <Communication mailOnly contentOnly={conversationPreview} />
+                    <MailConversationsPage preview={conversationPreview} />
                   )
                 }
               />
               <Route path="/automation" element={<Automation />} />
               <Route path="/reports" element={<Navigate to="/" replace />} />
               <Route path="/settings" element={<ApiConnections />} />
+              <Route path="/roles" element={<RolePermissions preview={conversationPreview} />} />
               <Route
                 path="*"
                 element={

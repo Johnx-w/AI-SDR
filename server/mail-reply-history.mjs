@@ -140,7 +140,14 @@ const kinds = new Set([
 const pageSize = 25;
 export function listReplyHistory(
   store,
-  { mailboxId = 'all', kind = 'reply', businessKind = 'all', handling = 'all', page = '1' } = {},
+  {
+    mailboxId = 'all',
+    allowedMailboxIds,
+    kind = 'reply',
+    businessKind = 'all',
+    handling = 'all',
+    page = '1',
+  } = {},
   keyFor,
 ) {
   page = Number(page);
@@ -154,8 +161,12 @@ export function listReplyHistory(
   )
     throw Object.assign(new Error('来信类型或页码无效'), { status: 400 });
   const accounts = store.mailboxes.list(),
-    selected = store.selected(mailboxId);
-  const mailboxes = accounts.map(({ id, email }) => ({ id, email })),
+    selected = store
+      .selected(mailboxId)
+      .filter((box) => !allowedMailboxIds || allowedMailboxIds.has(box.id));
+  const mailboxes = accounts
+      .filter((box) => !allowedMailboxIds || allowedMailboxIds.has(box.id))
+      .map(({ id, email }) => ({ id, email })),
     keys = selected.map(keyFor);
   if (!keys.length)
     return {
