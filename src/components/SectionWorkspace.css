@@ -13,8 +13,10 @@
 .section-nav {
   background: var(--color-surface-muted);
   border-right: 1px solid var(--color-border);
-  padding: 24px 12px;
   min-width: 0;
+}
+.section-nav-scroll {
+  padding: 24px 12px;
 }
 .section-nav-title,
 .section-nav-group button,
@@ -102,6 +104,12 @@
   background: var(--chart-3);
 }
 @media (min-width: 761px) {
+  .section-nav-scroll {
+    position: sticky;
+    top: 0;
+    max-height: 100dvh;
+    overflow-y: auto;
+  }
   .app-shell.workspace-shell .sidebar {
     width: 58px;
     padding: 0 7px;
@@ -172,8 +180,13 @@
     display: block;
   }
   .section-nav {
+    position: sticky;
+    top: 0;
+    z-index: 10;
     border-right: 0;
     border-bottom: 1px solid var(--color-border);
+  }
+  .section-nav-scroll {
     padding: 10px 12px;
   }
   .section-nav-title {
@@ -231,7 +244,7 @@
 .section-workspace.section-compact {
   grid-template-columns: 48px minmax(0, 1fr);
 }
-.section-compact .section-nav {
+.section-compact .section-nav-scroll {
   padding: 16px 6px;
 }
 .section-compact .section-nav-title {
@@ -248,7 +261,7 @@
   .section-materials > .section-content {
     padding: 6px;
   }
-  .section-compact .section-nav {
+  .section-compact .section-nav-scroll {
     padding: 3px 12px;
   }
   .section-compact .section-nav-title {
