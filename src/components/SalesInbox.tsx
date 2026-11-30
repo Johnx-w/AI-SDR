@@ -112,6 +112,7 @@ export function MailSyncSummary({ statuses: syncStatuses }: { statuses: MailboxS
 
 export function SalesInbox({
   mailboxes,
+  mailboxesLoading,
   mailboxId = 'all',
   customerId = '',
   inboundOnly = false,
@@ -127,6 +128,7 @@ export function SalesInbox({
   onExitReview,
 }: {
   mailboxes: OutreachMailbox[];
+  mailboxesLoading: boolean;
   mailboxId?: string;
   customerId?: string;
   inboundOnly?: boolean;
@@ -494,7 +496,9 @@ export function SalesInbox({
                   </option>
                 ))}
                 {mailboxId !== 'all' && !mailboxes.some((box) => box.id === mailboxId) && (
-                  <option value={mailboxId}>邮箱不存在</option>
+                  <option value={mailboxId}>
+                    {mailboxesLoading ? '正在读取邮箱…' : '邮箱不存在'}
+                  </option>
                 )}
               </select>
             )}

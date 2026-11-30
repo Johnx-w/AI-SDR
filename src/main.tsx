@@ -16,17 +16,28 @@ const seed = document.getElementById('initial-page');
 const initial: InitialPage | undefined = seed ? JSON.parse(seed.textContent!) : undefined;
 seed?.remove();
 if (initial?.list) leadLibrary.prime(initial.list.key, initial.list.data, initial.detail);
-const app = (
-  <React.StrictMode>
-    <BrowserRouter>
-      <WorkspaceProvider>
-        <App initial={initial} />
-      </WorkspaceProvider>
-    </BrowserRouter>
-  </React.StrictMode>
-);
-if (initial) ReactDOM.hydrateRoot(root, app);
-else ReactDOM.createRoot(root).render(app);
+async function mount() {
+  // A direct inbox open can use the preloaded module on the first React render.
+  const pageComponents =
+    !initial && location.pathname === '/inbox'
+      ? await import('./pages/OutreachCommunication').then(
+          ({ OutreachCommunication }) => ({ Communication: OutreachCommunication }),
+          () => undefined,
+        )
+      : undefined;
+  const app = (
+    <React.StrictMode>
+      <BrowserRouter>
+        <WorkspaceProvider>
+          <App initial={initial} pageComponents={pageComponents} />
+        </WorkspaceProvider>
+      </BrowserRouter>
+    </React.StrictMode>
+  );
+  if (initial) ReactDOM.hydrateRoot(root, app);
+  else ReactDOM.createRoot(root).render(app);
+}
+void mount();
 const embedded = document.querySelector<HTMLStyleElement>('style[data-initial-css]');
 if (embedded?.dataset.initialCss) {
   const path = embedded.dataset.initialCss,

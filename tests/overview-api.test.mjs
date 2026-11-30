@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withApp } from './helpers/http.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
+import { CustomerBusiness } from '../server/customer-business.mjs';
 
 test('总览HTTP只读聚合真实客户与本地业务，不调用搜索、邮件或飞书', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'overview-customers-'));
@@ -14,14 +15,36 @@ test('总览HTTP只读聚合真实客户与本地业务，不调用搜索、邮�
   const calls = [];
   const env = {
     LEAD_LIBRARY_DB_PATH: join(folder, 'library.sqlite'),
+    CUSTOMER_BUSINESS_DB_PATH: join(folder, 'business.sqlite'),
     FEISHU_APP_ID: 'fixture-app',
     FEISHU_TABLE_ID: 'fixture-table',
     FEISHU_APP_SECRET: 'fixture-secret',
     FEISHU_APP_TOKEN: 'fixture-base',
   };
   seedCustomers(env, [
-    { record_id: 'real-one', fields: { 公司名称: '真实企业', 开发状态: '待开发' } },
+    { record_id: 'real-one', fields: { 公司名称: '已开发企业', 用户评级: 'A' } },
+    { record_id: 'real-two', fields: { 公司名称: '已联系企业', 用户评级: 'B' } },
+    { record_id: 'real-three', fields: { 公司名称: '无沟通企业', 用户评级: 'C' } },
   ]);
+  const store = new CustomerBusiness({
+    path: env.CUSTOMER_BUSINESS_DB_PATH,
+    scope: 'fixture-base/fixture-table',
+  });
+  const updatedAt = '2026-10-24T21:00:00.000Z';
+  for (const customerId of ['real-one', 'real-two']) {
+    store.put('messages', {
+      id: 'first-' + customerId,
+      customerId,
+      updatedAt,
+      direction: 'outbound',
+      deliveryStatus: 'accepted',
+      actualConfirmed: true,
+      classification: 'normal',
+      body: 'first email ' + customerId,
+    });
+  }
+  store.close();
+  const reads = t.mock.method(CustomerBusiness.prototype, 'all');
   await withApp(
     {
       env,
@@ -46,14 +69,33 @@ test('总览HTTP只读聚合真实客户与本地业务，不调用搜索、邮�
       assert.equal(response.status, 200);
       assert.equal(response.headers.get('cache-control'), 'no-store');
       const result = await response.json();
-      assert.equal(result.metrics.companies, 1);
+      assert.equal(result.metrics.companies, 3);
       assert.equal(Object.hasOwn(result.metrics, 'activeDemands'), false);
       assert.equal(Object.hasOwn(result, 'stages'), false);
       assert.equal(result.metrics.dueTasks, 0);
       assert.equal(result.metrics.newCompanies, 0);
       assert.equal(result.asOf, '2026-10-25T02:00:00.000Z');
       assert.equal(result.sources.business.state, 'ready');
+      assert.equal(result.sources.business.updatedAt, updatedAt);
+      assert.deepEqual(
+        result.priority.map((customer) => customer.customerId),
+        ['real-three'],
+      );
       assert.equal(result.coverage.recordedOnly, true);
+      const readCount = reads.mock.calls.filter(
+        ({ arguments: [kind] }) => kind === 'messages',
+      ).length;
+      assert.deepEqual(
+        await (
+          await fetch(root + '/api/v1/overview?period=7d&asOf=2026-10-25T02%3A00%3A00.000Z')
+        ).json(),
+        result,
+      );
+      assert.equal(
+        reads.mock.calls.filter(({ arguments: [kind] }) => kind === 'messages').length,
+        readCount,
+        'repeated overview reads should not load complete message records',
+      );
       assert.equal(calls.length, 0);
       assert.equal((await fetch(root + '/api/v1/overview', { method: 'POST' })).status, 405);
       assert.equal((await fetch(root + '/api/v1/overview?period=all')).status, 400);

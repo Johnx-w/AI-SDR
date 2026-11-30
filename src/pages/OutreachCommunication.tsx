@@ -1302,6 +1302,7 @@ export function OutreachCommunication({
     setSearchParams({ tab: nextTab });
   }
   const requestedFolder = searchParams.get('folder');
+  const canLoadInbox = tab === 'inbox' && requestedFolder !== 'review';
   const inboxView: InboxView =
     requestedFolder === 'later' || requestedFolder === 'done'
       ? requestedFolder
@@ -1904,7 +1905,7 @@ export function OutreachCommunication({
                 </div>
               </header>
             )}
-            {tab === 'inbox' && !state && !loading && refreshButton}
+            {tab === 'inbox' && !canLoadInbox && !state && !loading && refreshButton}
             <InlineError value={error} />
             {notice && (
               <div className="outreach-alert success" role="status">
@@ -1919,13 +1920,13 @@ export function OutreachCommunication({
                 </button>
               </div>
             )}
-            {!state && loading ? (
+            {!canLoadInbox && !state && loading ? (
               <div className="outreach-loading">
                 <LoaderCircle size={22} className="outreach-spin" />
                 正在读取邮箱和计划…
               </div>
             ) : (
-              state && (
+              (state || canLoadInbox) && (
                 <div
                   role="tabpanel"
                   id={`outreach-panel-${tab}`}
@@ -1949,9 +1950,10 @@ export function OutreachCommunication({
                       inboundOnly={searchParams.get('inboundOnly') === '1'}
                       mailboxId={conversationMailboxId}
                       mailboxes={mailboxes}
+                      mailboxesLoading={!state && !error}
                       onMailboxChange={openMailboxConversations}
                       review={searchParams.get('folder') === 'review'}
-                      reviewCount={state.reviewCount}
+                      reviewCount={state?.reviewCount}
                       refreshToken={inboxRefresh}
                       onExitReview={() => setSearchParams({ tab: 'inbox' })}
                     />

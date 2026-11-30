@@ -177,6 +177,21 @@ export class CustomerBusiness {
       .all(this.scope)
       .map(({ data }) => JSON.parse(data));
   }
+  overview() {
+    return {
+      conversations: this.all('conversations'),
+      demands: this.all('demands'),
+      tasks: this.all('tasks'),
+      messages: this.db
+        .prepare(
+          `SELECT data->>'customerId' AS customerId, data->>'updatedAt' AS updatedAt,
+            data->>'capturedAt' AS capturedAt, data->>'createdAt' AS createdAt
+          FROM customer_business_entities WHERE scope=? AND kind='messages' ORDER BY rowid`,
+        )
+        .all(this.scope),
+      customerContexts: this.contexts(),
+    };
+  }
   development(customerId) {
     const { revision } = this.db
       .prepare("SELECT total_changes() || ':' || data_version AS revision FROM pragma_data_version")

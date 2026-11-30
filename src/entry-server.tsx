@@ -4,6 +4,10 @@ import { App } from './app/App';
 import { WorkspaceProvider } from './app/WorkspaceProvider';
 import type { InitialPage } from './app/initialPage';
 import { LeadLibraryClient } from './services/leadLibrary';
+import { LeadLibrary } from './pages/LeadLibrary';
+import { OutreachCommunication } from './pages/OutreachCommunication';
+
+const serverPages = { LeadLibrary, Communication: OutreachCommunication };
 
 export function renderPage(path: string, initial: InitialPage) {
   const library = new LeadLibraryClient();
@@ -11,7 +15,7 @@ export function renderPage(path: string, initial: InitialPage) {
   return renderToString(
     <StaticRouter location={path}>
       <WorkspaceProvider>
-        <App library={library} initial={initial} />
+        <App library={library} initial={initial} pageComponents={serverPages} />
       </WorkspaceProvider>
     </StaticRouter>,
   );

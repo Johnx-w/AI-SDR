@@ -23,14 +23,20 @@ import {
   Zap,
 } from 'lucide-react';
 import { useWorkspace } from './WorkspaceProvider';
-import { OutreachCommunication as Communication } from '../pages/OutreachCommunication';
-import { LeadLibrary } from '../pages/LeadLibrary';
 import { overviewApi } from '../services/overview';
 import type { OverviewData } from '../services/overview';
 import { OverviewReminders } from '../components/OverviewReminders';
 import type { InitialPage } from './initialPage';
 import { leadLibrary as defaultLibrary, type LeadLibraryClient } from '../services/leadLibrary';
 import { outreachApi, type OutreachState } from '../outreachApi';
+const Communication = lazy(() =>
+  import('../pages/OutreachCommunication').then((module) => ({
+    default: module.OutreachCommunication,
+  })),
+);
+const LeadLibrary = lazy(() =>
+  import('../pages/LeadLibrary').then((module) => ({ default: module.LeadLibrary })),
+);
 const Dashboard = lazy(() =>
   import('../pages/Dashboard').then((module) => ({ default: module.Dashboard })),
 );
@@ -126,7 +132,17 @@ function WorkspaceNavigation({ onNavigate }: { onNavigate: () => void }) {
 export function App({
   library,
   initial,
-}: { library?: LeadLibraryClient; initial?: InitialPage } = {}) {
+  pageComponents,
+}: {
+  library?: LeadLibraryClient;
+  initial?: InitialPage;
+  pageComponents?: {
+    Communication?: typeof import('../pages/OutreachCommunication').OutreachCommunication;
+    LeadLibrary?: typeof import('../pages/LeadLibrary').LeadLibrary;
+  };
+} = {}) {
+  const LeadPage = pageComponents?.LeadLibrary ?? LeadLibrary;
+  const CommunicationPage = pageComponents?.Communication ?? Communication;
   const { toast, notify } = useWorkspace();
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -215,6 +231,11 @@ export function App({
   }, []);
   const current = nav.find((item) => item.path === location.pathname);
   const boot = useRef(initial);
+  const initialLocationKey = useRef(location.key);
+  const initialPage = location.key === initialLocationKey.current ? boot.current : undefined;
+  useEffect(() => {
+    if (location.key !== initialLocationKey.current) boot.current = undefined;
+  }, [location.key]);
   const outreachPages = useRef<Pick<InitialPage, 'outreach'>>({});
   const warmed = useRef(false);
   useEffect(() => {
@@ -250,7 +271,6 @@ export function App({
     };
   }, [library, location.pathname, location.search]);
   useEffect(() => {
-    boot.current = undefined;
     document.getElementById('root')?.setAttribute('data-interactive', 'true');
   }, []);
   return (
@@ -388,10 +408,10 @@ export function App({
               <Route
                 path="/leads"
                 element={
-                  <LeadLibrary
+                  <LeadPage
                     library={library}
-                    initialKey={boot.current?.list?.key}
-                    initialDetailId={boot.current?.detail?.lead.id}
+                    initialKey={initialPage?.list?.key}
+                    initialDetailId={initialPage?.detail?.lead.id}
                   />
                 }
               />
@@ -401,7 +421,7 @@ export function App({
               <Route path="/campaigns" element={<Navigate to="/inbox?tab=campaigns" replace />} />
               <Route
                 path="/inbox"
-                element={<Communication initial={boot.current} pages={outreachPages.current} />}
+                element={<CommunicationPage initial={initialPage} pages={outreachPages.current} />}
               />
               <Route path="/automation" element={<Automation />} />
               <Route path="/reports" element={<Navigate to="/" replace />} />
