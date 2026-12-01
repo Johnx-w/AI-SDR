@@ -1,0 +1,104 @@
+export const channels = {
+  whatsapp: {
+    name: 'WhatsApp',
+    mode: 'WhatsApp Business',
+  },
+  facebook: {
+    name: 'Facebook',
+    mode: 'Messenger 公共主页',
+  },
+  linkedin: {
+    name: 'LinkedIn',
+    mode: '合作伙伴消息接入',
+  },
+  x: { name: 'X', mode: 'OAuth 2.0 用户授权' },
+  instagram: {
+    name: 'Instagram',
+    mode: 'Instagram 专业账号',
+  },
+} as const;
+
+export type Channel = keyof typeof channels;
+export const channelIds = Object.keys(channels) as Channel[];
+export const statuses = {
+  open: '待处理',
+  pending: '待跟进',
+  snoozed: '稍后处理',
+  resolved: '已解决',
+} as const;
+export type Status = keyof typeof statuses;
+export type Inbox = {
+  id: string;
+  channel: Channel;
+  name: string;
+  account: string;
+  status?: string;
+  issue?: string;
+};
+
+export type Message = {
+  kind: 'incoming' | 'reply' | 'note';
+  text: string;
+  time: string;
+  author?: string;
+  status?: string;
+};
+export type Conversation = {
+  id: number;
+  inbox: string;
+  name: string;
+  company: string;
+  region: string;
+  handle: string;
+  tone: 'violet' | 'mint' | 'blue' | 'rose' | 'sand';
+  label: string;
+  status: Status;
+  unread: number;
+  activity: number;
+  messages: Message[];
+};
+
+export function isInbox(value: unknown): value is Inbox {
+  const item = value as Partial<Inbox> | null;
+  return Boolean(
+    item &&
+      channelIds.includes(item.channel as Channel) &&
+      [item.id, item.name, item.account].every(
+        (field) => typeof field === 'string' && field.trim(),
+      ) &&
+      (item.issue == null || typeof item.issue === 'string') &&
+      (item.status == null || typeof item.status === 'string'),
+  );
+}
+
+export function isMessageList(value: unknown): value is Message[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item: Partial<Message> | null) =>
+        item &&
+        ['incoming', 'reply', 'note'].includes(item.kind ?? '') &&
+        typeof item.text === 'string' &&
+        typeof item.time === 'string' &&
+        (item.author == null || typeof item.author === 'string') &&
+        (item.status == null || typeof item.status === 'string'),
+    )
+  );
+}
+
+export function isConversation(value: unknown): value is Conversation {
+  const item = value as Partial<Conversation> | null;
+  return Boolean(
+    item &&
+      Number.isSafeInteger(item.id) &&
+      Number(item.id) > 0 &&
+      Number.isFinite(item.activity) &&
+      Number.isSafeInteger(item.unread) &&
+      typeof item.status === 'string' &&
+      Object.hasOwn(statuses, item.status) &&
+      [item.inbox, item.name, item.company, item.region, item.handle, item.tone, item.label].every(
+        (field) => typeof field === 'string',
+      ) &&
+      isMessageList(item.messages),
+  );
+}

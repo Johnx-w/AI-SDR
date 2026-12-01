@@ -19,7 +19,7 @@ test(
     });
     const csv = upload(
       '协会会员.csv',
-      '企业名称,独立官网,经营角色\n南方窗饰,https://south.example.org,零售商\n北方贸易,,进口商',
+      '公司名称,企业官网,类型\n南方窗饰,https://south.example.org,零售商\n北方贸易,,进口商',
     );
     const companies = Array.from({ length: 205 }, (_, i) => ({ name: 'Member ' + (i + 1) }));
     const json = upload('展会参展商.json', JSON.stringify(companies));

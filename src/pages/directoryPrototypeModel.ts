@@ -119,7 +119,7 @@ function validateDirectory(input: unknown, customerFile = false): Directory {
   if (!input || typeof input !== 'object') throw new Error('名录条目格式不正确。');
   const value = input as Record<string, unknown>;
   const id = field(value.id);
-  const name = field(value.name);
+  const name = Object.hasOwn(value, 'name') ? field(value.name) : id;
   const country = field(value.country);
   const selections = Array.isArray(value.products) ? value.products.map(field) : [];
   const permission = value.permission;
@@ -198,8 +198,8 @@ function customerDirectory(records: unknown[], file: FileIdentity): Directory {
     const row = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
     return {
       name: row.company ?? row.name ?? row['企业名称'] ?? row['公司名称'],
-      website: row.website ?? row['独立官网'] ?? row['官网'],
-      role: row.role ?? row['经营角色'],
+      website: row.website ?? row['独立官网'] ?? row['企业官网'] ?? row['官网'],
+      role: row.role ?? row['经营角色'] ?? row['类型'],
     };
   });
   return validateDirectory(

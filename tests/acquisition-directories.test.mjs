@@ -925,6 +925,39 @@ test('前端导入 CSV 和 JSON 预览复用授权校验并拒绝重复编号', 
   );
 });
 
+test('前端读取运行时 sources 格式时，缺可选名称的名录沿用编号', () => {
+  const entries = [
+    { name: 'Australia Blinds', role: 'retailer', website: 'https://au.example.org/' },
+    { name: 'Britain Blinds', role: 'retailer', website: 'https://gb.example.org/' },
+  ];
+  const sources = ['Australia', 'United Kingdom'].map((country, index) => ({
+    id: index ? 'britain-list' : 'australia-list',
+    country,
+    products: ['roller blinds'],
+    roles: ['retailer'],
+    permission: 'approved',
+    permission_reference: 'fixture',
+    enabled: true,
+    budget: 2,
+    entries: [entries[index]],
+  }));
+  assert.deepEqual(
+    parseDirectoryImport('sources.json', JSON.stringify({ sources }), []).map(
+      ({ name, entries }) => ({ name, entries }),
+    ),
+    sources.map(({ id, entries }) => ({ name: id, entries })),
+  );
+  assert.throws(
+    () =>
+      parseDirectoryImport(
+        'sources.json',
+        JSON.stringify({ sources: [{ ...sources[0], name: ' ' }] }),
+        [],
+      ),
+    /名录名称/,
+  );
+});
+
 test('前端按名录编号归集 CSV 条目并按各自授权状态启用', () => {
   const csv = [
     'id,name,country,products,permission,permission_reference,enabled,budget,company,website,role',
