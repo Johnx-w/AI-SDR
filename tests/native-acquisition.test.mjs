@@ -662,6 +662,14 @@ function officialSitesFixture({ webResults, fakeIdentity = false } = {}) {
   };
 }
 
+test('关闭应用时释放已构造但未调用的获客实例', async (t) => {
+  const close = t.mock.fn();
+  await withApp({ nativeImpl: { close } }, async (base) => {
+    assert.equal((await fetch(base + '/api/health')).status, 200);
+  });
+  assert.equal(close.mock.callCount(), 1);
+});
+
 test('运行中补录两家与删除无关待核实记录，自动任务遇到同一企业不重复入库', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'acquisition-live-review-'));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
