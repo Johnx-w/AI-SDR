@@ -88,6 +88,31 @@ test('清洗表从上传、来源 PDF、采用到试运行草稿逐项引用，�
   );
   assert.equal((await request('/' + id, approval, 'PATCH'))[0], 200);
   assert.equal((await request('/' + id, approval, 'PATCH'))[0], 409);
+  const lib = new MaterialLibrary(k, [box]);
+  const catalog = await lib.upload({
+    name: 'brochure.pdf',
+    key: randomUUID(),
+    mode: 'asset_only',
+    bytes: fixture('material-mixed-catalog.pdf'),
+  });
+  lib.edit(catalog.id, {
+    version: lib.get(catalog.id).version,
+    keywords: ['catalogue'],
+    status: 'approved',
+    approvedBy: 'QA',
+  });
+  const original = answerMailQuestion(
+    k,
+    { ...box, knowledgeProductIds: [id, catalog.id] },
+    'Please send the catalogue for 0128.',
+    Date.now(),
+    { forDraft: true },
+  );
+  assert.deepEqual(
+    original.draftSources.map((s) => s.documentId),
+    [catalog.documentId],
+  );
+  assert.equal(original.automatic, false);
   const answer = ask('How wide is 0128?'),
     s = answer.sources[0];
   assert.equal(answer.automatic, true);

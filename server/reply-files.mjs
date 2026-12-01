@@ -20,29 +20,40 @@ export function listReplyFiles(db, input) {
     (ids !== undefined && !validReplyFileIds(ids))
   )
     throw invalid();
-  const params = [];
-  let from = ` FROM product_knowledge p JOIN product_documents d ON d.id=COALESCE(json_extract(p.data,'$.documentIds[0]'),(SELECT id FROM product_documents WHERE product_id=p.id ORDER BY rowid DESC LIMIT 1))`;
-  const conditions = [];
-  if (ids !== undefined) {
-    conditions.push('p.id IN (SELECT value FROM json_each(?))');
-    params.push(JSON.stringify(ids));
-  }
-  if (q.trim()) {
-    conditions.push(
-      "(instr(lower(json_extract(p.data,'$.name')),lower(?))>0 OR instr(lower(json_extract(d.metadata,'$.name')),lower(?))>0)",
-    );
-    params.push(q.trim(), q.trim());
-  }
-  if (conditions.length) from += ' WHERE ' + conditions.join(' AND ');
-  const total = db.prepare('SELECT COUNT(*) n' + from).get(...params).n;
-  const pageSize = 20;
+  const selection = ids === undefined ? '' : ' AND id IN (SELECT value FROM json_each(?))';
+  const filter = q.trim()
+    ? ' AND (instr(lower(name),lower(?))>0 OR instr(lower(filename),lower(?))>0)'
+    : '';
+  const args = [
+    ...(ids === undefined ? [] : [JSON.stringify(ids)]),
+    ...(q.trim() ? [q.trim(), q.trim()] : []),
+  ];
+  const files = `SELECT p.id,json_extract(p.data,'$.name') name,json_extract(d.metadata,'$.name') filename,
+ json_extract(p.data,'$.status') status,json_extract(p.data,'$.effectiveDate') effectiveDate,json_extract(p.data,'$.version') version,json_extract(p.data,'$.updatedAt') updatedAt
+ FROM product_knowledge p JOIN product_documents d ON d.id=COALESCE(json_extract(p.data,'$.documentIds[0]'),(SELECT id FROM product_documents WHERE product_id=p.id ORDER BY rowid DESC LIMIT 1))`;
+  const faqs =
+    "SELECT id,question name,'FAQ' filename,'published' status,NULL effectiveDate,version,updatedAt FROM material_faq";
+  const union =
+    ' FROM (SELECT * FROM (' +
+    files +
+    ') WHERE 1' +
+    selection +
+    filter +
+    ' UNION ALL SELECT * FROM (' +
+    faqs +
+    ') WHERE 1' +
+    selection +
+    filter +
+    ')';
+  const params = [...args, ...args];
+  const total = db.prepare('SELECT COUNT(*) n' + union).get(...params).n,
+    pageSize = 20;
   page = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
   const items = db
     .prepare(
-      `SELECT p.id,json_extract(p.data,'$.name') name,json_extract(d.metadata,'$.name') filename,
-    json_extract(p.data,'$.status') status,json_extract(p.data,'$.effectiveDate') effectiveDate,json_extract(p.data,'$.version') version` +
-        from +
-        " ORDER BY json_extract(p.data,'$.updatedAt') DESC,p.id LIMIT ? OFFSET ?",
+      'SELECT id,name,filename,status,effectiveDate,version' +
+        union +
+        ' ORDER BY updatedAt DESC,id LIMIT ? OFFSET ?',
     )
     .all(...params, pageSize, (page - 1) * pageSize);
   return { items, total, page, pageSize };

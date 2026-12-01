@@ -81,7 +81,7 @@ export function MailKnowledgeScope({
             type="search"
             aria-label="搜索文件名"
             maxLength={200}
-            placeholder="搜索文件名"
+            placeholder="搜索文件名或 FAQ"
             onKeyDown={(e) => {
               if (e.key === 'Enter') e.preventDefault();
             }}
@@ -125,13 +125,15 @@ export function MailKnowledgeScope({
         <div className="mail-files-scroll" aria-busy={!data && !error} key={data?.page || page}>
           {rows.map((f) => {
             const status =
-              f.status === 'archived'
-                ? '已归档'
-                : f.status !== 'approved'
-                  ? '待审核'
-                  : f.effectiveDate && f.effectiveDate > today
-                    ? '待生效'
-                    : '已审核';
+              f.status === 'published'
+                ? '已保存'
+                : f.status === 'archived'
+                  ? '已归档'
+                  : f.status !== 'approved'
+                    ? '待审核'
+                    : f.effectiveDate && f.effectiveDate > today
+                      ? '待生效'
+                      : '已审核';
             return (
               <label className="mail-files-row" key={f.id}>
                 <input
