@@ -9,6 +9,7 @@ import { OutreachService } from '../server/outreach-service.mjs';
 import { MaterialLibrary } from '../server/materials.mjs';
 import { ProductKnowledge } from '../server/product-knowledge.mjs';
 import { answerMailQuestion } from '../server/mail-knowledge.mjs';
+import { changeFaq, replyOriginals } from '../server/material-faq.mjs';
 const peer = 'buyer@dealer.test';
 test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮箱待审草稿', async (t) => {
   const k = new ProductKnowledge(),
@@ -956,4 +957,159 @@ test('非正常客户来信及停止联系不进入模型', async (t) => {
     );
     assert.equal(h.s.replies.draft(id), null);
   }
+});
+
+test('邮箱按问题、品类与关键词起草，审核发送选中的原件，撤回资料后拦截旧草稿', async (t) => {
+  const k = new ProductKnowledge();
+  t.after(() => k.close());
+  const lib = new MaterialLibrary(k, []);
+  const files = [];
+  for (const [name, fixture, category, keyword] of [
+    ['Catalogue-28.pdf', 'material-mixed-catalog.pdf', '产品目录', 'catalogue'],
+    ['演示.mp4', 'material-spec-demo.mp4', '安装培训', 'walkthrough'],
+  ]) {
+    const bytes = readFileSync(new URL('./fixtures/' + fixture, import.meta.url));
+    const { id, documentId } = await lib.upload({
+      name,
+      bytes,
+      key: keyword + '-fixture-key',
+      mode: 'asset_only',
+    });
+    const { version } = lib.edit(id, {
+      version: lib.get(id).version,
+      category,
+      keywords: [keyword],
+    });
+    lib.edit(id, { version, status: 'approved', approvedBy: 'QA' });
+    files.push({ name, bytes, productId: id, documentId });
+  }
+  const [pdf, video] = files;
+  const faq = {
+    id: 'faq_' + 'a'.repeat(32),
+    version: 0,
+    question: '如何获取产品目录？',
+    answer: '可提供产品目录和安装演示。',
+    category: '选型',
+    keywords: ['catalogue'],
+    attachments: files,
+  };
+  const care = {
+    id: 'faq_' + 'b'.repeat(32),
+    version: 0,
+    question: '如何清洁叶片？',
+    answer: 'Use a dry cloth.',
+    category: '清洁',
+    keywords: ['cleaning'],
+    attachments: [],
+  };
+  for (const f of [faq, care]) changeFaq(k.db, 'POST', f);
+  const all = [faq.id, care.id, pdf.productId, video.productId];
+  const settings = { knowledgeProductIds: all };
+  assert.equal(answerMailQuestion(k, settings, '如何清洁叶片？').sources[0].faqId, care.id);
+  assert.equal(
+    answerMailQuestion(k, settings, '安装培训').sources.some(
+      (s) => s.documentId === video.documentId,
+    ),
+    true,
+  );
+  assert.deepEqual(answerMailQuestion(k, settings, 'How many holidays?').sources, []);
+  const cases = [
+    {
+      question: 'Please send a catalogue PDF, no photos.',
+      target: faq.question,
+      file: pdf,
+      body: 'Please find Catalogue-28.pdf attached.',
+    },
+    {
+      question: 'Could you send the installation walkthrough?',
+      target: lib.get(video.productId).name,
+      file: video,
+      body: 'The installation video is attached.',
+    },
+    { question: 'What do you recommend for cleaning?', target: care.question, body: care.answer },
+    { question: 'How many holidays?', body: '' },
+    {
+      question: 'Could I have a catalogue?',
+      target: faq.question,
+      file: pdf,
+      body: 'The catalogue is attached.',
+      revoke: true,
+    },
+    {
+      question: 'Do you have a printed catalogue?',
+      ids: [faq.id, care.id, video.productId],
+      body: '',
+    },
+  ];
+  for (const c of cases)
+    await t.test(c.question, async (t) => {
+      const h = harness(t, 'manual');
+      const box = h.s.mailboxes.get('own');
+      box.knowledgeProductIds = c.ids || [...all];
+      h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
+      h.s.attachReplyOriginals = (...args) => replyOriginals(k, ...args);
+      h.incoming({ subject: 'Enquiry', bodyText: c.question });
+      await h.sync();
+      const thread = h.thread().id,
+        sourceId = h.s.conversations.detail(thread).messages[0].id;
+      const generate = (bad = false) =>
+        generateMailDraft(
+          h.s,
+          thread,
+          { sourceId, expectedRevision: 0 },
+          {
+            name: 'fixture',
+            generate: async (messages) => {
+              const { evidence } = JSON.parse(messages[1].content);
+              if (c.ids) {
+                assert.ok(
+                  !evidence.some(
+                    (s) => s.item === faq.question || s.originals?.some((a) => a.name === pdf.name),
+                  ),
+                );
+              }
+              const i = c.target ? evidence.findIndex((s) => s.item === c.target) : -1;
+              if (c.target) assert.ok(i >= 0, 'missing ' + c.target);
+              if (c.target === faq.question) assert.match(evidence[i].field, /选型.*catalogue/);
+              return JSON.stringify({
+                coverage: c.target ? 'answered' : 'unanswered',
+                body: c.body,
+                language: 'en',
+                sourceIndexes: i < 0 ? [] : [i],
+                originalIndexes: bad
+                  ? [999]
+                  : c.file
+                    ? [evidence[i].originals.find((a) => a.name === c.file.name).index]
+                    : [],
+              });
+            },
+          },
+        );
+      if (c.file) await assert.rejects(generate(true), { status: 502 });
+      const { draft } = await generate();
+      assert.deepEqual(
+        draft.provenance.sources.map((s) => s.item),
+        c.target ? [c.target] : [],
+      );
+      assert.deepEqual(
+        draft.attachments.map((a) => a.name),
+        c.file ? [c.file.name] : [],
+      );
+      if (c.target) assert.ok(draft.bodyText.includes(c.body));
+      else assert.match(draft.bodyText, /manager/i);
+      assert.equal(h.sends.length, 0);
+      if (c.revoke) {
+        changeFaq(k.db, 'POST', { ...faq, version: 1, answer: '目录已下架。' });
+        await assert.rejects(async () => h.approve(draft), { status: 409 });
+        assert.equal(h.sends.length, 0);
+        return;
+      }
+      if (c.target) {
+        await h.approve(draft);
+        assert.deepEqual(
+          h.sends[0].attachments.map((a) => Buffer.from(a.contentBase64, 'base64')),
+          c.file ? [c.file.bytes] : [],
+        );
+      }
+    });
 });

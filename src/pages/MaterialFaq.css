@@ -1,0 +1,144 @@
+.faq-dialog {
+  width: min(520px, 94vw);
+  max-height: 88dvh;
+  overflow: auto;
+}
+.faq-body {
+  padding: 18px 20px;
+  display: grid;
+  gap: 14px;
+}
+.faq-body fieldset {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  margin: 0;
+  padding: 12px;
+}
+.faq-body legend,
+.faq-tools,
+.faq-actions,
+.faq-file,
+.faq-list summary small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.faq-body legend {
+  padding: 0 4px;
+}
+.faq-tools {
+  flex-wrap: wrap;
+}
+.faq-actions {
+  justify-content: flex-end;
+}
+.faq-list {
+  padding: 0 20px 18px;
+}
+.faq-list details {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.faq-list summary {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.faq-list summary small {
+  float: right;
+}
+.faq-list details > p {
+  margin: 12px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.faq-body small,
+.faq-list small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.faq-body fieldset > small {
+  display: block;
+  margin-top: 8px;
+}
+.faq-media {
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--soft);
+  padding: 5px 8px;
+}
+.faq-file > svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.faq-file .faq-file-name {
+  min-width: 0;
+  text-align: left;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.faq-file > a {
+  display: grid;
+  place-items: center;
+  min-width: 28px;
+  min-height: 30px;
+}
+.faq-preview {
+  padding: 8px;
+}
+.faq-preview img,
+.faq-preview video {
+  max-height: 260px;
+  max-width: 100%;
+  display: block;
+  margin: auto;
+}
+.faq-preview iframe {
+  display: block;
+  width: 100%;
+  height: 250px;
+  border: 0;
+}
+.faq-choices {
+  max-height: 40dvh;
+  overflow: auto;
+}
+.faq-choices label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.faq-choices small {
+  display: block;
+}
+.faq-actions {
+  margin-top: 8px;
+}
+@media (max-width: 600px) {
+  .faq-body,
+  .faq-list {
+    padding: 12px;
+  }
+  .faq-list summary small {
+    float: none;
+    display: inline-flex;
+    margin-left: 8px;
+  }
+}
+
+.faq-dialog:has(> .faq-preview) {
+  width: min(760px, 94vw);
+}
+.faq-preview iframe {
+  height: min(64dvh, 620px);
+}
+.faq-preview img,
+.faq-preview video {
+  max-height: 64dvh;
+}

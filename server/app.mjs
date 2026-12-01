@@ -1,3 +1,4 @@
+import { replyOriginals } from './material-faq.mjs';
 import { scopedPhotoDocs } from './workbook-photos.mjs';
 import { recordFollowUpTask } from './outreach-follow-ups.mjs';
 import { createServer } from 'node:http';
@@ -285,6 +286,8 @@ export function createApp({
             ),
           products: () => knowledge().list(),
           answerQuestion: (...args) => answerMailQuestion(knowledge(), ...args),
+          attachReplyOriginals: (sources, existing) =>
+            replyOriginals(knowledge(), sources, existing),
           matchDraftPhotos: (basis) => {
             const { box, mail, question, sources } = basis,
               query = mail.subject + ' ' + question;

@@ -1,3 +1,4 @@
+import { listFaq, changeFaq } from './material-faq.mjs';
 import { listReplyFiles } from './reply-files.mjs';
 import { regionImage } from './parameter-extraction.mjs';
 import { randomUUID } from 'node:crypto';
@@ -118,6 +119,16 @@ export async function handleMaterials({
 }) {
   const method = request.method,
     endpoint = url.pathname.slice('/api/v1/materials'.length);
+  if (endpoint === '/faq') {
+    if (method === 'GET')
+      return json(response, 200, listFaq(knowledge.db, Object.fromEntries(url.searchParams)));
+    if (['POST', 'DELETE'].includes(method)) {
+      const saved = changeFaq(knowledge.db, method, await readJson(request, 256 * 1024));
+      onChange?.();
+      return json(response, 200, saved);
+    }
+    throw fail(405, '不支持的 FAQ 操作');
+  }
   if (endpoint === '/reply-files' && method === 'POST')
     return json(response, 200, listReplyFiles(knowledge.db, await readJson(request)));
   const library = new MaterialLibrary(knowledge, sites?.() || []);
@@ -255,6 +266,7 @@ export async function handleMaterials({
       (isPagedMaterial(type) ||
         [workbookType, types.md].includes(type) ||
         ['model_parameters', 'rich_layout_recognition', quoteMode].includes(q.mode)) &&
+      q.mode !== 'asset_only' &&
       respondAsync
     )
       return json(response, 202, processMaterial(jobs, save));

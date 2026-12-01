@@ -67,7 +67,7 @@ export function MaterialOriginal({
   url,
   page,
 }: {
-  doc: StoredDocument;
+  doc: Pick<StoredDocument, 'name' | 'contentType' | 'size'>;
   url: string;
   page: number;
 }) {
