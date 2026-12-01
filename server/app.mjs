@@ -1077,6 +1077,12 @@ export function createApp({
         }
         if (url.pathname === `${prefix}/status` && request.method === 'GET')
           return json(response, 200, provider.info);
+        if (
+          url.pathname === `${prefix}/jobs` &&
+          request.method === 'GET' &&
+          url.searchParams.get('view') === 'records'
+        )
+          return await pageJson(response, 200, jobs().executionRecords(url.searchParams));
         if (url.pathname === `${prefix}/jobs` || url.pathname.startsWith(`${prefix}/jobs/`)) {
           const suffix = url.pathname.slice(`${prefix}/jobs`.length).split('/').filter(Boolean);
           plans().recoverAuthorizations();

@@ -11,6 +11,28 @@ import type {
   AcquisitionReviewDecision,
 } from '../domain/types';
 
+export type ExecutionRecordGroup = 'running' | 'paused' | 'history';
+export type ExecutionRecord = Pick<
+  AcquisitionJob,
+  'id' | 'status' | 'inserted' | 'target' | 'createdAt'
+> & {
+  summary: true;
+  updatedAt: string | null;
+  manualPaused: boolean | null;
+  sourceControlRevision: number | null;
+  sourceDeletedAt: string | null;
+  input: Pick<
+    WorkflowInput,
+    'country' | 'region' | 'product' | 'products' | 'product_scope' | 'environment_preference'
+  >;
+};
+export type ExecutionRecordPages = Partial<Record<ExecutionRecordGroup, number>>;
+export type ExecutionRecordsPage = {
+  groups: Record<ExecutionRecordGroup, { items: ExecutionRecord[]; total: number; page: number }>;
+  pageSize: number;
+  selectedFound: boolean;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/v1/acquisition${path}`, {
     ...init,
@@ -115,6 +137,12 @@ export const acquisitionApi = {
       body: JSON.stringify({ sourceControlRevision }),
     }),
   jobs: () => list<{ jobs: AcquisitionJob[] }>('jobs'),
+  executionRecords: (pages: ExecutionRecordPages, job: string, signal: AbortSignal) => {
+    const params = new URLSearchParams({ view: 'records' });
+    for (const [group, page] of Object.entries(pages)) params.set(group, String(page));
+    if (job) params.set('job', job);
+    return request<ExecutionRecordsPage>(`/jobs?${params}`, { signal });
+  },
   job: (id: string, signal?: AbortSignal) =>
     request<AcquisitionJob>(`/jobs/${encodeURIComponent(id)}?view=workspace`, { signal }),
   reviewEvidence: (jobId: string, index: number) =>

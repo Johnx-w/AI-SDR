@@ -132,6 +132,14 @@ const nextBatch = (job, reason) => ({
   ...(reason ? { previousBoundary: reason } : {}),
 });
 
+const executionRecordGroup = `CASE
+  WHEN COALESCE(json_extract(data,'$.sourceDeletedAt'), '') <> '' THEN 'history'
+  WHEN json_extract(data,'$.status') IN ('running','stopping') THEN 'running'
+  WHEN json_extract(data,'$.status') = 'paused' THEN 'paused'
+  ELSE 'history'
+END`;
+const executionRecordPageSize = 10;
+
 export class BatchJobs {
   constructor({
     path = ':memory:',
@@ -158,6 +166,9 @@ export class BatchJobs {
     this.db = new DatabaseSync(path);
     this.db.exec(
       "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, idem TEXT UNIQUE NOT NULL, hash TEXT NOT NULL, data TEXT NOT NULL); CREATE UNIQUE INDEX IF NOT EXISTS one_active_job_per_country ON jobs(COALESCE(json_extract(data,'$.input.country'),'')) WHERE json_extract(data,'$.status') IN ('running','stopping','paused'); DROP INDEX IF EXISTS one_active_job;",
+    );
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS jobs_by_execution_group ON jobs(${executionRecordGroup})`,
     );
     this.db.exec(`CREATE TABLE IF NOT EXISTS handoff_entities (
       scope TEXT NOT NULL, record_id TEXT NOT NULL, domain TEXT NOT NULL, data TEXT NOT NULL,
@@ -270,6 +281,55 @@ export class BatchJobs {
       .prepare('SELECT data FROM jobs ORDER BY rowid DESC LIMIT 100')
       .all()
       .map((r) => JSON.parse(r.data));
+  }
+  executionRecords(params) {
+    const selectedId = params.get('job');
+    const selected = selectedId
+      ? this.db
+          .prepare(`SELECT rowid, ${executionRecordGroup} AS recordGroup FROM jobs WHERE id=?`)
+          .get(selectedId)
+      : null;
+    const inGroup = `FROM jobs WHERE ${executionRecordGroup}=?`;
+    const count = this.db.prepare(`SELECT COUNT(*) AS total ${inGroup}`);
+    const rows = this.db.prepare(`SELECT json_object(
+      'id', id,
+      'summary', json('true'),
+      'input', json_object(
+        'country', data -> '$.input.country',
+        'region', data -> '$.input.region',
+        'product', data -> '$.input.product',
+        'products', data -> '$.input.products',
+        'product_scope', data -> '$.input.product_scope',
+        'environment_preference', data -> '$.input.environment_preference'
+      ),
+      'status', data -> '$.status',
+      'manualPaused', data -> '$.manualPaused',
+      'sourceControlRevision', data -> '$.sourceControlRevision',
+      'sourceDeletedAt', data -> '$.sourceDeletedAt',
+      'inserted', data -> '$.inserted',
+      'target', data -> '$.target',
+      'createdAt', data -> '$.createdAt',
+      'updatedAt', data -> '$.updatedAt'
+    ) AS record ${inGroup} ORDER BY rowid DESC LIMIT ? OFFSET ?`);
+    const groups = {};
+    for (const group of ['running', 'paused', 'history']) {
+      const { total } = count.get(group);
+      let page = Number(params.get(group));
+      if (!Number.isSafeInteger(page) || page < 1) page = 1;
+      if (selected?.recordGroup === group) {
+        const newer = this.db.prepare(`SELECT COUNT(*) AS total ${inGroup} AND rowid>?`);
+        page = Math.floor(newer.get(group, selected.rowid).total / executionRecordPageSize) + 1;
+      }
+      page = Math.min(page, Math.max(1, Math.ceil(total / executionRecordPageSize)));
+      groups[group] = {
+        total,
+        page,
+        items: rows
+          .all(group, executionRecordPageSize, (page - 1) * executionRecordPageSize)
+          .map(({ record }) => JSON.parse(record)),
+      };
+    }
+    return { groups, pageSize: executionRecordPageSize, selectedFound: Boolean(selected) };
   }
   overview() {
     // The persisted identity ledger is the source of confirmed new companies.

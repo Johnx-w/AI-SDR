@@ -749,44 +749,6 @@
   margin: 0;
   font-size: 12px;
 }
-.acq-execution-card {
-  margin-bottom: 14px;
-  padding: 0;
-}
-.acq-execution-heading {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 22px;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  color: inherit;
-}
-.acq-execution-heading > span {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-.acq-execution-heading > span:last-child {
-  text-align: right;
-  align-items: end;
-  flex-shrink: 0;
-}
-.acq-execution-heading strong {
-  font-size: 13px;
-}
-.acq-execution-heading small {
-  font-size: 11px;
-  color: var(--color-text-muted);
-  overflow-wrap: anywhere;
-}
-.acq-execution-card > .batch-progress {
-  margin: 0 20px 20px;
-}
 .keyword-effect-table {
   width: 100%;
   border-collapse: collapse;
@@ -879,10 +841,6 @@
   }
   .acq-summary dl {
     grid-template-columns: 1fr;
-  }
-  .acq-execution-heading {
-    padding: 15px;
-    gap: 10px;
   }
   .acq-notice {
     flex-wrap: wrap;

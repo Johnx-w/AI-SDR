@@ -758,7 +758,7 @@ function SourceFirstTouchAuthorization({ job }: { job: AcquisitionJob }) {
 }
 
 type BatchProgressProps = {
-  job: AcquisitionJob;
+  job: AcquisitionJob | { id: string; updatedAt?: string | null; summary: true };
   control: (action: 'stop' | 'resume' | 'pause' | 'delete') => void;
   busy: boolean;
 };
@@ -863,7 +863,11 @@ function BatchDetailSection<T>({
   );
 }
 
-function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProps) {
+function BatchProgressDetail({
+  job: snapshot,
+  control,
+  busy,
+}: Omit<BatchProgressProps, 'job'> & { job: AcquisitionJob }) {
   const [reviewedJob, setReviewedJob] = useState<AcquisitionJob | null>(null);
   const [reviewUpdates, setReviewUpdates] = useState<Record<number, ReviewResolution>>({});
   const job =
