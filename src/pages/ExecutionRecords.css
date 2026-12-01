@@ -61,6 +61,7 @@
 .acq-records-toolbar h1 {
   margin: 0 0 5px;
   font-size: 24px;
+  font-weight: 600;
 }
 .acq-records-toolbar p {
   margin: 0;
@@ -80,7 +81,8 @@
   align-items: center;
   gap: 9px;
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
+  font-weight: 500;
 }
 .acq-execution-card,
 .acq-records-group-head h2 {
@@ -151,7 +153,8 @@
   overflow-wrap: anywhere;
 }
 .acq-record-market strong {
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 400;
 }
 .acq-record-market small,
 .acq-execution-heading time,
@@ -165,6 +168,7 @@
 }
 .acq-record-progress strong {
   color: var(--color-text);
+  font-weight: 500;
 }
 .acq-record-progress-label {
   display: none;

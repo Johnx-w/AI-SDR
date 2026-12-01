@@ -21,6 +21,14 @@
 .batch-summary h3 {
   margin: 4px 0 0;
   font-size: 17px;
+  font-weight: 500;
+}
+.batch-summary .result-title > strong {
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+.batch-summary .result-title > span:not(.badge) {
+  font-size: 11px;
 }
 .batch-summary progress {
   width: 100%;
@@ -49,7 +57,7 @@
 .batch-metrics dd {
   margin: 2px 0 0;
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 .batch-details {
@@ -65,7 +73,8 @@
   padding: 10px 12px;
   cursor: pointer;
   list-style: none;
-  font-weight: 650;
+  color: var(--color-text-secondary);
+  font-weight: 400;
 }
 .batch-details > summary::-webkit-details-marker,
 .batch-review-action > summary::-webkit-details-marker {
@@ -86,6 +95,7 @@
   color: var(--color-warning);
   background: var(--color-warning-soft);
   border-radius: 8px;
+  font-weight: 500;
 }
 .batch-details > .table-scroll {
   max-height: 340px;
@@ -123,6 +133,10 @@
   justify-content: space-between;
   gap: 12px;
 }
+.batch-company-head strong {
+  font-size: 14px;
+  font-weight: 400;
+}
 .batch-company-head a {
   color: var(--color-primary-text);
 }
@@ -137,6 +151,7 @@
 .batch-company-reason,
 .batch-company-evidence > small {
   margin-top: 4px;
+  color: var(--color-text-secondary);
 }
 .batch-company-evidence:empty {
   display: none;
@@ -162,4 +177,8 @@
   display: block;
   max-width: 480px;
   margin-top: 6px;
+}
+.batch-details .keyword-effect-table th {
+  color: var(--color-text-secondary);
+  font-weight: 500;
 }
