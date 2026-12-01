@@ -445,9 +445,9 @@ export class BatchJobs {
           'manualPaused',data -> '$.manualPaused','sourcePause',data -> '$.sourcePause',
           'outreachGeneration',data -> '$.outreachGeneration','scheduleId',data -> '$.scheduleId',
           'scope',data -> '$.scope','createdAt',data -> '$.createdAt',
-          'customerIds',(SELECT json_group_array(value ->> '$.record_id')
+          'customerIds',json((SELECT json_group_array(value ->> '$.record_id')
             FROM json_each(jobs.data, '$.rows') WHERE value ->> '$.stored'=1
-            AND COALESCE(value ->> '$.record_id','') <> '')
+            AND COALESCE(value ->> '$.record_id','') <> ''))
         ) AS data FROM jobs WHERE json_extract(data,'$.input.auto_first_touch')=1 ORDER BY rowid`,
       )
       .all()

@@ -12,6 +12,26 @@ import React from 'react';
 
 const { acquisitionApi } = loadModule(new URL('../src/services/acquisition.ts', import.meta.url));
 
+test('自动首发投影以数组读回已确认客户，不携带运行正文', (t) => {
+  const manager = new BatchJobs({ schedule: false });
+  t.after(() => manager.close());
+  const job = {
+    id: 'source-fixture',
+    input: { country: 'Japan', auto_first_touch: true },
+    rows: [
+      { stored: true, record_id: 'first', evidence: 'body' },
+      { stored: false, record_id: 'unconfirmed' },
+      { stored: true, record_id: 'second' },
+    ],
+  };
+  manager.db
+    .prepare('INSERT INTO jobs VALUES(?,?,?,?)')
+    .run(job.id, job.id, 'fixture', JSON.stringify(job));
+  const [summary] = manager.outreachJobs();
+  assert.deepEqual(summary.customerIds, ['first', 'second']);
+  assert.equal(summary.rows, undefined);
+});
+
 test('维护与自动恢复筛掉无需读取正文的历史和人工暂停轮次', async (t) => {
   const manager = new BatchJobs({ scope: 'fixture', schedule: false });
   t.after(() => manager.close());
