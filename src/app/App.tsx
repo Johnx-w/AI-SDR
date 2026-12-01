@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Bell,
   Building2,
+  MessagesSquare,
   Check,
   ChevronDown,
   ChevronRight,
@@ -43,6 +44,7 @@ const routeLoaders = {
     import('../pages/OutreachCommunication').then(({ OutreachCommunication }) => ({
       default: OutreachCommunication,
     })),
+  '/social': () => import('../pages/SocialCommunicationPrototype'),
   '/materials': () =>
     import('../pages/ProductKnowledge').then(({ ProductKnowledgePage }) => ({
       default: ProductKnowledgePage,
@@ -65,6 +67,7 @@ const LazyAutomation = lazy(routeLoaders['/automation']);
 const LazyLeadLibrary = lazy(routeLoaders['/leads']);
 const LazyCustomerBusiness = lazy(routeLoaders['/business']);
 const LazyCommunication = lazy(routeLoaders['/inbox']);
+const LazySocialCommunication = lazy(routeLoaders['/social']);
 const LazyMaterials = lazy(routeLoaders['/materials']);
 const LazyApiConnections = lazy(routeLoaders['/settings']);
 
@@ -74,6 +77,7 @@ const nav = [
   { path: '/leads', name: '客户库', icon: UsersRound },
   { path: '/business', name: '跟进任务', icon: ClipboardList },
   { path: '/inbox', name: '沟通中心', icon: MessageSquare },
+  { path: '/social', name: '社媒沟通', icon: MessagesSquare },
   { path: '/materials', name: '素材库', icon: FolderOpen },
   { path: '/settings', name: 'API 连接', icon: Settings2 },
 ];
@@ -158,6 +162,7 @@ export function App({
   const LeadPage = pageComponents?.['/leads'] ?? LazyLeadLibrary;
   const CustomerBusiness = pageComponents?.['/business'] ?? LazyCustomerBusiness;
   const CommunicationPage = pageComponents?.['/inbox'] ?? LazyCommunication;
+  const SocialCommunication = pageComponents?.['/social'] ?? LazySocialCommunication;
   const Materials = pageComponents?.['/materials'] ?? LazyMaterials;
   const ApiConnections = pageComponents?.['/settings'] ?? LazyApiConnections;
   const { toast, notify } = useWorkspace();
@@ -440,6 +445,7 @@ export function App({
                 path="/inbox"
                 element={<CommunicationPage initial={initialPage} pages={outreachPages.current} />}
               />
+              <Route path="/social" element={<SocialCommunication />} />
               <Route path="/automation" element={<Automation />} />
               <Route path="/reports" element={<Navigate to="/" replace />} />
               <Route path="/settings" element={<ApiConnections />} />

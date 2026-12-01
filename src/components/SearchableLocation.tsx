@@ -9,6 +9,7 @@ type LocationProps = {
   id: string;
   options: readonly LocationOption[];
   disabled?: boolean;
+  placeholder?: string;
 } & (
   | { multiple?: false; value: string; onChange: (value: string) => void }
   | { multiple: true; value: string[]; onChange: (value: string[]) => void }
@@ -41,7 +42,7 @@ export function SearchableLocation(props: LocationProps) {
       <Select<LocationOption, true>
         {...shared}
         isMulti
-        placeholder="全部市场"
+        placeholder={props.placeholder ?? '全部市场'}
         value={props.value.map(
           (value) => options.find((item) => item.value === value) || { value, label: value },
         )}

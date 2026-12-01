@@ -213,3 +213,9 @@
 | US、CA、SG、MY、NZ、TH、VN、AE、ZA、GH、PH、PL、NL、IT、BE、BR、CL、AR、CO、MX、KR | 每个市场当前均无已启用名录，继续关键词搜索。                                 |
 
 [WSAA 使用条款](https://www.wsaa.au/terms-and-conditions) · [BBSA 使用条款](https://bbsa.org.uk/terms-of-use/) · [Luxaflex 使用条款](https://www.luxaflex.com.au/disclaimer)
+
+## 行业名录前端原型
+
+支持客户库导出的「企业官网」和「类型」列。使用原有名录 `sources` 格式时，未带名称的名录以编号显示。
+
+运行 `npm run prototype:directories` 后可打开[行业名录](http://127.0.0.1:5186/automation?tab=directories)。点击「添加名录」可一次选择多个 CSV／JSON 文件。普通客户文件默认以文件名命名，市场和产品待归类。CSV 使用表头，JSON 使用客户对象数组；每条至少提供企业名称（company、name、企业名称或公司名称），可附独立官网和经营角色。含完整名录信息的原格式仍可导入。确认后可改名、归类和只读查看文件中的客户。演示数据保存在当前页面会话中，刷新后恢复示例。
