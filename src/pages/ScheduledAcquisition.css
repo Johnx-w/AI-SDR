@@ -1,0 +1,202 @@
+.acq-schedule-page {
+  display: grid;
+  gap: 16px;
+  max-width: 1200px;
+  container-type: inline-size;
+}
+.acq-schedule-heading,
+.schedule-card-heading,
+.schedule-actions,
+.schedule-policy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.acq-schedule-heading,
+.schedule-card-heading {
+  justify-content: space-between;
+}
+.acq-schedule-heading h1 {
+  margin: 0 0 5px;
+  font-size: 24px;
+  font-weight: 600;
+}
+.acq-schedule-heading p {
+  margin: 0;
+  font-size: 12px;
+}
+.schedule-filters {
+  margin: 0;
+}
+.schedule-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.schedule-filters small {
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--color-surface-muted);
+  font-variant-numeric: tabular-nums;
+}
+.schedule-list {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.schedule-card {
+  min-width: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.schedule-card-heading,
+.schedule-overview,
+.schedule-policy,
+.schedule-card > footer,
+.schedule-latest,
+.schedule-latest-empty,
+.schedule-latest-detail {
+  padding: 11px 16px;
+}
+.schedule-card-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+.schedule-card-heading svg {
+  flex: none;
+  color: var(--color-primary);
+}
+.schedule-card-heading .badge {
+  flex: none;
+}
+.schedule-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 12px;
+  border-top: 1px solid var(--color-border);
+}
+.schedule-cadence,
+.schedule-target,
+.schedule-times > div {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 0;
+}
+.schedule-cadence > span,
+.schedule-target > span,
+.schedule-times dt,
+.schedule-policy small,
+.schedule-latest > span,
+.schedule-latest-empty {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.schedule-cadence > small,
+.schedule-target > small,
+.schedule-times small {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+.schedule-cadence > strong,
+.schedule-target > strong {
+  font-size: 13px;
+  font-weight: 400;
+}
+.schedule-times {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+  margin: 0;
+}
+.schedule-times dd {
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.schedule-times > div:first-child dd {
+  font-weight: 500;
+}
+.schedule-wait {
+  margin: 0 16px 8px;
+  color: var(--color-warning);
+  font-size: 12px;
+}
+.schedule-actions,
+.schedule-policy {
+  flex-wrap: wrap;
+}
+.schedule-policy,
+.schedule-card > footer {
+  border-top: 1px solid var(--color-border);
+}
+.schedule-policy label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.schedule-card > .schedule-latest,
+.schedule-latest-empty {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 11px 11px;
+  background: var(--color-surface-muted);
+  text-align: left;
+}
+.schedule-latest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 5px;
+  font-size: 13px;
+  color: var(--color-text);
+}
+.schedule-latest > strong {
+  font-weight: 500;
+}
+.schedule-card > .schedule-latest:hover {
+  background: var(--color-surface-hover);
+}
+.schedule-latest .schedule-latest-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+  color: var(--color-primary-text);
+}
+.schedule-latest[aria-expanded='true'] {
+  border-radius: 0;
+}
+.schedule-latest[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+@container (max-width: 680px) {
+  .schedule-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .schedule-times {
+    grid-column: 1 / -1;
+  }
+}
+@container (max-width: 480px) {
+  .acq-schedule-heading {
+    flex-wrap: wrap;
+  }
+  .schedule-card-heading,
+  .schedule-overview,
+  .schedule-policy,
+  .schedule-card > footer,
+  .schedule-latest,
+  .schedule-latest-empty,
+  .schedule-latest-detail {
+    padding-inline: 12px;
+  }
+}

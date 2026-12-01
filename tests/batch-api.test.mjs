@@ -1,6 +1,10 @@
 import { feishuEnv, withFeishuAuth } from './helpers/feishu.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { NativeAcquisition } from '../server/native-acquisition.mjs';
 import { createApp } from '../server/app.mjs';
 const env = { ...feishuEnv, TAVILY_API_KEY: 'test', DEEPSEEK_API_KEY: 'test' };
@@ -12,6 +16,109 @@ const input = {
   search_query: 'outdoor zip screens United States',
   target_count: 1,
 };
+
+test('执行记录按状态独立分页，旧轮次可直达且列表仅读摘要', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'acquisition-records-'));
+  const path = join(dir, 'jobs.sqlite');
+  let externalCalls = 0;
+  const app = createApp({
+    env: { BATCH_DB_PATH: path },
+    localMailInspection: {},
+    fetchImpl: async () => {
+      externalCalls++;
+      throw new Error('外部服务不可用');
+    },
+  });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  const url = 'http://127.0.0.1:' + app.address().port + '/api/v1/acquisition/jobs';
+  const get = async (query = '') => {
+    const response = await fetch(url + '?view=records' + query);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  try {
+    const empty = { items: [], page: 1, total: 0 };
+    assert.deepEqual((await get('&history=20')).groups, {
+      running: empty,
+      paused: empty,
+      history: empty,
+    });
+    const db = new DatabaseSync(path);
+    try {
+      const save = db.prepare('INSERT INTO jobs (id, idem, hash, data) VALUES (?, ?, ?, ?)');
+      const seed = (id, status, extra = {}) => {
+        const job = {
+          id,
+          status,
+          target: 20,
+          inserted: 3,
+          input: { ...input, country: id, search_query: '详情搜索词' },
+          createdAt: '2026-11-30T00:00:00.000Z',
+          rows: [{ result: 'inserted', evidence: '证据'.repeat(8192) }],
+          queue: [],
+          ...extra,
+        };
+        save.run(id, id, id, JSON.stringify(job));
+      };
+      for (let i = 1; i <= 12; i++) seed('active-' + i, i === 12 ? 'stopping' : 'running');
+      for (let i = 1; i <= 11; i++) seed('paused-' + i, 'paused', { manualPaused: i === 1 });
+      for (let i = 1; i <= 107; i++) seed('done-' + i, i % 2 ? 'completed' : 'partial');
+      seed('deleted', 'paused', { sourceDeletedAt: '2026-11-30T01:00:00.000Z' });
+    } finally {
+      db.close();
+    }
+
+    const ids = (group) => group.items.map((job) => job.id);
+    const newest = await get();
+    assert.equal(newest.pageSize, 10);
+    assert.deepEqual(
+      Object.values(newest.groups).map(({ total }) => total),
+      [12, 11, 108],
+    );
+    assert.deepEqual(
+      ids(newest.groups.running),
+      Array.from({ length: 10 }, (_, i) => 'active-' + (12 - i)),
+    );
+    assert.deepEqual(
+      ids(newest.groups.paused),
+      Array.from({ length: 10 }, (_, i) => 'paused-' + (11 - i)),
+    );
+    assert.deepEqual(ids(newest.groups.history), [
+      'deleted',
+      ...Array.from({ length: 9 }, (_, i) => 'done-' + (107 - i)),
+    ]);
+    assert.equal(newest.groups.running.items[0].status, 'stopping');
+    assert.equal(newest.groups.history.items[0].sourceDeletedAt, '2026-11-30T01:00:00.000Z');
+    assert.equal(newest.groups.history.items[0].summary, true);
+    assert.doesNotMatch(JSON.stringify(newest), /证据|详情搜索词|"rows"/);
+
+    const next = await get('&running=2&paused=2&history=2');
+    assert.deepEqual(ids(next.groups.running), ['active-2', 'active-1']);
+    assert.deepEqual(ids(next.groups.paused), ['paused-1']);
+    assert.equal(next.groups.paused.items[0].manualPaused, true);
+    assert.deepEqual(
+      ids(next.groups.history),
+      Array.from({ length: 10 }, (_, i) => 'done-' + (98 - i)),
+    );
+    assert.deepEqual(ids((await get('&history=2')).groups.running), ids(newest.groups.running));
+    const deep = await get('&running=2&history=1&job=done-1');
+    assert.equal(deep.selectedFound, true);
+    assert.equal(deep.groups.running.page, 2);
+    assert.equal(deep.groups.history.page, 11);
+    assert.deepEqual(
+      ids(deep.groups.history),
+      Array.from({ length: 8 }, (_, i) => 'done-' + (8 - i)),
+    );
+    assert.equal((await get('&running=-1&paused=2.5&history=99')).groups.history.page, 11);
+    assert.equal((await get('&job=missing')).selectedFound, false);
+    assert.equal((await (await fetch(url + '/done-1')).json()).rows[0].evidence.length, 16384);
+    assert.equal(externalCalls, 0);
+  } finally {
+    await app.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('批量接口持久、幂等且活跃任务保护共享连接，允许独立资料识别配置', async () => {
   let release;
   const gate = new Promise((r) => (release = r));

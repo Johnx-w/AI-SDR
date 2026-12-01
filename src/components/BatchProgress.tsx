@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ChevronDown, ClipboardCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type {
   AcquisitionJob,
@@ -8,7 +9,8 @@ import type {
 } from '../domain/types';
 import { countryFor, WORLDWIDE_COUNTRY, WORLDWIDE_LABEL } from '../domain/country-catalog';
 import { acquisitionApi } from '../services/acquisition';
-import { Modal } from './ui';
+import { Badge, Modal } from './ui';
+import './BatchProgress.css';
 
 const states = {
   running: '正在收录',
@@ -376,8 +378,15 @@ function ReviewAction({
     }
   }
   return (
-    <details onToggle={(event) => event.currentTarget.open && void loadEvidence()}>
-      <summary>{recorded ? '核实结果' : '更正企业官网并重新核实'}</summary>
+    <details
+      className="batch-review-action"
+      onToggle={(event) => event.currentTarget.open && void loadEvidence()}
+    >
+      <summary>
+        <ClipboardCheck size={15} aria-hidden="true" />
+        {recorded ? '查看核实结果' : '查看证据与人工复核'}
+        <ChevronDown size={14} aria-hidden="true" />
+      </summary>
       {evidence ? (
         <div>
           <small>
@@ -532,24 +541,59 @@ function DetailRows({
   onResolved: (index: number, resolution: ReviewResolution) => void;
 }) {
   return (
-    <table className="lead-table">
-      <thead>
-        <tr>
-          <th>企业 / 官网</th>
-          <th>结果</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map(({ row, index }) => (
-          <tr key={index}>
-            <td>
-              {safeUrl(row.source_url) ? (
-                <a href={safeUrl(row.source_url)} target="_blank" rel="noopener noreferrer">
-                  {row.name || row.domain || '待核实企业'}
-                </a>
-              ) : (
-                <span>{row.name || row.domain || '待核实企业'}</span>
-              )}
+    <ul className="batch-company-list">
+      {rows.map(({ row, index }) => {
+        const url = safeUrl(row.source_url);
+        const domain = row.domain || (url ? new URL(url).hostname : '');
+        const name = row.name || domain || '待核实企业';
+        const resolution = row.review_resolution?.status;
+        const recorded = recordedReview(row.review_resolution);
+        const result =
+          resolution === 'inserted' || resolution === 'updated'
+            ? '核实后已入库'
+            : resolution === 'duplicate'
+              ? '已在客户库'
+              : resolution === 'pending' || resolution === 'uncertain'
+                ? '核实结果待确认'
+                : resultNames[row.result] || row.result;
+        return (
+          <li key={index}>
+            <div className="batch-company-head">
+              <div>
+                <strong>
+                  {url ? (
+                    <a href={url} target="_blank" rel="noopener noreferrer">
+                      {name}
+                    </a>
+                  ) : (
+                    name
+                  )}
+                </strong>
+                {domain && domain !== name && <small>{domain}</small>}
+              </div>
+              <Badge
+                tone={
+                  recorded || row.result === 'inserted'
+                    ? 'green'
+                    : row.result === 'review'
+                      ? 'amber'
+                      : 'neutral'
+                }
+              >
+                {result}
+                {row.assessment &&
+                  ` · ${row.assessment.grade || row.assessment.status || '未定级'}`}
+              </Badge>
+            </div>
+            {(row.review_kind || row.reason) && (
+              <p className="batch-company-reason">
+                {row.review_kind &&
+                  (row.review_kind === 'collection_failed' ? '采集失败' : '候选缺证')}
+                {row.review_kind && row.reason && ' · '}
+                {row.reason}
+              </p>
+            )}
+            <div className="batch-company-evidence">
               {row.social_post && safeUrl(row.social_post.url) && (
                 <small>
                   <a href={safeUrl(row.social_post.url)} target="_blank" rel="noopener noreferrer">
@@ -557,10 +601,6 @@ function DetailRows({
                   </a>
                 </small>
               )}
-              {row.review_kind && (
-                <small>{row.review_kind === 'collection_failed' ? '采集失败' : '候选缺证'}</small>
-              )}
-              {row.reason && <small>{row.reason}</small>}
               {row.discovery_sources?.some(({ kind }) => kind === 'maps') && (
                 <small>
                   {row.discovery_sources.some(({ kind }) => kind === 'web') && '官网搜索 · '}
@@ -585,25 +625,14 @@ function DetailRows({
               <HandoffContacts contacts={row.handoff?.contacts} />
               <CollectionAttempts attempts={row.collection_attempts} />
               <PaidRequests requests={row.paid_requests} />
-              {row.result === 'review' && (
-                <ReviewAction jobId={jobId} index={index} row={row} onResolved={onResolved} />
-              )}
-            </td>
-            <td>
-              {row.review_resolution?.status === 'inserted' ||
-              row.review_resolution?.status === 'updated'
-                ? '核实后已入库'
-                : row.review_resolution?.status === 'duplicate'
-                  ? '已在客户库'
-                  : resultNames[row.result] || row.result}
-              {row.assessment && (
-                <small>{row.assessment.grade || row.assessment.status || '未定级'}</small>
-              )}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+            </div>
+            {row.result === 'review' && (
+              <ReviewAction jobId={jobId} index={index} row={row} onResolved={onResolved} />
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 function AutomaticFirstTouchProgress({ job }: { job: AcquisitionJob }) {
@@ -758,7 +787,7 @@ function SourceFirstTouchAuthorization({ job }: { job: AcquisitionJob }) {
 }
 
 type BatchProgressProps = {
-  job: AcquisitionJob;
+  job: AcquisitionJob | { id: string; updatedAt?: string | null; summary: true };
   control: (action: 'stop' | 'resume' | 'pause' | 'delete') => void;
   busy: boolean;
 };
@@ -816,25 +845,31 @@ function BatchDetailSection<T>({
   title,
   items,
   open,
-  results,
+  review,
+  pageSize = detailPageSize,
   children,
 }: {
   title: string;
   items: T[];
   open?: boolean;
-  results?: boolean;
+  review?: boolean;
+  pageSize?: number;
   children: (page: T[]) => ReactNode;
 }) {
   const [pageIndex, setPageIndex] = useState(0);
-  const totalPages = Math.ceil(items.length / detailPageSize);
+  const totalPages = Math.ceil(items.length / pageSize);
   const currentPage = Math.min(pageIndex, Math.max(0, totalPages - 1));
-  const start = currentPage * detailPageSize;
+  const start = currentPage * pageSize;
   return (
     <details
-      className={results ? 'batch-details batch-result-details' : 'batch-details'}
+      className={review ? 'batch-details batch-review-details' : 'batch-details'}
       open={open}
     >
-      <summary>{title}</summary>
+      <summary>
+        {title}
+        <ChevronDown size={15} aria-hidden="true" />
+      </summary>
+      <Fragment key={currentPage}>{children(items.slice(start, start + pageSize))}</Fragment>
       {totalPages > 1 && (
         <div className="batch-details-pagination" role="group" aria-label={title + '分页'}>
           <button
@@ -858,12 +893,15 @@ function BatchDetailSection<T>({
           </button>
         </div>
       )}
-      <Fragment key={currentPage}>{children(items.slice(start, start + detailPageSize))}</Fragment>
     </details>
   );
 }
 
-function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProps) {
+function BatchProgressDetail({
+  job: snapshot,
+  control,
+  busy,
+}: Omit<BatchProgressProps, 'job'> & { job: AcquisitionJob }) {
   const [reviewedJob, setReviewedJob] = useState<AcquisitionJob | null>(null);
   const [reviewUpdates, setReviewUpdates] = useState<Record<number, ReviewResolution>>({});
   const job =
@@ -880,21 +918,22 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
           : row,
     };
   });
-  const pendingReviews = rows.filter(
+  const pendingReviewRows = rows.filter(
     ({ row: { result, review_resolution } }) =>
       result === 'review' &&
       review_resolution?.status !== 'dismissed' &&
       !recordedReview(review_resolution),
-  ).length;
+  );
+  const resolvedReviewRows = rows.filter(
+    ({ row }) => row.result === 'review' && recordedReview(row.review_resolution),
+  );
   function refreshReview(index: number, resolution: ReviewResolution) {
     setReviewUpdates((previous) => ({ ...previous, [index]: resolution }));
     if (resolution.status !== 'dismissed')
       void acquisitionApi.job(job.id).then(setReviewedJob, () => {});
   }
   const insertedRows = rows.filter(({ row }) => row.result === 'inserted');
-  const otherRows = rows.filter(
-    ({ row }) => row.result !== 'inserted' && row.review_resolution?.status !== 'dismissed',
-  );
+  const otherRows = rows.filter(({ row }) => !['inserted', 'review'].includes(row.result));
   const searchStats = job.searchStats ?? [];
   const filteredPlatforms = searchStats.flatMap((metric) =>
     (metric.filteredSources || [])
@@ -910,23 +949,42 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
       : undefined);
   return (
     <section className="batch-progress" aria-label="批量任务进度">
-      <div className="result-title">
-        <strong>
-          {job.sourceDeletedAt
-            ? '来源已删除'
-            : job.manualPaused && job.status === 'paused'
-              ? '已人工暂停'
-              : states[job.status]}
-        </strong>
-        <span>{beijingTime(job.createdAt)}</span>
+      <div className="batch-summary">
+        <div className="result-title">
+          <strong>
+            {job.sourceDeletedAt
+              ? '来源已删除'
+              : job.manualPaused && job.status === 'paused'
+                ? '已人工暂停'
+                : states[job.status]}
+          </strong>
+          <span>{beijingTime(job.createdAt)}</span>
+        </div>
+        <div role="status" aria-live="polite">
+          <h3>
+            去重后新增收录 {job.inserted} / {job.target} 家
+          </h3>
+          <progress max={job.target} value={job.inserted} aria-label="去重后新增收录进度" />
+        </div>
+        <p>{job.message}</p>
       </div>
-      <div role="status" aria-live="polite">
-        <h3>
-          去重后新增收录 {job.inserted} / {job.target} 家
-        </h3>
-        <progress max={job.target} value={job.inserted} aria-label="去重后新增收录进度" />
-      </div>
-      <p>{job.message}</p>
+      <dl className="batch-metrics">
+        {[
+          ['确认新增合计', job.confirmedInserted ?? job.inserted],
+          ['人工补录新增', job.manualInserted || 0],
+          ['待核实', pendingReviewRows.length],
+          ['更新', job.updated],
+          ['重复或既有', job.skipped],
+          ['不符合条件', job.rejected],
+          ['失败', job.failed],
+          [job.batch ? '执行待确认' : '写入待确认', job.pending],
+        ].map(([label, count]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{count}</dd>
+          </div>
+        ))}
+      </dl>
       {job.pendingCandidates?.map((candidate) => (
         <div key={candidate.operation_id}>
           外部请求待确认 · {candidate.source_url}
@@ -970,77 +1028,77 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
           历史任务按原交接口径结束；此处保留实际新增档案数，企业最新初评级见客户库。
         </p>
       )}
-      <p className="muted">
-        自动新增 {job.inserted} · 人工补录新增 {job.manualInserted || 0} · 确认新增合计{' '}
-        {job.confirmedInserted ?? job.inserted} · 更新 {job.updated} · 重复或既有 {job.skipped} ·
-        待核实 {pendingReviews} · 不符合条件 {job.rejected} · 失败 {job.failed} ·{' '}
-        {job.batch ? '执行待确认' : '写入待确认'} {job.pending}
-      </p>
-      <p className="muted">
-        已搜索 {job.searches} 次 · 已研究 {job.researched} 家
-        {!!job.carriedCandidates && <> · 承接往轮候选 {job.carriedCandidates} 家</>}
-      </p>
-      {job.batch && (
+      <details className="batch-details batch-diagnostics">
+        <summary>
+          执行统计与用量
+          <ChevronDown size={15} aria-hidden="true" />
+        </summary>
         <p className="muted">
-          剩余 {job.remainingTarget} 家 · 已执行至第 {job.batch.number} 批
-          {job.insertedPerHour != null && (
-            <>
-              {' '}
-              · 平均{' '}
-              {job.insertedPerHour.toLocaleString('zh-CN', {
-                maximumFractionDigits: 1,
-              })}{' '}
-              家/小时
-            </>
-          )}
-          {job.batch.previousBoundary && <> · {batchBoundaries[job.batch.previousBoundary]}</>}
+          已搜索 {job.searches} 次 · 已研究 {job.researched} 家
+          {!!job.carriedCandidates && <> · 承接往轮候选 {job.carriedCandidates} 家</>}
         </p>
-      )}
-      {!!job.coverage?.languages.length && (
-        <p className="muted">
-          实际搜索语言 {job.coverage.languages.map((lang) => languageNames.of(lang)).join('、')}
-          {!!job.coverage.countries.length && (
-            <>
-              {' '}
-              · 检索地区{' '}
-              {job.coverage.countries
-                .map((country) => countryFor(country)?.zh || country)
-                .join('、')}
-            </>
-          )}
-        </p>
-      )}
-      {job.researchUsage && (
-        <p className="muted" title="模型请求按尝试统计；Token 仅累计供应商返回值。">
-          模型请求 {job.researchUsage.model_calls} 次 · 结果复用 {job.researchUsage.cache_hits} 次
-          {job.researchUsage.repeat_model_calls !== undefined && (
-            <> · 同条件同域名再次请求 {job.researchUsage.repeat_model_calls} 次</>
-          )}
-          {(job.researchUsage.input_tokens !== undefined ||
-            job.researchUsage.output_tokens !== undefined ||
-            job.researchUsage.total_tokens !== undefined ||
-            job.researchUsage.input_cached_tokens !== undefined) && (
-            <>
-              {' '}
-              · Token 输入 {job.researchUsage.input_tokens ?? '未返回'} / 输出{' '}
-              {job.researchUsage.output_tokens ?? '未返回'}
-              {job.researchUsage.input_cached_tokens !== undefined && (
-                <> · 服务商缓存命中 {job.researchUsage.input_cached_tokens} token</>
-              )}
-              {reportedTokens !== undefined && <> · 总计 {reportedTokens} token</>}
-              {job.inserted > 0 && reportedTokens !== undefined && (
-                <>
-                  {' '}
-                  · 每新增一家已报告 {Math.round(
-                    reportedTokens / job.inserted,
-                  ).toLocaleString()}{' '}
-                  token
-                </>
-              )}
-            </>
-          )}
-        </p>
-      )}
+        {job.batch && (
+          <p className="muted">
+            剩余 {job.remainingTarget} 家 · 已执行至第 {job.batch.number} 批
+            {job.insertedPerHour != null && (
+              <>
+                {' '}
+                · 平均{' '}
+                {job.insertedPerHour.toLocaleString('zh-CN', {
+                  maximumFractionDigits: 1,
+                })}{' '}
+                家/小时
+              </>
+            )}
+            {job.batch.previousBoundary && <> · {batchBoundaries[job.batch.previousBoundary]}</>}
+          </p>
+        )}
+        {!!job.coverage?.languages.length && (
+          <p className="muted">
+            实际搜索语言 {job.coverage.languages.map((lang) => languageNames.of(lang)).join('、')}
+            {!!job.coverage.countries.length && (
+              <>
+                {' '}
+                · 检索地区{' '}
+                {job.coverage.countries
+                  .map((country) => countryFor(country)?.zh || country)
+                  .join('、')}
+              </>
+            )}
+          </p>
+        )}
+        {job.researchUsage && (
+          <p className="muted" title="模型请求按尝试统计；Token 仅累计供应商返回值。">
+            模型请求 {job.researchUsage.model_calls} 次 · 结果复用 {job.researchUsage.cache_hits} 次
+            {job.researchUsage.repeat_model_calls !== undefined && (
+              <> · 同条件同域名再次请求 {job.researchUsage.repeat_model_calls} 次</>
+            )}
+            {(job.researchUsage.input_tokens !== undefined ||
+              job.researchUsage.output_tokens !== undefined ||
+              job.researchUsage.total_tokens !== undefined ||
+              job.researchUsage.input_cached_tokens !== undefined) && (
+              <>
+                {' '}
+                · Token 输入 {job.researchUsage.input_tokens ?? '未返回'} / 输出{' '}
+                {job.researchUsage.output_tokens ?? '未返回'}
+                {job.researchUsage.input_cached_tokens !== undefined && (
+                  <> · 服务商缓存命中 {job.researchUsage.input_cached_tokens} token</>
+                )}
+                {reportedTokens !== undefined && <> · 总计 {reportedTokens} token</>}
+                {job.inserted > 0 && reportedTokens !== undefined && (
+                  <>
+                    {' '}
+                    · 每新增一家已报告 {Math.round(
+                      reportedTokens / job.inserted,
+                    ).toLocaleString()}{' '}
+                    token
+                  </>
+                )}
+              </>
+            )}
+          </p>
+        )}
+      </details>
       <div className="result-actions">
         {!job.scheduleId &&
           !job.sourceDeletedAt &&
@@ -1120,11 +1178,33 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
           查看客户库
         </Link>
       </div>
+      <BatchDetailSection
+        title={`待核实客户（${pendingReviewRows.length}）`}
+        items={pendingReviewRows}
+        open
+        review
+        pageSize={10}
+      >
+        {(page) =>
+          page.length ? (
+            <DetailRows rows={page} jobId={job.id} onResolved={refreshReview} />
+          ) : (
+            <p className="batch-review-empty">本轮暂无待核实客户</p>
+          )
+        }
+      </BatchDetailSection>
+      {resolvedReviewRows.length > 0 && (
+        <BatchDetailSection
+          title={`已核实客户（${resolvedReviewRows.length}）`}
+          items={resolvedReviewRows}
+        >
+          {(page) => <DetailRows rows={page} jobId={job.id} onResolved={refreshReview} />}
+        </BatchDetailSection>
+      )}
       {searchStats.length > 0 && (
         <BatchDetailSection
           title={`查看实际搜索词与产出（${searchStats.length} 次）`}
           items={searchStats}
-          open={job.status !== 'running'}
         >
           {(page) => (
             <>
@@ -1238,12 +1318,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
         </BatchDetailSection>
       )}
       {insertedRows.length > 0 && (
-        <BatchDetailSection
-          title={`本轮新增（${insertedRows.length}）`}
-          items={insertedRows}
-          open
-          results
-        >
+        <BatchDetailSection title={`本轮新增（${insertedRows.length}）`} items={insertedRows}>
           {(page) => (
             <div
               className="batch-result-list"
@@ -1257,7 +1332,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
         </BatchDetailSection>
       )}
       {otherRows.length > 0 && (
-        <BatchDetailSection title={`其他处理结果（${otherRows.length}）`} items={otherRows} results>
+        <BatchDetailSection title={`其他处理结果（${otherRows.length}）`} items={otherRows}>
           {(page) => (
             <div
               className="batch-result-list"

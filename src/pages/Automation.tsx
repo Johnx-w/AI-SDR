@@ -647,12 +647,17 @@ export function Automation() {
             </div>
           </Modal>
         )}
-        <PageHeading eyebrow="ACQUISITION" title={taskViews.find((view) => view.id === tab)!.label}>
-          <button className="btn secondary" onClick={() => setRevision((n) => n + 1)}>
-            <RefreshCw size={15} />
-            刷新
-          </button>
-        </PageHeading>
+        {tab === 'new' && (
+          <PageHeading
+            eyebrow="ACQUISITION"
+            title={taskViews.find((view) => view.id === tab)!.label}
+          >
+            <button className="btn secondary" onClick={() => setRevision((n) => n + 1)}>
+              <RefreshCw size={15} />
+              刷新
+            </button>
+          </PageHeading>
+        )}
 
         {tab === 'schedules' ? (
           <ScheduledAcquisition />
