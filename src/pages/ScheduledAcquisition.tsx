@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarDays, Pause, Pencil, Play, X } from 'lucide-react';
+import { CalendarDays, ChevronDown, Pause, Pencil, Play, RefreshCw, X } from 'lucide-react';
 import { Badge, Empty } from '../components/ui';
 import {
   countryFor,
@@ -18,8 +18,20 @@ import {
   environmentPreferenceLabels,
   isAllProductScope,
 } from '../domain/acquisition-products.mjs';
+import './ScheduledAcquisition.css';
 
 const names = { enabled: '已启用', paused: '已暂停', closed: '已关闭', completed: '已结束' };
+const runNames = {
+  running: '运行中',
+  stopping: '正在停止',
+  paused: '已暂停',
+  completed: '已完成',
+  partial: '部分完成',
+};
+const isActivePlan = (plan: AcquisitionSchedule) =>
+  plan.status !== 'closed' &&
+  (plan.status !== 'completed' ||
+    Boolean(plan.lastJob && ['running', 'stopping', 'paused'].includes(plan.lastJob.status)));
 const time = (value: string | null) =>
   value
     ? new Date(value).toLocaleString('zh-CN', {
@@ -138,35 +150,37 @@ export function ScheduledAcquisition() {
       setBusy('');
     }
   }
-  const visible = plans.filter((plan) => {
-    const active =
-      plan.status !== 'closed' &&
-      (plan.status !== 'completed' ||
-        Boolean(plan.lastJob && ['running', 'stopping', 'paused'].includes(plan.lastJob.status)));
-    return filter === 'closed' ? !active : active;
-  });
+  const activePlans = plans.filter(isActivePlan);
+  const visible = filter === 'closed' ? plans.filter((plan) => !isActivePlan(plan)) : activePlans;
   return (
-    <>
-      <div className="acq-list-toolbar">
-        <p className="muted">管理计划与查看最近一轮执行结果</p>
-        <Link className="btn primary" to="/automation?mode=scheduled">
-          新建定时计划
-        </Link>
-      </div>
-      <p className="muted schedule-help">
-        各计划按所选时区到期，不同国家可同时执行。开启排队补跑的计划会保留未执行时点，等待同国上一轮结束；其他计划错过时点后直接进入下一轮。
-      </p>
-      <div className="filter-chips">
+    <div className="acq-schedule-page">
+      <header className="acq-schedule-heading">
+        <div>
+          <h1>定时计划</h1>
+          <p className="muted">按计划时区触发，实际启动时间以北京时间显示</p>
+        </div>
+        <div className="schedule-actions">
+          <button className="btn secondary" disabled={loading} onClick={() => void load()}>
+            <RefreshCw size={15} /> 刷新
+          </button>
+          <Link className="btn primary" to="/automation?mode=scheduled">
+            新建定时计划
+          </Link>
+        </div>
+      </header>
+      <div className="filter-chips schedule-filters" role="group" aria-label="计划状态">
         {[
-          ['active', '进行中的计划'],
-          ['closed', '已关闭计划'],
-        ].map(([value, label]) => (
+          { value: 'active', label: '进行中的计划', count: activePlans.length },
+          { value: 'closed', label: '已关闭计划', count: plans.length - activePlans.length },
+        ].map(({ value, label, count }) => (
           <button
             key={value}
             className={filter === value ? 'selected' : ''}
+            aria-pressed={filter === value}
             onClick={() => setFilter(value)}
           >
-            {label}
+            <span>{label}</span>
+            <small>{count}</small>
           </button>
         ))}
       </div>
@@ -187,110 +201,137 @@ export function ScheduledAcquisition() {
           }
         />
       ) : null}
-      <div className="schedule-list">
+      <div className="schedule-list" aria-busy={loading}>
         {visible.map((plan) => (
-          <section className="panel schedule-card" key={plan.id}>
-            <header>
+          <section
+            className="panel schedule-card"
+            key={plan.id}
+            aria-labelledby={`plan-${plan.id}`}
+          >
+            <header className="schedule-card-heading">
               <div>
-                <h2>
-                  <CalendarDays size={20} />
+                <h2 id={`plan-${plan.id}`}>
+                  <CalendarDays size={17} aria-hidden="true" />
                   {plan.name}
                 </h2>
-                <p>
-                  {scheduleRepeatLabel(plan.timing)} · {plan.timing.startDate} 起 ·{' '}
-                  {plan.timing.times.join('、')}（{scheduleZoneLabel(plan.timing.timezone)}）
-                </p>
               </div>
-              <Badge tone={plan.status === 'enabled' ? 'green' : 'neutral'}>
+              <Badge
+                tone={
+                  plan.status === 'enabled'
+                    ? 'green'
+                    : plan.status === 'paused'
+                      ? 'amber'
+                      : 'neutral'
+                }
+              >
                 {names[plan.status]}
               </Badge>
             </header>
-            <div className="schedule-target">
-              <span>
-                获客范围：
-                {plan.input.country === WORLDWIDE_COUNTRY
-                  ? WORLDWIDE_LABEL
-                  : countryFor(plan.input.country)?.zh || plan.input.country}
-                {plan.input.country !== WORLDWIDE_COUNTRY && isCountryScope(plan.input)
-                  ? '全境'
-                  : ''}
-                {plan.input.region ? ` / ${plan.input.region}` : ''}
-              </span>
-              <span>每次新增 {plan.input.target_count} 家</span>
-              <p>
-                {isAllProductScope(plan.input)
-                  ? `${ALL_PRODUCTS_LABEL}（成品、半成品和零件）`
-                  : plan.input.products?.length
-                    ? plan.input.products
-                        .map(
-                          (product) => `${product.label}（${directionLabels[product.direction]}）`,
-                        )
-                        .join('、')
-                    : plan.input.product}
-                {isAllProductScope(plan.input) &&
-                  plan.input.environment_preference &&
-                  plan.input.environment_preference !== 'all' && (
-                    <small>
-                      {' '}
-                      · {environmentPreferenceLabels[plan.input.environment_preference]}
-                    </small>
+            <div className="schedule-overview">
+              <div className="schedule-cadence">
+                <span>执行安排</span>
+                <strong>
+                  {scheduleRepeatLabel(plan.timing)} · {plan.timing.times.join('、')}
+                </strong>
+                <small>
+                  {plan.timing.startDate}
+                  {plan.timing.repeat === 'once' ? '' : ' 起'} ·{' '}
+                  {scheduleZoneLabel(plan.timing.timezone)}
+                </small>
+                {plan.timing.waitForPrevious && <small>同市场上一轮结束后补跑</small>}
+              </div>
+              <div className="schedule-target">
+                <span>获客范围</span>
+                <strong>
+                  {plan.input.country === WORLDWIDE_COUNTRY
+                    ? WORLDWIDE_LABEL
+                    : countryFor(plan.input.country)?.zh || plan.input.country}
+                  {plan.input.country !== WORLDWIDE_COUNTRY && isCountryScope(plan.input)
+                    ? '全境'
+                    : ''}
+                  {plan.input.region ? ` / ${plan.input.region}` : ''}
+                </strong>
+                <small>
+                  {isAllProductScope(plan.input)
+                    ? `${ALL_PRODUCTS_LABEL}（成品、半成品和零件）`
+                    : plan.input.products?.length
+                      ? plan.input.products
+                          .map(
+                            (product) =>
+                              `${product.label}（${directionLabels[product.direction]}）`,
+                          )
+                          .join('、')
+                      : plan.input.product}
+                  {isAllProductScope(plan.input) &&
+                    plan.input.environment_preference &&
+                    plan.input.environment_preference !== 'all' && (
+                      <span>
+                        {' '}
+                        · {environmentPreferenceLabels[plan.input.environment_preference]}
+                      </span>
+                    )}
+                </small>
+                <small>每轮新增目标 {plan.input.target_count} 家</small>
+              </div>
+              <dl className="schedule-times">
+                <div>
+                  <dt>下次计划启动（北京时间）</dt>
+                  <dd>{time(plan.nextRunAt)}</dd>
+                </div>
+                <div>
+                  <dt>上次实际启动（北京时间）</dt>
+                  <dd>{time(plan.lastRunAt)}</dd>
+                  {plan.lastScheduledAt && (
+                    <small className="muted">原排期 {time(plan.lastScheduledAt)}</small>
                   )}
-              </p>
+                </div>
+                <div>
+                  <dt>已触发</dt>
+                  <dd>{plan.runs} 次</dd>
+                </div>
+              </dl>
             </div>
-            <dl className="schedule-times">
-              <div>
-                <dt>计划到期时间（北京时间）</dt>
-                <dd>{time(plan.nextRunAt)}</dd>
-              </div>
-              <div>
-                <dt>上次实际启动（北京时间）</dt>
-                <dd>{time(plan.lastRunAt)}</dd>
-                {plan.lastScheduledAt && (
-                  <small className="muted">计划时间：{time(plan.lastScheduledAt)}</small>
-                )}
-              </div>
-              <div>
-                <dt>已触发次数</dt>
-                <dd>{plan.runs}</dd>
-              </div>
-            </dl>
-            <label>
-              <input
-                type="checkbox"
-                checked={firstTouchDrafts[plan.id]?.enabled ?? plan.input.auto_first_touch === true}
-                disabled={Boolean(busy) || plan.status === 'closed'}
-                onChange={(event) =>
-                  plan.sourcePause?.outreachPlanId
-                    ? setFirstTouchDrafts((current) => ({
-                        ...current,
-                        [plan.id]: {
-                          enabled: event.target.checked,
-                          revision: plan.sourceControlRevision || 0,
-                        },
-                      }))
-                    : void toggleFirstTouch(plan)
-                }
-              />
-              获客后自动首发
-            </label>
-            {plan.sourcePause?.outreachPlanId && (
-              <button
-                className="btn secondary"
-                disabled={Boolean(busy) || !firstTouchDrafts[plan.id] || !!plan.sourceDeletedAt}
-                onClick={() => void toggleFirstTouch(plan)}
-              >
-                保存自动首发设置
-              </button>
-            )}
-            <p className="muted">
-              开启后续轮次的自动首发；按最新已审核产品和可用邮箱匹配，无可用商务邮箱跳过本次，其他缺项保留原因。关闭开关同时停止待发邮件。
-            </p>
             {plan.lastError && (
               <p className="schedule-wait" role="status">
                 {plan.lastError}
               </p>
             )}
-            <footer>
+            <div className="schedule-policy">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={
+                    firstTouchDrafts[plan.id]?.enabled ?? plan.input.auto_first_touch === true
+                  }
+                  disabled={Boolean(busy) || plan.status === 'closed'}
+                  onChange={(event) =>
+                    plan.sourcePause?.outreachPlanId
+                      ? setFirstTouchDrafts((current) => ({
+                          ...current,
+                          [plan.id]: {
+                            enabled: event.target.checked,
+                            revision: plan.sourceControlRevision || 0,
+                          },
+                        }))
+                      : void toggleFirstTouch(plan)
+                  }
+                />
+                获客后自动首发
+              </label>
+              {plan.sourcePause?.outreachPlanId && (
+                <button
+                  className="btn secondary"
+                  disabled={Boolean(busy) || !firstTouchDrafts[plan.id] || !!plan.sourceDeletedAt}
+                  onClick={() => void toggleFirstTouch(plan)}
+                >
+                  保存自动首发设置
+                </button>
+              )}
+              <small>
+                按已审核产品和可用邮箱为后续轮次匹配首发，缺项保留原因。关闭后停止待发邮件。
+              </small>
+            </div>
+            <footer className="schedule-actions">
               {['enabled', 'paused'].includes(plan.status) && (
                 <Link
                   className="btn secondary"
@@ -342,28 +383,39 @@ export function ScheduledAcquisition() {
                   删除来源计划
                 </button>
               )}
-              {plan.lastJob && (
-                <button
-                  className="text-link"
-                  aria-expanded={expanded === plan.id}
-                  onClick={() => setExpanded(expanded === plan.id ? '' : plan.id)}
-                >
-                  {expanded === plan.id
-                    ? '收起本轮任务'
-                    : `查看本轮任务 · 新增 ${plan.lastJob.inserted} 家`}
-                </button>
-              )}
             </footer>
+            {plan.lastJob ? (
+              <button
+                className="schedule-latest"
+                aria-expanded={expanded === plan.id}
+                aria-controls={expanded === plan.id ? `plan-latest-${plan.id}` : undefined}
+                onClick={() => setExpanded(expanded === plan.id ? '' : plan.id)}
+              >
+                <strong>最近一轮</strong>
+                <span>
+                  {plan.lastJob.sourceDeletedAt ? '来源已删除' : runNames[plan.lastJob.status]}
+                  {' · '}新增 {plan.lastJob.inserted} 家
+                </span>
+                <span className="schedule-latest-toggle">
+                  {expanded === plan.id ? '收起本轮任务' : '查看本轮任务'}
+                  <ChevronDown size={16} aria-hidden="true" />
+                </span>
+              </button>
+            ) : (
+              <p className="schedule-latest-empty">最近一轮 · 暂无执行记录</p>
+            )}
             {expanded === plan.id && plan.lastJob && (
-              <BatchProgress
-                job={plan.lastJob}
-                busy={Boolean(busy)}
-                control={(action) => void controlJob(plan.lastJob!.id, action)}
-              />
+              <div className="schedule-latest-detail" id={`plan-latest-${plan.id}`}>
+                <BatchProgress
+                  job={plan.lastJob}
+                  busy={Boolean(busy)}
+                  control={(action) => void controlJob(plan.lastJob!.id, action)}
+                />
+              </div>
             )}
           </section>
         ))}
       </div>
-    </>
+    </div>
   );
 }

@@ -68,13 +68,48 @@ test('大任务首次展开仅渲染各表首页，保留分组条数和后续�
     ),
   );
   assert.match(html, /本轮新增（55）/);
-  assert.match(html, /其他处理结果（62）/);
+  assert.match(html, /待核实客户（62）/);
   assert.match(html, /实际搜索词与产出（56 次）/);
   assert.match(html, /第三方平台已过滤 56 条/);
   assert.match(html, /inserted-row-50/);
-  assert.match(html, /review-row-50/);
-  assert.doesNotMatch(html, /inserted-row-51|review-row-51|keyword-51|filtered-51\.example/);
+  assert.match(html, /review-row-10/);
+  assert.doesNotMatch(html, /inserted-row-51|review-row-11|keyword-51|filtered-51\.example/);
   assert.equal((html.match(/>下一页<\/button>/g) || []).length, 4);
+});
+
+test('执行详情把两种待核实候选、已核实和其他结果各放在对应列表', () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(BatchProgress, {
+        job: {
+          ...job,
+          rows: [
+            { result: 'review', name: '证据不足企业', review_kind: 'missing_evidence' },
+            { result: 'rejected', name: '已排除企业' },
+            { result: 'review', name: '采集失败企业', review_kind: 'collection_failed' },
+            { result: 'review', name: '已补录企业', review_resolution: { status: 'inserted' } },
+            { result: 'review', name: '已删除候选', review_resolution: { status: 'dismissed' } },
+          ],
+        },
+        control() {},
+        busy: false,
+      }),
+    ),
+  );
+  const start = html.indexOf('待核实客户（2）');
+  const resolved = html.indexOf('已核实客户（1）');
+  assert.ok(start > 0 && resolved > start);
+  const pending = html.slice(start, resolved);
+  assert.match(pending, /证据不足企业[\s\S]*候选缺证[\s\S]*采集失败企业[\s\S]*采集失败/);
+  assert.doesNotMatch(pending, /已排除企业|已补录企业|已删除候选/);
+  assert.match(
+    html.slice(resolved),
+    /已补录企业[\s\S]*核实后已入库[\s\S]*其他处理结果（1）[\s\S]*已排除企业/,
+  );
+  assert.doesNotMatch(html, /已删除候选/);
+  assert.match(render(), /待核实客户（0）[\s\S]*本轮暂无待核实客户/);
 });
 
 test('部分完成详情区分缺证、采集失败与供应商待确认并显示负责对象', () => {

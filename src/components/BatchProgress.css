@@ -1,0 +1,165 @@
+.batch-progress {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.batch-progress p {
+  margin: 0;
+}
+.batch-progress > .result-actions {
+  margin: 0;
+}
+.batch-summary {
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface-muted);
+}
+.batch-summary h3 {
+  margin: 4px 0 0;
+  font-size: 17px;
+}
+.batch-summary progress {
+  width: 100%;
+  height: 7px;
+  margin: 9px 0;
+  accent-color: var(--color-primary);
+}
+.batch-summary p,
+.batch-company-head small,
+.batch-company-evidence,
+.batch-metrics dt {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.batch-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(104px, 100%), 1fr));
+  gap: 6px;
+  margin: 0;
+}
+.batch-metrics > div {
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+}
+.batch-metrics dd {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.batch-details {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+}
+.batch-details > summary,
+.batch-review-action > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 650;
+}
+.batch-details > summary::-webkit-details-marker,
+.batch-review-action > summary::-webkit-details-marker {
+  display: none;
+}
+.batch-details > summary > svg:last-child,
+.batch-review-action > summary > svg:last-child {
+  margin-inline-start: auto;
+  flex: none;
+}
+:is(.batch-details, .batch-review-action)[open] > summary > svg:last-child {
+  transform: rotate(180deg);
+}
+.batch-review-details {
+  border-color: var(--color-warning-border);
+}
+.batch-review-details > summary {
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+  border-radius: 8px;
+}
+.batch-details > .table-scroll {
+  max-height: 340px;
+}
+.batch-details > .muted,
+.batch-details > .batch-review-empty {
+  padding: 9px 12px;
+}
+.batch-details-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--color-border);
+}
+.batch-result-list {
+  max-height: 340px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.batch-company-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.batch-company-list > li {
+  padding: 11px 12px;
+  border-top: 1px solid var(--color-border);
+}
+.batch-company-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.batch-company-head a {
+  color: var(--color-primary-text);
+}
+.batch-company-head small,
+.batch-company-evidence > small,
+.batch-review-action small {
+  display: block;
+}
+.batch-company-head .badge {
+  flex: none;
+}
+.batch-company-reason,
+.batch-company-evidence > small {
+  margin-top: 4px;
+}
+.batch-company-evidence:empty {
+  display: none;
+}
+.batch-review-action {
+  margin-top: 8px;
+}
+.batch-review-action > summary {
+  width: fit-content;
+  padding: 3px 0;
+  color: var(--color-primary-text);
+  font-size: 12px;
+}
+.batch-review-action[open] > :not(summary) {
+  margin-top: 8px;
+}
+.batch-review-action input:not([type='checkbox']),
+.batch-review-action textarea,
+.batch-review-action select {
+  max-width: 100%;
+}
+.batch-details td small {
+  display: block;
+  max-width: 480px;
+  margin-top: 6px;
+}

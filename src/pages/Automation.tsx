@@ -647,7 +647,7 @@ export function Automation() {
             </div>
           </Modal>
         )}
-        {tab !== 'runs' && (
+        {tab === 'new' && (
           <PageHeading
             eyebrow="ACQUISITION"
             title={taskViews.find((view) => view.id === tab)!.label}
