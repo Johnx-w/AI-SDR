@@ -82,8 +82,9 @@ test('待核实企业改正官网后走研究写入、刷新后保留结果且�
   ]);
   const nativeImpl = {
     store: { get: (id) => evidence.get(id) },
-    async research(_target, item, options) {
+    async research(_target, item, { isMaintaining, ...options }) {
       researchCalls++;
+      assert.equal(isMaintaining(), false);
       assert.deepEqual(options, {
         bypassExclusion: true,
         admissionVersion: 'website-admission-v1',
@@ -141,7 +142,8 @@ test('待核实企业改正官网后走研究写入、刷新后保留结果且�
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
         body: JSON.stringify({ source_url: url }),
       });
-    assert.equal((await post('https://old.example.org/', 'review-first')).status, 200);
+    const first = await post('https://old.example.org/', 'review-first');
+    assert.equal(first.status, 200, await first.text());
     assert.equal(
       (await (await post('https://old.example.org/', 'review-first')).json()).resolution.status,
       'review',

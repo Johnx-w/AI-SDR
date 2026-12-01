@@ -21,6 +21,16 @@ const post = (base, body = input, key = 'run-test-0001', headers = {}) =>
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, ...headers },
     body: JSON.stringify(body),
   });
+test('本地 HTTP 测试夹具逐次关闭连接', async () => {
+  await withApp({}, async (base) => {
+    for (let index = 0; index < 2; index++) {
+      const response = await fetch(base + '/api/health');
+      assert.deepEqual(await response.json(), { ok: true });
+      assert.equal(response.headers.get('connection'), 'close');
+    }
+  });
+});
+
 test('入口限制市场和已接入渠道，结构化客户类型成为新任务筛选', () => {
   assert.deepEqual(validateInput(input), {
     ...input,

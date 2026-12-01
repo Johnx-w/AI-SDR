@@ -70,7 +70,11 @@ export function createAcquisitionProvider({
     assessmentHistory: (...args) => service().assessmentHistory(...args),
     directoryFor: (...args) => service().directoryFor?.(...args),
     discover: (...args) => service().discover(...args),
-    research: (...args) => service().research(...args),
+    research: (input, item, options) =>
+      service().research(input, item, {
+        ...options,
+        isMaintaining: () => isMaintaining() || options?.isMaintaining?.() === true,
+      }),
     reviewEvidence: (id) => {
       const operation = id ? service().store?.get(id) : null;
       const research = operation?.research || {};
@@ -124,7 +128,8 @@ export function createAcquisitionProvider({
     status: (id, options) => service().status(id, { ...options, isMaintaining }),
     operationProgress: (id) => service().operationProgress?.(id),
     discoveryReady: (id) => service().discoveryReady?.(id),
-    maintainPageSnapshots: () => native?.store?.maintainPageSnapshots(),
+    maintainPageSnapshots: () => native?.store?.maintainPageSnapshots?.({ isMaintaining }),
+    snapshotCleanupPending: () => Boolean(native?.store?.snapshotCleanup),
     close: () => {
       const pending = customers.close?.();
       const instance = native ?? nativeImpl;

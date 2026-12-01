@@ -514,7 +514,8 @@ export function createApp({
               Boolean(
                 batch?.busy ||
                   batch?.recovering ||
-                  batch?.activeJobs().some((job) => ['running', 'stopping'].includes(job.status)),
+                  batch?.hasRunningJobs() ||
+                  provider.snapshotCleanupPending(),
               ),
             ),
             direct: running + activeReviews.size,
@@ -1466,11 +1467,9 @@ export function createApp({
       if (isMaintaining()) batch?.abortCollectors();
       else {
         startBackground();
-        try {
-          provider.maintainPageSnapshots();
-        } catch (error) {
+        void provider.maintainPageSnapshots()?.catch((error) => {
           console.error('官网快照清理失败：' + error.message);
-        }
+        });
       }
     }, 1000);
     maintenanceTimer.unref();

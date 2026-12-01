@@ -23,6 +23,28 @@ const batch = (messages, nextUid = 2, uidValidity = '1') => ({
   hasMore: false,
 });
 
+test('邮箱回读相同邮件时保留同步位置且不重写原文和会话', async (t) => {
+  const h = harness(t);
+  const mail = received('no-change', { bodyFormatVersion: 2, bodyHtml: '<p>Original body</p>' });
+  h.respond(batch([mail]));
+  await h.inbox.sync({ mailboxId: 'one' });
+  h.service.db.exec(`CREATE TEMP TABLE writes(kind TEXT);
+    CREATE TEMP TRIGGER record_message AFTER UPDATE ON main.mailbox_thread_messages
+      BEGIN INSERT INTO writes VALUES('message'); END;
+    CREATE TEMP TRIGGER record_thread AFTER UPDATE ON main.mailbox_threads
+      BEGIN INSERT INTO writes VALUES('thread'); END;`);
+  h.respond(batch([mail], 3));
+  assert.equal((await h.inbox.sync({ mailboxId: 'one' })).imported, 0);
+  assert.deepEqual(h.service.db.prepare('SELECT kind FROM writes').all(), []);
+  h.respond((_id, options) => {
+    assert.equal(options.cursors.INBOX.nextUid, 3);
+    return batch([{ ...mail, bodyHtml: '<p>Enriched body</p>' }], 4);
+  });
+  await h.inbox.sync({ mailboxId: 'one' });
+  const { id } = h.inbox.list().items[0];
+  assert.equal(h.inbox.detail(id).messages[0].bodyHtml, '<p>Enriched body</p>');
+});
+
 test('format upgrade rescans old cached mail once and enriches HTML without clearing original text or read state', async (t) => {
   const h = harness(t);
   h.respond(batch([received('old-format', { bodyFormatVersion: 2, inlineImages: [] })]));

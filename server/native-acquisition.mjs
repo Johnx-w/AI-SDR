@@ -907,12 +907,16 @@ export class NativeAcquisition {
       op,
       operationId,
       signal,
+      isMaintaining = () => false,
       check = () => {},
     } = {},
   ) {
     const initial = websiteUrl(sourceUrl);
     if (!initial) throw new Error('官网地址无效，仅接受公网 HTTPS 企业网站');
-    if (unified) this.store.maintainPageSnapshots();
+    if (unified)
+      await this.store.maintainPageSnapshots({
+        isMaintaining: () => isMaintaining() || signal?.aborted === true,
+      });
     const domain = domainKey(initial.href),
       pages = [],
       failures = new Set(),
@@ -1889,6 +1893,7 @@ export class NativeAcquisition {
         unified,
         check,
         signal,
+        isMaintaining,
         operationId: unified ? id : undefined,
         ...(resumable ? { op } : {}),
         refresh: bypassExclusion,

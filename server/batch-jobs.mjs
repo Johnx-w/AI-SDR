@@ -147,6 +147,15 @@ const executionRecordGroup = `CASE
   ELSE 'history'
 END`;
 const executionRecordPageSize = 10;
+const activeJobStatus = "json_extract(data,'$.status') IN ('running','stopping','paused')";
+const runningJobStatus = "json_extract(data,'$.status') IN ('running','stopping')";
+const interruptedReasons = [
+  'interrupted',
+  'uncertain',
+  'checkpointed',
+  'write_uncertain',
+  'paid_uncertain',
+];
 
 export class BatchJobs {
   constructor({
@@ -211,19 +220,27 @@ export class BatchJobs {
     this.collecting = new Map();
     this.resuming = new Set();
     this.closed = false;
-    for (const job of this.activeJobs())
-      if (['running', 'stopping'].includes(job.status)) {
-        job.status = 'paused';
-        job.reason = interruptedReason(job);
-        job.pending = job.current ? 1 : 0;
-        delete job.collectionWait;
-        for (const metric of job.searchStats || [])
-          if (metric.status === 'running') {
-            metric.status = 'interrupted';
-            metric.completedAt = new Date(this.now()).toISOString();
-          }
-        this.save(job);
-      }
+    for (const { id } of this.db
+      .prepare(
+        'SELECT id FROM jobs WHERE ' +
+          activeJobStatus +
+          ' AND ' +
+          runningJobStatus +
+          ' ORDER BY rowid DESC',
+      )
+      .all()) {
+      const job = this.get(id);
+      job.status = 'paused';
+      job.reason = interruptedReason(job);
+      job.pending = job.current ? 1 : 0;
+      delete job.collectionWait;
+      for (const metric of job.searchStats || [])
+        if (metric.status === 'running') {
+          metric.status = 'interrupted';
+          metric.completedAt = new Date(this.now()).toISOString();
+        }
+      this.save(job);
+    }
     if (this.schedule && this.provider === 'native') {
       this.recoveryTimer = setInterval(() => void this.recoverInterrupted(), recoveryIntervalMs);
       this.recoveryTimer.unref();
@@ -231,7 +248,6 @@ export class BatchJobs {
     }
   }
   save(job, { outreachControl = false } = {}) {
-    this.outreachSnapshot = null;
     const stored = this.db.prepare('SELECT data FROM jobs WHERE id=?').get(job.id);
     const latest = stored && JSON.parse(stored.data);
     if (latest?.stopRequested) {
@@ -278,6 +294,7 @@ export class BatchJobs {
     }
     job.updatedAt = new Date(this.now()).toISOString();
     this.db.prepare('UPDATE jobs SET data=? WHERE id=?').run(JSON.stringify(job), job.id);
+    if (latest?.input?.auto_first_touch || job.input.auto_first_touch) this.outreachSnapshot = null;
     return job;
   }
   get(id) {
@@ -388,17 +405,31 @@ export class BatchJobs {
   }
   activeJobs() {
     return this.db
-      .prepare(
-        "SELECT data FROM jobs WHERE json_extract(data,'$.status') IN ('running','stopping','paused') ORDER BY rowid DESC",
-      )
+      .prepare('SELECT data FROM jobs WHERE ' + activeJobStatus + ' ORDER BY rowid DESC')
       .all()
       .map((row) => JSON.parse(row.data));
+  }
+  hasRunningJobs() {
+    return Boolean(
+      this.db
+        .prepare(
+          'SELECT 1 FROM jobs WHERE ' + activeJobStatus + ' AND ' + runningJobStatus + ' LIMIT 1',
+        )
+        .get(),
+    );
   }
   active() {
     return this.activeJobs()[0];
   }
   blockingJob(country) {
-    return this.activeJobs().find((job) => job.input.country === country);
+    const row = this.db
+      .prepare(
+        'SELECT data FROM jobs WHERE ' +
+          activeJobStatus +
+          " AND COALESCE(json_extract(data,'$.input.country'),'')=? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(country ?? '');
+    return row ? JSON.parse(row.data) : undefined;
   }
   findByKey(key) {
     const row = this.db.prepare('SELECT data FROM jobs WHERE idem=?').get(key);
@@ -407,7 +438,17 @@ export class BatchJobs {
   outreachJobs() {
     return (this.outreachSnapshot ??= this.db
       .prepare(
-        "SELECT data FROM jobs WHERE json_extract(data,'$.input.auto_first_touch')=1 ORDER BY rowid",
+        `SELECT json_object(
+          'id',id,'input',json_object('auto_follow_up',data -> '$.input.auto_follow_up'),
+          'autoFirstTouchCancelled',data -> '$.autoFirstTouchCancelled',
+          'autoFirstTouchPaused',data -> '$.autoFirstTouchPaused',
+          'manualPaused',data -> '$.manualPaused','sourcePause',data -> '$.sourcePause',
+          'outreachGeneration',data -> '$.outreachGeneration','scheduleId',data -> '$.scheduleId',
+          'scope',data -> '$.scope','createdAt',data -> '$.createdAt',
+          'customerIds',json((SELECT json_group_array(value ->> '$.record_id')
+            FROM json_each(jobs.data, '$.rows') WHERE value ->> '$.stored'=1
+            AND COALESCE(value ->> '$.record_id','') <> ''))
+        ) AS data FROM jobs WHERE json_extract(data,'$.input.auto_first_touch')=1 ORDER BY rowid`,
       )
       .all()
       .map((row) => JSON.parse(row.data)));
@@ -542,7 +583,7 @@ export class BatchJobs {
     };
     if (executionVersion) job.batch = nextBatch(job);
     this.db.prepare('INSERT INTO jobs VALUES(?,?,?,?)').run(job.id, key, hash, JSON.stringify(job));
-    this.outreachSnapshot = null;
+    if (input.auto_first_touch) this.outreachSnapshot = null;
     this.kick(job.id);
     if (input.auto_first_touch) this.onOutreachChange();
     return job;
@@ -958,7 +999,27 @@ export class BatchJobs {
     return recovery;
   }
   async resumeInterrupted() {
-    await Promise.allSettled(this.activeJobs().map((job) => this.resumeJob(job)));
+    const candidates = this.db
+      .prepare(
+        `SELECT id FROM jobs WHERE ${activeJobStatus}
+      AND json_extract(data,'$.status')='paused'
+      AND json_extract(data,'$.provider')=? AND json_extract(data,'$.scope')=?
+      AND json_extract(data,'$.reason') IN (${interruptedReasons.map(() => '?').join(',')})
+      ORDER BY rowid DESC`,
+      )
+      .all(this.provider, this.scope, ...interruptedReasons);
+    const work = [];
+    for (const { id } of candidates) {
+      if (this.closed || this.isMaintaining()) break;
+      if (this.working.has(id) || this.resuming.has(id)) continue;
+      work.push(
+        Promise.resolve()
+          .then(() => this.resumeJob(this.get(id)))
+          .catch(() => {}),
+      );
+      await yieldToRequests();
+    }
+    await Promise.all(work);
   }
   async resumeJob(job) {
     if (
@@ -968,9 +1029,7 @@ export class BatchJobs {
       this.resuming.has(job.id) ||
       this.provider !== 'native' ||
       job.status !== 'paused' ||
-      !['interrupted', 'uncertain', 'checkpointed', 'write_uncertain', 'paid_uncertain'].includes(
-        job.reason,
-      ) ||
+      !interruptedReasons.includes(job.reason) ||
       job.provider !== this.provider ||
       job.scope !== this.scope
     )

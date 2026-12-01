@@ -509,9 +509,17 @@ export class MailConversations {
       ) {
         enriched = { ...enriched, sendOrigin: old.source, source: 'imap', deliveryStatus: 'sent' };
       }
-      this.db
-        .prepare('UPDATE mailbox_thread_messages SET data=? WHERE id=?')
-        .run(JSON.stringify(enriched), id);
+      const serialized = JSON.stringify(enriched);
+      if (serialized === prior.data && !Object.keys(extra).length) {
+        const thread = this.db
+          .prepare(
+            "SELECT json_extract(data,'$.mailboxId') AS mailboxId, json_extract(data,'$.account') AS account FROM mailbox_threads WHERE id=?",
+          )
+          .get(prior.thread_id);
+        if (thread?.mailboxId === mailbox.id && thread.account === mailbox.email) return 0;
+      }
+      if (serialized !== prior.data)
+        this.db.prepare('UPDATE mailbox_thread_messages SET data=? WHERE id=?').run(serialized, id);
       const changedHeaders =
         (enriched.inReplyTo && enriched.inReplyTo !== old.inReplyTo) ||
         (enriched.references?.length &&
