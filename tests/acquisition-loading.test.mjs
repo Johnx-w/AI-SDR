@@ -12,6 +12,43 @@ import React from 'react';
 
 const { acquisitionApi } = loadModule(new URL('../src/services/acquisition.ts', import.meta.url));
 
+test('维护与自动恢复筛掉无需读取正文的历史和人工暂停轮次', async (t) => {
+  const manager = new BatchJobs({ scope: 'fixture', schedule: false });
+  t.after(() => manager.close());
+  const rows = [
+    { id: 'jp', input: { country: 'Japan' }, status: 'paused', reason: 'checkpointed' },
+    { id: 'au', input: { country: 'Australia' }, status: 'paused', reason: 'manual_pause' },
+    { id: 'gb', input: { country: 'United Kingdom' }, status: 'completed' },
+  ];
+  const insert = manager.db.prepare('INSERT INTO jobs VALUES(?,?,?,?)');
+  for (const job of rows)
+    insert.run(
+      job.id,
+      job.id,
+      'fixture',
+      JSON.stringify({ ...job, provider: 'native', scope: 'fixture' }),
+    );
+  assert.equal(manager.hasRunningJobs(), false);
+  const read = t.mock.method(manager, 'get');
+  const resume = t.mock.method(manager, 'resumeJob', async () => {});
+  await manager.resumeInterrupted();
+  assert.deepEqual(
+    read.mock.calls.map((call) => call.arguments[0]),
+    ['jp'],
+  );
+  assert.deepEqual(
+    resume.mock.calls.map((call) => call.arguments[0].id),
+    ['jp'],
+  );
+  insert.run(
+    'ca',
+    'ca',
+    'fixture',
+    JSON.stringify({ id: 'ca', input: { country: 'Canada' }, status: 'stopping' }),
+  );
+  assert.equal(manager.hasRunningJobs(), true);
+});
+
 test('展开摘要才读取详情，更新时间变化后刷新，旧请求不能覆盖新任务', async () => {
   const states = [];
   const effects = [];

@@ -214,7 +214,7 @@ for (const interruptAt of ['官网正文已保存', '已派模型应答返回', 
           '<p>' + supplementary + '</p>',
         );
         assert.equal(store.snapshotById(failed.snapshot_id).content, shell);
-        store.prunePageSnapshots({ now: Date.parse(unused.acquired_at) + 8 * 86400000 });
+        await store.prunePageSnapshots({ now: Date.parse(unused.acquired_at) + 8 * 86400000 });
         for (const attempt of [unused, failed]) {
           const compacted = store.snapshotById(attempt.snapshot_id);
           assert.equal(compacted.body_pruned, true);
@@ -1845,7 +1845,40 @@ test('服务正常停止时收回活跃浏览器，重启补抓未保存的网�
   });
 });
 
-test('快照保留期和缓存容量只清理未引用页面，保留在途和档案原文', () => {
+test('后台快照清理在批次之间让出事件循环，维护开始后保留其余记录', async () => {
+  const store = new AcquisitionStore(':memory:', 'bounded-prune');
+  const now = Date.parse('2030-02-01T00:00:00Z');
+  let maintaining = false;
+  try {
+    for (let i = 0; i < 32; i++) {
+      const url = 'https://company-' + i + '.example.org/';
+      store.savePageSnapshot({
+        requested_url: url,
+        final_url: url,
+        acquired_at: '2030-01-01T00:00:00.000Z',
+        method: 'node',
+        status: 'ok',
+        content: 'old archived body '.repeat(10000),
+      });
+    }
+    const remain = () =>
+      store.db.prepare('SELECT count(*) AS n FROM acquisition_page_snapshots').get().n;
+    const prune = store.prunePageSnapshots({ now, isMaintaining: () => maintaining });
+    for (let frame = 0; frame < 20 && remain() === 32; frame++)
+      await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(remain() < 32 && remain() > 0);
+    maintaining = true;
+    await prune;
+    assert.ok(remain() > 0);
+    maintaining = false;
+    await store.prunePageSnapshots({ now, isMaintaining: () => maintaining });
+    assert.equal(remain(), 0);
+  } finally {
+    store.close();
+  }
+});
+
+test('快照保留期和缓存容量只清理未引用页面，保留在途和档案原文', async () => {
   const store = new AcquisitionStore(':memory:', 'retention-fixture', { snapshotCacheBytes: 550 });
   const now = Date.parse('2030-02-01T00:00:00Z');
   const snapshot = (name, date, operationId) => {
@@ -1885,7 +1918,7 @@ test('快照保留期和缓存容量只清理未引用页面，保留在途和�
     const expired = snapshot('old-unreferenced', old);
     const overflow = snapshot('overflow', '2030-01-31T22:00:00.000Z');
     const latest = snapshot('latest', '2030-01-31T23:00:00.000Z');
-    store.prunePageSnapshots({ now });
+    await store.prunePageSnapshots({ now });
     assert.equal(store.snapshotById(inFlight.snapshot_id).content, inFlight.content);
     assert.equal(store.snapshotById(history.snapshot_id).content, history.content);
     assert.equal(store.snapshotById(legacyPin.snapshot_id).body_pruned, true);

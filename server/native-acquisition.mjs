@@ -912,7 +912,8 @@ export class NativeAcquisition {
   ) {
     const initial = websiteUrl(sourceUrl);
     if (!initial) throw new Error('官网地址无效，仅接受公网 HTTPS 企业网站');
-    if (unified) this.store.maintainPageSnapshots();
+    if (unified)
+      await this.store.maintainPageSnapshots({ isMaintaining: () => signal?.aborted === true });
     const domain = domainKey(initial.href),
       pages = [],
       failures = new Set(),

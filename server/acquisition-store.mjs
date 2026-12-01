@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { domainKey } from './website-identity.mjs';
 import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { exclusionDecision } from './exclusion-decision.mjs';
@@ -257,78 +258,108 @@ export class AcquisitionStore {
     }
     return this.snapshotDiskCheck.sufficient;
   }
-  maintainPageSnapshots() {
+  maintainPageSnapshots({ isMaintaining = () => false } = {}) {
     const now = Date.now();
-    if (this.lastSnapshotCleanup === undefined || now >= this.lastSnapshotCleanup + 3600000) {
-      this.prunePageSnapshots({ now });
-      this.lastSnapshotCleanup = now;
-    }
+    if (
+      this.snapshotCleanup ||
+      (this.lastSnapshotCleanup !== undefined && now < this.lastSnapshotCleanup + 3600000)
+    )
+      return;
+    this.snapshotCleanup = this.prunePageSnapshots({ now, isMaintaining })
+      .then((complete) => {
+        if (complete) this.lastSnapshotCleanup = now;
+      })
+      .finally(() => {
+        this.snapshotCleanup = undefined;
+      });
+    return this.snapshotCleanup;
   }
-  prunePageSnapshots({ now = Date.now() } = {}) {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const migration = 'snapshot-references-v2';
-      if (
-        !this.db
-          .prepare('SELECT 1 FROM acquisition_migrations WHERE scope=? AND name=?')
-          .get(this.scope, migration)
-      ) {
-        this.db
-          .prepare(
-            `INSERT OR IGNORE INTO acquisition_snapshot_refs(scope,snapshot_id,operation_id)
-          SELECT ?, j.atom, o.id FROM acquisition_operations o, json_tree(o.data) j
-          WHERE COALESCE(json_extract(o.data,'$.scope'),'')=? AND j.type='text'
-            AND (j.key='snapshot_id' OR j.path LIKE '%.snapshot_ids')`,
-          )
-          .run(this.scope, this.scope);
-        for (const { data } of this.db
-          .prepare(
-            `SELECT data FROM acquisition_operations
-          WHERE COALESCE(json_extract(data,'$.scope'),'')=? AND json_extract(data,'$.state')='completed'`,
-          )
-          .iterate(this.scope))
-          this.retainQuotedSnapshots(JSON.parse(data));
-        this.db
-          .prepare('INSERT INTO acquisition_migrations(scope,name) VALUES(?,?)')
-          .run(this.scope, migration);
+  async prunePageSnapshots({ now = Date.now(), isMaintaining = () => false } = {}) {
+    const paused = () => this.closed || isMaintaining();
+    const transaction = (write) => {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        write();
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
       }
-      const candidates = `WITH unused AS (
-        SELECT id, acquired_at,
-          SUM(length(CAST(data AS BLOB))) OVER (ORDER BY acquired_at DESC,rowid DESC) AS total
-        FROM acquisition_page_snapshots p
-        WHERE scope=? AND status<>'pruned' AND NOT EXISTS (
-          SELECT 1 FROM acquisition_snapshot_refs r WHERE r.scope=p.scope AND r.snapshot_id=p.id
-        )
-      )`;
-      const cutoff = `scope=? AND id IN (SELECT id FROM unused WHERE acquired_at<? OR total>?)`;
-      const recorded = `EXISTS (SELECT 1 FROM acquisition_snapshot_history_refs r
-        WHERE r.scope=p.scope AND r.snapshot_id=p.id)`;
-      const parameters = [
-        this.scope,
-        this.scope,
-        new Date(now - PAGE_SNAPSHOT_RETENTION_MS).toISOString(),
-        this.canPersistPageBodies() ? this.snapshotCacheBytes : 0,
-      ];
+    };
+    await yieldToRequests();
+    if (paused()) return false;
+
+    const migration = 'snapshot-references-v2';
+    if (
+      !this.db
+        .prepare('SELECT 1 FROM acquisition_migrations WHERE scope=? AND name=?')
+        .get(this.scope, migration)
+    ) {
+      let cursor = 0;
+      const operations = this.db.prepare(
+        'SELECT rowid, id, data FROM acquisition_operations WHERE rowid>? ORDER BY rowid LIMIT 8',
+      );
+      const legacyRefs = this.db
+        .prepare(`INSERT OR IGNORE INTO acquisition_snapshot_refs(scope,snapshot_id,operation_id)
+        SELECT ?,atom,? FROM json_tree(?) WHERE type='text' AND (key='snapshot_id' OR path LIKE '%.snapshot_ids')`);
+      for (;;) {
+        const rows = operations.all(cursor);
+        if (!rows.length) break;
+        transaction(() => {
+          for (const row of rows) {
+            const operation = JSON.parse(row.data);
+            if ((operation.scope ?? '') !== this.scope) continue;
+            legacyRefs.run(this.scope, row.id, row.data);
+            if (operation.state === 'completed') this.retainQuotedSnapshots(operation);
+          }
+        });
+        cursor = rows.at(-1).rowid;
+        await yieldToRequests();
+        if (paused()) return false;
+      }
       this.db
-        .prepare(
-          `${candidates}
-        DELETE FROM acquisition_page_snapshots AS p WHERE ${cutoff} AND NOT ${recorded}`,
-        )
-        .run(...parameters);
-      this.db
-        .prepare(
-          `${candidates}
-        UPDATE acquisition_page_snapshots AS p
-        SET status='pruned',
-          data=json_set(json_remove(data,'$.content','$.raw_content','$.links'),'$.body_pruned',json('true'))
-        WHERE ${cutoff} AND ${recorded}`,
-        )
-        .run(...parameters);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
+        .prepare('INSERT OR IGNORE INTO acquisition_migrations(scope,name) VALUES(?,?)')
+        .run(this.scope, migration);
     }
+
+    // Sort metadata without materializing stored page bodies. New references are
+    // checked again in each write batch after yielding to foreground requests.
+    const unreferenced = `status<>'pruned' AND NOT EXISTS(
+      SELECT 1 FROM acquisition_snapshot_refs r WHERE r.scope=p.scope AND r.snapshot_id=p.id)`;
+    const recorded = `EXISTS(SELECT 1 FROM acquisition_snapshot_history_refs r
+      WHERE r.scope=p.scope AND r.snapshot_id=p.id)`;
+    const candidates = this.db
+      .prepare(
+        `SELECT id,acquired_at FROM acquisition_page_snapshots p
+      WHERE scope=? AND ${unreferenced} ORDER BY acquired_at DESC,rowid DESC`,
+      )
+      .all(this.scope);
+    const selectSize = this.db.prepare(`SELECT length(CAST(data AS BLOB)) AS size
+      FROM acquisition_page_snapshots p WHERE scope=? AND id=? AND ${unreferenced}`);
+    const remove = this.db.prepare(`DELETE FROM acquisition_page_snapshots AS p
+      WHERE scope=? AND id=? AND ${unreferenced} AND NOT ${recorded}`);
+    const prune = this.db.prepare(`UPDATE acquisition_page_snapshots AS p
+      SET status='pruned',data=json_set(json_remove(data,'$.content','$.raw_content','$.links'),'$.body_pruned',json('true'))
+      WHERE scope=? AND id=? AND ${unreferenced} AND ${recorded}`);
+    const cutoff = new Date(now - PAGE_SNAPSHOT_RETENTION_MS).toISOString();
+    const quota = this.canPersistPageBodies() ? this.snapshotCacheBytes : 0;
+    let cumulative = 0;
+    for (let offset = 0; offset < candidates.length; offset += 4) {
+      await yieldToRequests();
+      if (paused()) return false;
+      transaction(() => {
+        for (const { id, acquired_at } of candidates.slice(offset, offset + 4)) {
+          if (acquired_at >= cutoff && cumulative <= quota) {
+            const page = selectSize.get(this.scope, id);
+            if (!page) continue;
+            cumulative += page.size;
+            if (cumulative <= quota) continue;
+          }
+          if (!remove.run(this.scope, id).changes) prune.run(this.scope, id);
+        }
+      });
+    }
+    return true;
   }
   snapshotById(id, { verify = false } = {}) {
     const row = this.db
@@ -739,6 +770,7 @@ export class AcquisitionStore {
     }
   }
   close() {
+    this.closed = true;
     this.db.close();
   }
 }
