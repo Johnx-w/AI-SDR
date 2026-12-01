@@ -32,6 +32,25 @@ test(
             ? route.fulfill({ json: { count: 0 } })
             : route.fulfill({ status: 503, json: {} }),
         );
+        const { initialInboxes, initialConversations } = await server.ssrLoadModule(
+          '/tests/social-fixtures.ts',
+        );
+        await page.route('**/connections/workspace?**', (r) =>
+          r.fulfill({
+            json: { inboxes: initialInboxes, conversations: initialConversations, more: false },
+          }),
+        );
+        await page.route('**/connections/threads/**', (r) =>
+          r.fulfill({
+            json: {
+              messages:
+                initialConversations.find(
+                  (c) => c.id === Number(new URL(r.request().url()).pathname.split('/').at(-1)),
+                )?.messages || [],
+              more: false,
+            },
+          }),
+        );
         await page.goto('http://127.0.0.1:' + server.httpServer.address().port);
         await page.getByRole('link', { name: '社媒沟通', exact: true }).click();
         const navigation = page.getByRole('navigation', { name: '社媒沟通二级导航' });
@@ -64,6 +83,18 @@ test(
           await thread.getByText('WhatsApp · ' + account, { exact: true }).waitFor();
           await thread.getByRole('heading', { name, exact: true }).waitFor();
         }
+        const thread = page.getByRole('region', { name: '会话内容' });
+        let wrote = false;
+        await page.route('**/connections/threads/*/reply', (r) => {
+          assert.equal(r.request().postDataJSON().message, '确认这条回复');
+          assert.ok(r.request().postDataJSON().clientId);
+          wrote = true;
+          return r.fulfill({ json: { status: 'accepted' } });
+        });
+        await thread.getByLabel('回复内容').fill('确认这条回复');
+        await thread.getByRole('button', { name: '发送回复' }).click();
+        await page.getByText('平台已接受回复').waitFor();
+        assert.ok(wrote);
         for (const width of [1100, 390]) {
           await page.setViewportSize({ width, height: 713 });
           const bounds = await page.locator('.social-workspace').boundingBox();
@@ -85,6 +116,18 @@ test(
             .click();
           const modal = page.getByRole('dialog');
           await modal.getByText('渠道连接服务暂不可用。', { exact: false }).waitFor();
+          if (channel === 'WhatsApp') {
+            await modal.getByLabel('接入方式').selectOption('login');
+            await modal.getByRole('button', { name: '使用 Meta 登录' }).waitFor();
+          }
+          if (channel === 'Facebook') {
+            await modal.getByLabel('接入方式').selectOption('manual');
+            await modal.getByLabel('Page Access Token').waitFor();
+          }
+          if (channel === 'LinkedIn') {
+            await modal.getByLabel('Oktopost API Key').waitFor();
+            await modal.getByLabel('Oktopost 数据中心').selectOption('eu');
+          }
           assert.equal(
             await modal
               .locator('button[type="submit"],footer button:last-child')
@@ -101,6 +144,7 @@ test(
         await page.route('**/api/v1/social/connections/**', async (route) => {
           const req = route.request(),
             path = new URL(req.url()).pathname;
+          if (path.endsWith('/workspace') || path.includes('/threads/')) return route.fallback();
           if (path.endsWith('/availability')) return route.fulfill({ json: { available: true } });
           if (path.endsWith('/verify')) {
             assert.equal(req.postDataJSON().phoneNumberId, '12345');
@@ -125,6 +169,71 @@ test(
         await modal.getByRole('button', { name: '接入账号' }).click();
         await settings.getByText('WhatsApp · +12002').waitFor();
         assert.equal(await settings.getByText('WhatsApp · +44001').count(), 0);
+        await page.route('**/connections/whatsapp/availability', (r) =>
+          r.fulfill({
+            json: { available: true, appId: 'app', configId: 'config', version: 'v25.0' },
+          }),
+        );
+        await page.route('https://connect.facebook.net/en_US/sdk.js', (r) =>
+          r.fulfill({
+            contentType: 'application/javascript',
+            body: "window.FB={init(){},login(callback){callback({authResponse:{code:'temporary'}});window.dispatchEvent(new MessageEvent('message',{origin:'https://www.facebook.com',data:JSON.stringify({type:'WA_EMBEDDED_SIGNUP',event:'FINISH',data:{waba_id:'301',phone_number_id:'302'}})}));}};",
+          }),
+        );
+        let embedded = false;
+        await page.route('**/connections/whatsapp/embedded', (r) => {
+          assert.deepEqual(r.request().postDataJSON(), {
+            code: 'temporary',
+            businessAccountId: '301',
+            phoneNumberId: '302',
+          });
+          embedded = true;
+          return r.fulfill({ json: { session: 's1' } });
+        });
+        await settings
+          .locator('.social-platforms button')
+          .filter({ hasText: /^WhatsApp/ })
+          .click();
+        await modal.getByLabel('接入方式').selectOption('login');
+        await modal.getByRole('button', { name: '使用 Meta 登录' }).click();
+        await modal.getByLabel('已授权账号').waitFor();
+        assert.ok(embedded);
+        await modal.getByRole('button', { name: '关闭', exact: true }).click();
+        for (const [channel, label, fields] of [
+          ['Facebook', '验证公共主页', { pageId: '5821', accessToken: 'page-test' }],
+          [
+            'LinkedIn',
+            '读取公司主页',
+            { accountId: 'partner-user', apiKey: 'key-test', region: 'eu' },
+          ],
+        ]) {
+          let verified = false;
+          const slug = channel.toLowerCase();
+          await page.route('**/connections/' + slug + '/verify', (r) => {
+            assert.deepEqual(r.request().postDataJSON(), fields);
+            verified = true;
+            return r.fulfill({ json: { session: 's2' } });
+          });
+          await page.route('**/sessions/s2/assets', (r) =>
+            r.fulfill({
+              json: { channel: slug, assets: [{ id: '12', name: '公司主页', account: '12' }] },
+            }),
+          );
+          await settings
+            .locator('.social-platforms button')
+            .filter({ hasText: new RegExp('^' + channel) })
+            .click();
+          if (channel === 'Facebook') await modal.getByLabel('接入方式').selectOption('manual');
+          for (const [field, value] of Object.entries(fields)) {
+            const el = modal.locator('[name="' + field + '"]');
+            if (field === 'region') await el.selectOption(value);
+            else await el.fill(value);
+          }
+          await modal.getByRole('button', { name: label }).click();
+          await modal.getByLabel('已授权账号').waitFor();
+          assert.ok(verified);
+          await modal.getByRole('button', { name: '关闭', exact: true }).click();
+        }
         assert.doesNotMatch(await settings.innerText(), /演示|分配|负责人|成员/);
       } finally {
         await browser.close();

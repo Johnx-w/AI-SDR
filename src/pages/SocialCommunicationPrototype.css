@@ -1122,3 +1122,22 @@
     padding: 8px;
   }
 }
+
+.social-dialog h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.social-settings-empty {
+  padding: 22px 15px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--social-muted);
+  font-size: 13px;
+}
+.social-dialog-fields input:focus-visible,
+.social-dialog-fields select:focus-visible {
+  outline: 2px solid var(--social-accent);
+  outline-offset: 1px;
+}
