@@ -60,29 +60,39 @@ export function canonicalSocialHost(host) {
 
 export function enabledPostPlatforms(filters) {
   return postPlatforms.filter(
-    (platform) =>
-      !filters?.disabledPostPlatforms.includes(platform.id) &&
-      !filters?.blockedDomains.some((domain) => matchesDomain(platform.domains[0], domain)),
+    (platform) => !configuredPlatformMatch('https://' + platform.domains[0], filters),
   );
 }
 
-export function isConfiguredPlatformBlocked(value, filters) {
-  if (!filters) return false;
+export function socialPlatform(value) {
+  const host = domainKey(value);
+  return postPlatforms.find(({ domains }) => domains.some((domain) => matchesDomain(host, domain)));
+}
+
+const legacyRules = (domains = []) =>
+  domains.map((domain) => ({ domain, scope: 'all', subdomains: true, active: true }));
+
+export function configuredPlatformMatch(value, filters, forWebsite = false) {
+  if (!filters) return null;
   const host = domainKey(value);
   const canonical = canonicalSocialHost(host);
-  return (
-    filters.blockedDomains.some(
-      (domain) => matchesDomain(host, domain) || matchesDomain(canonical, domain),
-    ) ||
-    postPlatforms.some(
-      ({ id, domains }) =>
-        filters.disabledPostPlatforms.includes(id) &&
-        (domains.includes(canonical) || domains.some((domain) => matchesDomain(host, domain))),
-    )
+  const rule = (filters.domainRules ?? legacyRules(filters.blockedDomains)).find(
+    ({ domain, scope, subdomains, active }) => {
+      if (!active || (!forWebsite && scope !== 'all')) return false;
+      const ruleDomain = domain === 'twitter.com' ? 'x.com' : domain;
+      return subdomains
+        ? matchesDomain(host, domain) || matchesDomain(canonical, ruleDomain)
+        : host === domain || (host === 'twitter.com' ? 'x.com' : host) === ruleDomain;
+    },
   );
+  if (rule) return { domain: rule.domain };
+  const platform = !forWebsite && socialPlatform(value);
+  return platform && filters.disabledPostPlatforms.includes(platform.id)
+    ? { platform: platform.label }
+    : null;
 }
 
-const initial = { disabledPostPlatforms: [], blockedDomains: [] };
+const initial = { disabledPostPlatforms: [], domainRules: [] };
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 function validateDomain(value) {
@@ -107,25 +117,48 @@ export function initPlatformFilters(db) {
 
 export function readPlatformFilters(db) {
   const row = db.prepare('SELECT revision,data FROM acquisition_platform_filters WHERE id=1').get();
-  return { revision: row.revision, ...JSON.parse(row.data) };
+  const { disabledPostPlatforms, domainRules, blockedDomains } = JSON.parse(row.data);
+  return {
+    revision: row.revision,
+    disabledPostPlatforms,
+    domainRules: domainRules ?? legacyRules(blockedDomains),
+  };
 }
 
-export function savePlatformFilters(db, input) {
-  const { revision, disabledPostPlatforms, blockedDomains } = input || {};
+export function validatePlatformSelection(input) {
+  const { disabledPostPlatforms, domainRules } = input || {};
   if (
-    !Number.isSafeInteger(revision) ||
-    revision < 0 ||
     !Array.isArray(disabledPostPlatforms) ||
     disabledPostPlatforms.length > postPlatforms.length ||
     disabledPostPlatforms.some((id) => !postPlatforms.some((p) => p.id === id)) ||
-    !Array.isArray(blockedDomains) ||
-    blockedDomains.length > 100
+    !Array.isArray(domainRules) ||
+    domainRules.length > 100
   )
     throw fail(400, '平台设置格式无效，最多可添加 100 个域名');
-  const settings = {
+  const domains = new Set();
+  const rules = domainRules.map((rule) => {
+    const { domain, scope, subdomains, active } = rule || {};
+    if (
+      !['all', 'website'].includes(scope) ||
+      typeof subdomains !== 'boolean' ||
+      typeof active !== 'boolean'
+    )
+      throw fail(400, '域名规则格式无效');
+    const normalized = validateDomain(domain);
+    if (domains.has(normalized)) throw fail(400, '域名规则重复：' + normalized);
+    domains.add(normalized);
+    return { domain: normalized, scope, subdomains, active };
+  });
+  return {
     disabledPostPlatforms: [...new Set(disabledPostPlatforms)].sort(),
-    blockedDomains: [...new Set(blockedDomains.map(validateDomain))].sort(),
+    domainRules: rules.sort((a, b) => a.domain.localeCompare(b.domain)),
   };
+}
+
+export function savePlatformFilters(db, input) {
+  const revision = input?.revision;
+  if (!Number.isSafeInteger(revision) || revision < 0) throw fail(400, '平台设置版本无效');
+  const settings = validatePlatformSelection(input);
   const saved = db
     .prepare(
       'UPDATE acquisition_platform_filters SET data=?, revision=revision+1 WHERE id=1 AND revision=?',
@@ -138,7 +171,12 @@ export function savePlatformFilters(db, input) {
 export function describePlatformFilters(settings) {
   return {
     ...settings,
-    postPlatforms: postPlatforms.map(({ id, label, domains }) => ({ id, label, domains })),
+    postPlatforms: postPlatforms.map(({ id, label, domains, profileQuerySite }) => ({
+      id,
+      label,
+      domains,
+      companyProfiles: !!profileQuerySite,
+    })),
     websiteLabels: [...websiteLabels].sort(),
     websiteDomains: [...thirdPartyPlatformDomains].sort(),
     websitePatterns,

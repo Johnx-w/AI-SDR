@@ -815,7 +815,15 @@ test('立即轮次和定时轮次应用已保存的平台设置，默认社媒�
             body: JSON.stringify({
               revision: initial.revision,
               disabledPostPlatforms: ['facebook'],
-              blockedDomains: [harbour.website.replace(/^https:\/\//, '').replace(/\/$/, '')],
+              domainRules: [
+                {
+                  domain: new URL(harbour.website).hostname,
+                  scope: 'website',
+                  subdomains: true,
+                  active: true,
+                },
+                { domain: 'instagram.com', scope: 'website', subdomains: true, active: true },
+              ],
             }),
           });
           assert.equal(response.status, 200);
@@ -827,6 +835,7 @@ test('立即轮次和定时轮次应用已保存的平台设置，默认社媒�
             })
           ).json();
           assert.ok(preview.queries.some(({ query }) => query.startsWith('site:x.com')));
+          assert.ok(preview.queries.some(({ query }) => query.startsWith('site:instagram.com')));
           assert.ok(preview.queries.every(({ query }) => !query.startsWith('site:facebook.com')));
         },
       });
@@ -835,10 +844,13 @@ test('立即轮次和定时轮次应用已保存的平台设置，默认社媒�
         [coast.website],
       );
       assert.ok(queries.every((query) => !query.startsWith('site:facebook.com')));
-      assert.deepEqual(job.searchStats[0].filteredSources, [
-        { domain: 'catalog.harbour.example.org', reason: '平台过滤设置' },
-        { domain: 'facebook.com', reason: '平台过滤设置' },
-      ]);
+      assert.deepEqual(
+        job.searchStats[0].filteredSources.toSorted((a, b) => a.domain.localeCompare(b.domain)),
+        [
+          { domain: 'catalog.harbour.example.org', reason: '平台过滤设置' },
+          { domain: 'facebook.com', reason: '平台过滤设置' },
+        ],
+      );
       assert.equal(job.rows.find((r) => r.result === 'inserted').social_post.url, instagram);
     });
   }

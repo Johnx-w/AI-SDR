@@ -35,7 +35,6 @@ export interface Prospect {
   industryProfile?: string;
   audience?: string;
   socialPostUrls?: string[];
-  socialProfileUrls?: string[];
   social?: { platform: string; url: string; quote: string; source_url: string }[];
   locationEvidence?: {
     name?: string;

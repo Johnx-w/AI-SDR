@@ -43,7 +43,9 @@ import {
   describePlatformFilters,
   readPlatformFilters,
   savePlatformFilters,
+  validatePlatformSelection,
 } from './acquisition-platforms.mjs';
+import { previewPlatformLink } from './native-acquisition.mjs';
 import { buildSearchQuery } from '../src/domain/search-query.mjs';
 import { OutreachMailboxes } from './outreach-mailboxes.mjs';
 import { OutreachService } from './outreach-service.mjs';
@@ -824,6 +826,14 @@ export function createApp({
           return json(response, 200, { product, feishu: await productMirror().sync(product) });
         }
         const prefix = '/api/v1/acquisition';
+        if (url.pathname === `${prefix}/platform-filters/test` && request.method === 'POST') {
+          const input = await readJson(request, 32 * 1024);
+          return json(
+            response,
+            200,
+            previewPlatformLink(input?.url, validatePlatformSelection(input)),
+          );
+        }
         if (url.pathname === `${prefix}/platform-filters`) {
           if (request.method === 'GET')
             return json(response, 200, describePlatformFilters(readPlatformFilters(jobs().db)));

@@ -11,7 +11,8 @@ import { isSocialSearch } from './search-plan.mjs';
 import {
   configuredPlatformReason,
   isBuiltInWebsitePlatform,
-  isConfiguredPlatformBlocked,
+  configuredPlatformMatch,
+  socialPlatform,
 } from './acquisition-platforms.mjs';
 import { productTerms } from '../src/domain/acquisition-products.mjs';
 import { approvedDirectories, nextDirectory, readDirectory } from './acquisition-directories.mjs';
@@ -164,6 +165,46 @@ function companyWebsiteSource(value, evidence = {}) {
 
 function companyWebsiteSourceUrl(value, evidence = {}) {
   return companyWebsiteSource(value, evidence).url;
+}
+
+export function previewPlatformLink(value, filters) {
+  const input = typeof value === 'string' && value.length <= 2048 ? value.trim() : '';
+  const url = input && websiteUrl(input.includes('://') ? input : 'https://' + input);
+  if (!url) throw Object.assign(new Error('请输入域名或有效的 HTTPS 链接'), { status: 400 });
+  const match = configuredPlatformMatch(url.href, filters);
+  const websiteRule = configuredPlatformMatch(url.href, filters, true);
+  const source = companyWebsiteSource(url.href);
+  const post = socialPermalink(url.href);
+  const profile = socialCompanyProfile(url.href);
+  const platform = socialPlatform(url.href);
+  const discovery = match?.domain
+    ? { allowed: false, title: '从企业发现排除', reason: match.domain + ' · 自定义规则' }
+    : match?.platform
+      ? { allowed: false, title: '来源已停用', reason: match.platform + ' · 社媒来源开关' }
+      : post || profile
+        ? {
+            allowed: true,
+            title: profile ? '作为企业主页发现' : '作为原帖发现',
+            reason: '继续寻找独立官网并核实账号归属',
+          }
+        : source.url
+          ? { allowed: true, title: '可用于网页发现', reason: '未命中发现排除规则' }
+          : {
+              allowed: false,
+              title: platform ? '未识别到主页或原帖' : '从网页发现排除',
+              reason: source.reason,
+            };
+  return {
+    discovery,
+    website:
+      websiteRule || !source.url
+        ? {
+            allowed: false,
+            title: '从官网候选排除',
+            reason: websiteRule ? websiteRule.domain + ' · 自定义规则' : source.reason,
+          }
+        : { allowed: true, title: '可进入官网候选', reason: '仍需核实企业身份和目标产品' },
+  };
 }
 
 // Keep legal suffixes when comparing a directory claim with an operator.
@@ -680,15 +721,16 @@ export class NativeAcquisition {
       throw Object.assign(new Error('搜索国家不在当前支持的市场范围内'), { status: 400 });
     this.ensureConfigured();
     const filteredSources = [];
-    const blocked = (value) => isConfiguredPlatformBlocked(value, platformFilters);
-    const retainSource = (url) => {
-      if (!blocked(url)) return true;
+    const retainSource = (url, forWebsite = false) => {
+      if (!configuredPlatformMatch(url, platformFilters, forWebsite)) return true;
       filteredSources.push({ url, reason: configuredPlatformReason });
       return false;
     };
     if (search.directory_id) {
       const found = readDirectory(this.directories, search);
-      found.candidates = found.candidates.filter(({ source_url }) => retainSource(source_url));
+      found.candidates = found.candidates.filter(({ source_url }) =>
+        retainSource(source_url, true),
+      );
       return { ...found, filtered_sources: filteredSources };
     }
     const byUrl = identityVersion === acquisitionIdentityVersion;
@@ -758,14 +800,16 @@ export class NativeAcquisition {
           )
         : new Map();
     const selected = selectWebsiteCandidates(
-      results.filter((row) => !socialResults.has(row)),
+      results.filter((row) => !socialResults.has(row) && retainSource(row?.url, true)),
       excluded,
       20,
       byUrl,
       admissionVersion === websiteAdmissionVersion,
       input.country === 'United States' && byUrl && admissionVersion === websiteAdmissionVersion,
     );
-    selected.candidates = selected.candidates.filter(({ source_url }) => retainSource(source_url));
+    selected.candidates = selected.candidates.filter(({ source_url }) =>
+      retainSource(source_url, true),
+    );
     selected.filtered_sources.push(...filteredSources);
     if (socialResults.size) {
       selected.review_candidates = [];
@@ -809,7 +853,8 @@ export class NativeAcquisition {
         const found = await discover(result, source, {
           readPage: this.readPage,
           fetchImpl: this.fetch,
-          qualify: (url) => !blocked(url) && companyWebsiteSourceUrl(url),
+          qualify: (url) =>
+            !configuredPlatformMatch(url, platformFilters, true) && companyWebsiteSourceUrl(url),
           lookup,
         });
         if (found.candidate) selected.candidates.push(found.candidate);

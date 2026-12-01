@@ -591,17 +591,6 @@ export function LeadLibrary({
                         viewed.domain
                       )}{' '}
                       · {marketLabel(viewed.market)}
-                      {viewed.socialProfileUrls
-                        ?.filter((url) => safeUrl(url))
-                        .map((url) => (
-                          <span key={url}>
-                            {' '}
-                            ·{' '}
-                            <a href={url} target="_blank" rel="noopener noreferrer">
-                              {new URL(url).hostname.replace(/^www\./, '')} 企业主页
-                            </a>
-                          </span>
-                        ))}
                       {viewed.socialPostUrls
                         ?.filter((url) => safeUrl(url))
                         .map((url) => (

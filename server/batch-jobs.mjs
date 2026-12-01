@@ -420,10 +420,11 @@ export class BatchJobs {
     if (this.blockingJob(input.country))
       throw fail(409, '该获客范围已有未结束任务，请先继续或停止该任务');
     const executionVersion = this.identityVersion && unifiedExecutionVersion;
-    const { disabledPostPlatforms, blockedDomains } = readPlatformFilters(this.db);
+    const { disabledPostPlatforms, domainRules } = readPlatformFilters(this.db);
+    const activeRules = domainRules.filter(({ active }) => active);
     const platformFilters =
-      disabledPostPlatforms.length || blockedDomains.length
-        ? { disabledPostPlatforms, blockedDomains }
+      disabledPostPlatforms.length || activeRules.length
+        ? { disabledPostPlatforms, domainRules: activeRules }
         : undefined;
     const queryPlan = executionVersion
       ? unifiedSearchPlan(input, platformFilters)

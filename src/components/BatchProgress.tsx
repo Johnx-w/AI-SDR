@@ -550,11 +550,6 @@ function DetailRows({
               ) : (
                 <span>{row.name || row.domain || '待核实企业'}</span>
               )}
-              {row.social_profile_url && safeUrl(row.social_profile_url) && (
-                <a href={safeUrl(row.social_profile_url)} target="_blank" rel="noopener noreferrer">
-                  企业社媒主页
-                </a>
-              )}
               {row.social_post && safeUrl(row.social_post.url) && (
                 <small>
                   <a href={safeUrl(row.social_post.url)} target="_blank" rel="noopener noreferrer">
@@ -903,7 +898,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
   const searchStats = job.searchStats ?? [];
   const filteredPlatforms = searchStats.flatMap((metric) =>
     (metric.filteredSources || [])
-      .filter((source) => ['第三方平台或目录', '平台过滤设置'].includes(source.reason))
+      .filter((source) => source.reason === '第三方平台或目录')
       .map((source) => ({ ...source, query: metric.query })),
   );
   const usage = job.researchUsage;
@@ -1155,9 +1150,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
                               ? '行业名录 · ' + metric.directory_id
                               : metric.source_kind === 'social_post'
                                 ? '社媒帖子搜索'
-                                : metric.source_kind === 'social_profile'
-                                  ? '社媒主页搜索'
-                                  : '官网搜索'}{' '}
+                                : '官网搜索'}{' '}
                             ·{' '}
                             {metric.country ||
                               (job.input.country === WORLDWIDE_COUNTRY
