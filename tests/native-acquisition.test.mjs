@@ -1845,6 +1845,23 @@ test('服务正常停止时收回活跃浏览器，重启补抓未保存的网�
   });
 });
 
+test('人工收集启动快照清理后，下一批仍能感知发布维护', async (t) => {
+  const native = new NativeAcquisition({ env });
+  t.after(() => native.close());
+  let maintaining = false;
+  const finished = new Error('fixture stopped at cleanup');
+  t.mock.method(native.store, 'maintainPageSnapshots', ({ isMaintaining }) => {
+    assert.equal(isMaintaining(), false);
+    maintaining = true;
+    assert.equal(isMaintaining(), true);
+    throw finished;
+  });
+  await assert.rejects(
+    native.collect(site, { unified: true, isMaintaining: () => maintaining }),
+    (error) => error === finished,
+  );
+});
+
 test('后台快照清理在批次之间让出事件循环，维护开始后保留其余记录', async () => {
   const store = new AcquisitionStore(':memory:', 'bounded-prune');
   const now = Date.parse('2030-02-01T00:00:00Z');
@@ -1873,6 +1890,40 @@ test('后台快照清理在批次之间让出事件循环，维护开始后保�
     maintaining = false;
     await store.prunePageSnapshots({ now, isMaintaining: () => maintaining });
     assert.equal(remain(), 0);
+  } finally {
+    store.close();
+  }
+});
+
+test('删除未归档的超额快照后重新计算额度，档案快照还在额度内时保留正文', async () => {
+  const store = new AcquisitionStore(':memory:', 'two-pass-quota');
+  const make = (name, day, content) => {
+    const url = 'https://' + name + '.example.org/';
+    return store.savePageSnapshot({
+      requested_url: url,
+      final_url: url,
+      acquired_at: '2030-01-' + day + 'T00:00:00.000Z',
+      method: 'node',
+      status: 'ok',
+      content,
+    });
+  };
+  try {
+    const newest = make('new', 31, 'new');
+    const overflow = make('oversized', 30, 'overflow'.repeat(400));
+    const history = make('history', 29, 'archived');
+    const bytes = store.db.prepare(
+      'SELECT length(CAST(data AS BLOB)) AS size FROM acquisition_page_snapshots WHERE id=?',
+    );
+    store.snapshotCacheBytes =
+      bytes.get(newest.snapshot_id).size + bytes.get(history.snapshot_id).size;
+    store.db
+      .prepare('INSERT INTO acquisition_snapshot_history_refs VALUES(?,?)')
+      .run('two-pass-quota', history.snapshot_id);
+    await store.prunePageSnapshots({ now: Date.parse('2030-02-01T00:00:00Z') });
+    assert.equal(store.snapshotById(overflow.snapshot_id), null);
+    assert.equal(store.snapshotById(newest.snapshot_id).content, 'new');
+    assert.equal(store.snapshotById(history.snapshot_id).content, 'archived');
   } finally {
     store.close();
   }

@@ -328,12 +328,21 @@ export class AcquisitionStore {
       SELECT 1 FROM acquisition_snapshot_refs r WHERE r.scope=p.scope AND r.snapshot_id=p.id)`;
     const recorded = `EXISTS(SELECT 1 FROM acquisition_snapshot_history_refs r
       WHERE r.scope=p.scope AND r.snapshot_id=p.id)`;
-    const candidates = this.db
-      .prepare(
-        `SELECT id,acquired_at FROM acquisition_page_snapshots p
-      WHERE scope=? AND ${unreferenced} ORDER BY acquired_at DESC,rowid DESC`,
-      )
-      .all(this.scope);
+    const metadata = this.db.prepare(`SELECT rowid,id,acquired_at,(${unreferenced}) AS unused
+      FROM acquisition_page_snapshots p WHERE scope=? AND id>? ORDER BY id LIMIT 128`);
+    const candidates = [];
+    let lastId = '';
+    for (;;) {
+      await yieldToRequests();
+      if (paused()) return false;
+      const rows = metadata.all(this.scope, lastId);
+      if (!rows.length) break;
+      candidates.push(...rows.filter((row) => row.unused));
+      lastId = rows.at(-1).id;
+    }
+    candidates.sort((a, b) =>
+      a.acquired_at < b.acquired_at ? 1 : a.acquired_at > b.acquired_at ? -1 : b.rowid - a.rowid,
+    );
     const selectSize = this.db.prepare(`SELECT length(CAST(data AS BLOB)) AS size
       FROM acquisition_page_snapshots p WHERE scope=? AND id=? AND ${unreferenced}`);
     const remove = this.db.prepare(`DELETE FROM acquisition_page_snapshots AS p
@@ -343,21 +352,24 @@ export class AcquisitionStore {
       WHERE scope=? AND id=? AND ${unreferenced} AND ${recorded}`);
     const cutoff = new Date(now - PAGE_SNAPSHOT_RETENTION_MS).toISOString();
     const quota = this.canPersistPageBodies() ? this.snapshotCacheBytes : 0;
-    let cumulative = 0;
-    for (let offset = 0; offset < candidates.length; offset += 4) {
-      await yieldToRequests();
-      if (paused()) return false;
-      transaction(() => {
-        for (const { id, acquired_at } of candidates.slice(offset, offset + 4)) {
-          if (acquired_at >= cutoff && cumulative <= quota) {
-            const page = selectSize.get(this.scope, id);
-            if (!page) continue;
-            cumulative += page.size;
-            if (cumulative <= quota) continue;
+    // Deleting unarchived snapshots can free enough quota to keep archived bodies.
+    for (const change of [remove, prune]) {
+      let cumulative = 0;
+      for (let offset = 0; offset < candidates.length; offset += 4) {
+        await yieldToRequests();
+        if (paused()) return false;
+        transaction(() => {
+          for (const { id, acquired_at } of candidates.slice(offset, offset + 4)) {
+            if (acquired_at >= cutoff && cumulative <= quota) {
+              const page = selectSize.get(this.scope, id);
+              if (!page) continue;
+              cumulative += page.size;
+              if (cumulative <= quota) continue;
+            }
+            change.run(this.scope, id);
           }
-          if (!remove.run(this.scope, id).changes) prune.run(this.scope, id);
-        }
-      });
+        });
+      }
     }
     return true;
   }

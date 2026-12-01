@@ -70,7 +70,11 @@ export function createAcquisitionProvider({
     assessmentHistory: (...args) => service().assessmentHistory(...args),
     directoryFor: (...args) => service().directoryFor?.(...args),
     discover: (...args) => service().discover(...args),
-    research: (...args) => service().research(...args),
+    research: (input, item, options) =>
+      service().research(input, item, {
+        ...options,
+        isMaintaining: () => isMaintaining() || options?.isMaintaining?.() === true,
+      }),
     reviewEvidence: (id) => {
       const operation = id ? service().store?.get(id) : null;
       const research = operation?.research || {};
