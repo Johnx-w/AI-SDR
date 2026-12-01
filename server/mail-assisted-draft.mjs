@@ -1,7 +1,10 @@
-import { declinesPhotos } from './workbook-photos.mjs';
 import { createHash } from 'node:crypto';
 import { customerReplyText } from './communication-rounds.mjs';
-import { managerReply, requiresProductOrCommercialReview } from './mail-knowledge.mjs';
+import {
+  managerReply,
+  replyAttachmentFilter,
+  requiresProductOrCommercialReview,
+} from './mail-knowledge.mjs';
 import { mailSite, mentionsOtherSite } from '../src/domain/mail-site.mjs';
 import { renderMailboxSignature, signaturePlainTextHtml } from '../src/domain/mail-signature.mjs';
 
@@ -258,7 +261,9 @@ export async function composeMailDraft(service, basis, model) {
     }
   }
   const query = [basis.mail.subject, basis.question].join(' ');
-  const match = declinesPhotos(query) ? { attachments: [] } : service.matchDraftPhotos?.(basis);
+  const match = replyAttachmentFilter(query)('image/jpeg')
+    ? service.matchDraftPhotos?.(basis)
+    : { attachments: [] };
   const attachments = match?.attachments ?? service.draftPhotos?.(basis.sources, query) ?? [];
   const originals = [
     ...new Map(

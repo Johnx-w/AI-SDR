@@ -141,6 +141,43 @@ function draftEvidence(hits, candidates) {
   return { selected, truncated };
 }
 
+const attachmentFormats = [
+  ['application/pdf', /\bpdf\b/iu],
+  ['video/', /视频|\b(?:videos?|mp4)\b/iu],
+  ['image/', /照片|图片|\b(?:photos?|images?|pictures?|png|jpe?g)\b/iu],
+];
+
+export function replyAttachmentFilter(text) {
+  if (
+    /(?:不要|无需|不用|不需要|请勿|别发).{0,6}附件|(?:no|without|do not (?:send|attach)|don't (?:send|attach))\s+(?:any\s+)?attachments?|text[- ]only|仅需文字|只要文字/iu.test(
+      text,
+    )
+  )
+    return () => false;
+  const declined = new Set();
+  const requestedText = text.replace(
+    /(?:不要|无需|不用|不需要|请勿|别发|\b(?:no|without|do not (?:send|attach)|don't (?:send|attach))\s+)\s*(?:any\s+)?(pdf\b|videos?\b|mp4\b|视频|photos?\b|images?\b|pictures?\b|png\b|jpe?g\b|图片|照片)/giu,
+    (_, format) => {
+      for (const [mime, pattern] of attachmentFormats) if (pattern.test(format)) declined.add(mime);
+      return ' ';
+    },
+  );
+  if (declinesPhotos(text)) declined.add('image/');
+  const formatRequests =
+    requestedText.match(
+      /(?:只要|仅需|只需要|发送|发给|请发|请附|提供|想要|需要|\b(?:send|attach|share|provide|need|want|only|prefer|looking for)\b)[^.!?;。！？；\r\n]{0,96}/giu,
+    ) || [];
+  const requested = attachmentFormats
+    .filter(
+      ([mime, pattern]) => !declined.has(mime) && formatRequests.some((part) => pattern.test(part)),
+    )
+    .map(([mime]) => mime);
+  const excluded = [...declined];
+  return (contentType) =>
+    !excluded.some((mime) => contentType.startsWith(mime)) &&
+    (!requested.length || requested.some((mime) => contentType.startsWith(mime)));
+}
+
 export function answerMailQuestion(
   knowledge,
   mailbox,
@@ -185,13 +222,8 @@ export function answerMailQuestion(
   const vocabulary = searchTerms([lookup, ...searchWords].join(' '), models);
   const allowed = new Map(products.map((p) => [p.id, p]));
   const faqs = namedSites.length ? [] : mailboxFaqs(knowledge.db, mailbox.knowledgeProductIds);
-  const omitAttachments =
-    /(?:不要|无需|不用|不需要|请勿|别发).{0,6}附件|(?:no|without|do not (?:send|attach)|don't (?:send|attach))\s+(?:any\s+)?attachments?|text[- ]only|仅需文字|只要文字/iu.test(
-      lookup,
-    );
-  const omitImages = declinesPhotos(lookup);
-  const acceptsFile = (doc) =>
-    !omitAttachments && !(omitImages && doc.contentType.startsWith('image/'));
+  const acceptsAttachment = replyAttachmentFilter(lookup);
+  const acceptsFile = (doc) => acceptsAttachment(doc.contentType);
   function addResource(source, label, tags) {
     const exact = named(lookup, label);
     const matches = tags.filter((t) => t && t !== '未分类' && named(lookup, t));
@@ -256,44 +288,42 @@ export function answerMailQuestion(
             (d.extraction?.sheets && !d.extraction?.parameters)) &&
           !d.referencePages,
       );
-    if (!omitAttachments) {
-      for (const d of documents.filter(
-        (d) =>
-          product.documentIds?.includes(d.id) &&
-          acceptsFile(d) &&
-          (d.parseMode === 'asset_only' ||
-            (!d.parseMode &&
-              d.extraction?.model === 'manual' &&
-              /^(image|video)\//u.test(d.contentType))),
-      )) {
-        const tags = [product.materialCategory || '', ...(product.keywords || [])].filter(Boolean);
-        if (!tags.some((t) => t !== '未分类')) continue;
-        addResource(
-          {
-            productId: product.id,
-            documentId: d.id,
-            file: d.name,
-            version: product.version,
-            item: product.name,
-            field: tags.join('、'),
-            ref: '原件附件',
-            attachmentOnly: true,
-            value: '可提供原件：' + d.name,
-            originals: [
-              {
-                productId: product.id,
-                documentId: d.id,
-                name: d.name,
-                contentType: d.contentType,
-                size: d.size,
-                version: product.version,
-              },
-            ],
-          },
-          product.name,
-          tags,
-        );
-      }
+    for (const d of documents.filter(
+      (d) =>
+        product.documentIds?.includes(d.id) &&
+        acceptsFile(d) &&
+        (d.parseMode === 'asset_only' ||
+          (!d.parseMode &&
+            d.extraction?.model === 'manual' &&
+            /^(image|video)\//u.test(d.contentType))),
+    )) {
+      const tags = [product.materialCategory || '', ...(product.keywords || [])].filter(Boolean);
+      if (!tags.some((t) => t !== '未分类')) continue;
+      addResource(
+        {
+          productId: product.id,
+          documentId: d.id,
+          file: d.name,
+          version: product.version,
+          item: product.name,
+          field: tags.join('、'),
+          ref: '原件附件',
+          attachmentOnly: true,
+          value: '可提供原件：' + d.name,
+          originals: [
+            {
+              productId: product.id,
+              documentId: d.id,
+              name: d.name,
+              contentType: d.contentType,
+              size: d.size,
+              version: product.version,
+            },
+          ],
+        },
+        product.name,
+        tags,
+      );
     }
     // Human-reviewed passages keep their source document and original locator.
     for (const fact of product.sourceFacts || []) {

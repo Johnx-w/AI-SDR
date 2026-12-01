@@ -171,6 +171,12 @@ const paidKinds: Record<string, string> = {
   model_extraction: '模型取证',
   model_activity: '模型复核经营证据',
 };
+const searchSourceLabels = {
+  web: '官网搜索',
+  directory: '行业名录',
+  social_post: '社媒帖子搜索',
+  social_profile: '社媒企业主页搜索',
+};
 const paidStatuses = {
   pending: '等待应答',
   completed: '已取得应答',
@@ -544,6 +550,7 @@ function DetailRows({
     <ul className="batch-company-list">
       {rows.map(({ row, index }) => {
         const url = safeUrl(row.source_url);
+        const profileUrl = safeUrl(row.social_profile_url);
         const domain = row.domain || (url ? new URL(url).hostname : '');
         const name = row.name || domain || '待核实企业';
         const resolution = row.review_resolution?.status;
@@ -598,6 +605,13 @@ function DetailRows({
                 <small>
                   <a href={safeUrl(row.social_post.url)} target="_blank" rel="noopener noreferrer">
                     查看社媒原帖
+                  </a>
+                </small>
+              )}
+              {profileUrl && (
+                <small>
+                  <a href={profileUrl} target="_blank" rel="noopener noreferrer">
+                    查看社媒企业主页
                   </a>
                 </small>
               )}
@@ -1228,9 +1242,7 @@ function BatchProgressDetail({
                           <small>
                             {metric.directory_id
                               ? '行业名录 · ' + metric.directory_id
-                              : metric.source_kind === 'social_post'
-                                ? '社媒帖子搜索'
-                                : '官网搜索'}{' '}
+                              : searchSourceLabels[metric.source_kind ?? 'web']}{' '}
                             ·{' '}
                             {metric.country ||
                               (job.input.country === WORLDWIDE_COUNTRY

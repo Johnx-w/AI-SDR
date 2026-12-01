@@ -112,6 +112,47 @@ test('执行详情把两种待核实候选、已核实和其他结果各放在�
   assert.match(render(), /待核实客户（0）[\s\S]*本轮暂无待核实客户/);
 });
 
+test('执行详情区分社媒原帖、企业主页和官网来源', () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(BatchProgress, {
+        job: {
+          ...job,
+          rows: [
+            {
+              result: 'review',
+              name: '帖子企业',
+              social_post: { url: 'https://x.com/brand/status/42' },
+            },
+            {
+              result: 'review',
+              name: '主页企业',
+              social_profile_url: 'https://www.linkedin.com/company/brand',
+            },
+            { result: 'review', name: '官网企业', source_url: 'https://buyer.example/' },
+          ],
+          searchStats: ['social_post', 'social_profile', 'web'].map((source_kind) => ({
+            id: source_kind,
+            query: source_kind,
+            source_kind,
+            ratings: {},
+          })),
+        },
+        control() {},
+        busy: false,
+      }),
+    ),
+  );
+  assert.match(html, /href="https:\/\/x\.com\/brand\/status\/42"[^>]*>查看社媒原帖/);
+  assert.match(html, /href="https:\/\/www\.linkedin\.com\/company\/brand"[^>]*>查看社媒企业主页/);
+  assert.match(html, /href="https:\/\/buyer\.example\/"[^>]*>官网企业/);
+  assert.match(html, /social_post<small>社媒帖子搜索/);
+  assert.match(html, /social_profile<small>社媒企业主页搜索/);
+  assert.match(html, /web<small>官网搜索/);
+});
+
 test('部分完成详情区分缺证、采集失败与供应商待确认并显示负责对象', () => {
   const request = {
     id: 'paid-123',

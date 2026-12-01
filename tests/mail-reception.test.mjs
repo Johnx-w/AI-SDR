@@ -8,9 +8,20 @@ import { mailDraftModel } from '../server/mail-draft-model.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
 import { MaterialLibrary } from '../server/materials.mjs';
 import { ProductKnowledge } from '../server/product-knowledge.mjs';
-import { answerMailQuestion } from '../server/mail-knowledge.mjs';
+import { answerMailQuestion, replyAttachmentFilter } from '../server/mail-knowledge.mjs';
 import { changeFaq, replyOriginals } from '../server/material-faq.mjs';
 const peer = 'buyer@dealer.test';
+
+test('回信附件区分格式限制和正文里提到的文件', () => {
+  const types = ['application/pdf', 'video/mp4', 'image/jpeg'];
+  assert.deepEqual(types.filter(replyAttachmentFilter('请发 PDF 目录，不要视频。')), [types[0]]);
+  assert.deepEqual(types.filter(replyAttachmentFilter('请提供安装视频，不需要 PDF。')), [types[1]]);
+  assert.deepEqual(
+    types.filter(replyAttachmentFilter('Can you explain page 2 of the PDF?')),
+    types,
+  );
+});
+
 test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮箱待审草稿', async (t) => {
   const k = new ProductKnowledge(),
     h = harness(t, 'manual');
@@ -1015,16 +1026,18 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
   assert.deepEqual(answerMailQuestion(k, settings, 'How many holidays?').sources, []);
   const cases = [
     {
-      question: 'Please send a catalogue PDF, no photos.',
+      question: 'Please send only the PDF catalogue, no video.',
       target: faq.question,
       file: pdf,
       body: 'Please find Catalogue-28.pdf attached.',
+      explicitFormat: true,
     },
     {
-      question: 'Could you send the installation walkthrough?',
+      question: 'Could you send the installation walkthrough video, no PDF?',
       target: lib.get(video.productId).name,
       file: video,
       body: 'The installation video is attached.',
+      explicitFormat: true,
     },
     { question: 'What do you recommend for cleaning?', target: care.question, body: care.answer },
     { question: 'How many holidays?', body: '' },
@@ -1048,6 +1061,8 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
       box.knowledgeProductIds = c.ids || [...all];
       h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
       h.s.attachReplyOriginals = (...args) => replyOriginals(k, ...args);
+      if (c.explicitFormat)
+        h.s.matchDraftPhotos = () => assert.fail('指定 PDF 或视频格式时不自动配图');
       h.incoming({ subject: 'Enquiry', bodyText: c.question });
       await h.sync();
       const thread = h.thread().id,
@@ -1071,6 +1086,11 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
               const i = c.target ? evidence.findIndex((s) => s.item === c.target) : -1;
               if (c.target) assert.ok(i >= 0, 'missing ' + c.target);
               if (c.target === faq.question) assert.match(evidence[i].field, /选型.*catalogue/);
+              if (c.explicitFormat)
+                assert.deepEqual(
+                  [...new Set(evidence.flatMap((s) => (s.originals || []).map((a) => a.name)))],
+                  [c.file.name],
+                );
               return JSON.stringify({
                 coverage: c.target ? 'answered' : 'unanswered',
                 body: c.body,

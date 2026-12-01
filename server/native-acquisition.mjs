@@ -291,6 +291,7 @@ export function selectWebsiteCandidates(
   byUrl = false,
   retainSupplierProfiles = false,
   followProfileWebsites = false,
+  retainWebsite = () => true,
 ) {
   const known = new Set(knownDomains),
     seen = new Set(),
@@ -312,6 +313,8 @@ export function selectWebsiteCandidates(
       filtered.push({ url: result?.url || '', reason: source.reason });
       continue;
     }
+    const unresolvedProfile = !official?.site && (official || source.profileUrl);
+    if (!unresolvedProfile && !retainWebsite(url.href)) continue;
     const domain = domainKey(url.href);
     const profileUrl = official?.site ? result.url : undefined;
     const candidateKey = byUrl ? discoveryUrlKey(url.href, profileUrl) : domain;
@@ -336,7 +339,7 @@ export function selectWebsiteCandidates(
             discovery_profile_name: official.name,
             discovery_profile_title: result.title,
           }
-        : official || source.profileUrl
+        : unresolvedProfile
           ? { third_party_profile_url: url.href }
           : {}),
     });
@@ -800,15 +803,13 @@ export class NativeAcquisition {
           )
         : new Map();
     const selected = selectWebsiteCandidates(
-      results.filter((row) => !socialResults.has(row) && retainSource(row?.url, true)),
+      results.filter((row) => !socialResults.has(row)),
       excluded,
       20,
       byUrl,
       admissionVersion === websiteAdmissionVersion,
       input.country === 'United States' && byUrl && admissionVersion === websiteAdmissionVersion,
-    );
-    selected.candidates = selected.candidates.filter(({ source_url }) =>
-      retainSource(source_url, true),
+      (url) => retainSource(url, true),
     );
     selected.filtered_sources.push(...filteredSources);
     if (socialResults.size) {
