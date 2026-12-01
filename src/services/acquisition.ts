@@ -32,7 +32,27 @@ async function list<T>(name: 'jobs' | 'schedules'): Promise<T> {
   if (!Array.isArray(body?.[name])) throw new Error('服务返回的列表格式不正确，请重试');
   return body as T;
 }
+type PlatformFilterSelection = {
+  revision: number;
+  disabledPostPlatforms: string[];
+  blockedDomains: string[];
+};
+export type PlatformFilterSettings = PlatformFilterSelection & {
+  postPlatforms: { id: string; label: string; domains: string[] }[];
+  websiteLabels: string[];
+  websiteDomains: string[];
+  websitePatterns: string[];
+};
+
 export const acquisitionApi = {
+  platformFilters: (signal?: AbortSignal) =>
+    request<PlatformFilterSettings>('/platform-filters', { signal }),
+  savePlatformFilters: (selection: PlatformFilterSelection) =>
+    request<PlatformFilterSettings>('/platform-filters', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(selection),
+    }),
   products: () => request<{ products: ProductSelection[] }>('/products'),
   saveProduct: (product: ProductSelection) =>
     request<ProductSelection>('/products', {

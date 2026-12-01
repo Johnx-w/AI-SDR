@@ -1,0 +1,86 @@
+.platform-filters {
+  display: grid;
+  gap: 16px;
+  max-width: 960px;
+}
+
+.platform-filters fieldset {
+  min-width: 0;
+  border: 0;
+  margin: 0 0 24px;
+  padding: 0;
+}
+
+.platform-filters legend,
+.platform-filters-defaults summary {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.platform-filters p {
+  margin: 8px 0 12px;
+}
+
+.platform-filters-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 12px;
+}
+
+.platform-filters-options label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.platform-filters-options input {
+  margin: 3px 0 0;
+}
+
+.platform-filters-options small {
+  display: block;
+  color: var(--color-text-muted);
+  margin-top: 4px;
+}
+
+.platform-filters-domains {
+  display: grid;
+  gap: 8px;
+}
+
+.platform-filters-domains textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.platform-filters-actions,
+.platform-filters-defaults ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.platform-filters-defaults summary {
+  cursor: pointer;
+}
+
+.platform-filters-defaults h3 {
+  font-size: 14px;
+  margin: 16px 0 8px;
+}
+
+.platform-filters-defaults ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.platform-filters-defaults li {
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  overflow-wrap: anywhere;
+}

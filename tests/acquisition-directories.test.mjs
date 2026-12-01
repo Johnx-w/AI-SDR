@@ -60,7 +60,9 @@ async function run(
     baselineSite,
     searchResults,
     publicPages = new Map(),
+    embeddedPosts = new Map(),
     postQuotes = [],
+    beforeRun,
     afterRun,
   } = {},
 ) {
@@ -81,6 +83,12 @@ async function run(
   let seeding = Boolean(baselineSite);
   const fetchImpl = async (url, options) => {
     calls.push(url);
+    if (url.startsWith('https://publish.twitter.com/oembed?')) {
+      const params = new URL(url).searchParams;
+      assert.equal(params.get('omit_script'), 'true');
+      const post = embeddedPosts.get(params.get('url'));
+      return post ? Response.json(post) : new Response(null, { status: 404 });
+    }
     if (url.endsWith('/search')) {
       const { query } = JSON.parse(options.body);
       queries.push(query);
@@ -187,6 +195,7 @@ async function run(
         }
         throw Error('隔离任务未结束');
       };
+      await beforeRun?.({ api, body });
       if (seeding) {
         const prior = await post(
           '/acquisition/jobs',
@@ -442,7 +451,7 @@ test('产品帖按官网账号与原文核实，原帖在客户档案、重复�
     duplicate = ig + 'p/Harbour2',
     noSite = ig + 'p/NoSite',
     impostor = ig + 'p/Impostor',
-    postB = fb + 'coast/posts/123',
+    postB = fb + 'coast/posts/our-window-coverings/123',
     noAuthor = ig + 'p/NoAuthor',
     shared = fb + 'coast/posts/456';
   const a = 'Discover our custom roller blinds.',
@@ -471,7 +480,7 @@ test('产品帖按官网账号与原文核实，原帖在客户档案、重复�
     const urls = q.includes('site:instagram')
       ? [postA, duplicate, noSite, noAuthor, impostor]
       : q.includes('site:facebook')
-        ? [shared, postB]
+        ? [shared, postB, fb + 'coast/posts/123']
         : [];
     return urls.map((url) => ({ url, title: 'roller blinds' }));
   };
@@ -499,7 +508,7 @@ test('产品帖按官网账号与原文核实，原帖在客户档案、重复�
   assert.deepEqual(leads.map((l) => l.website).sort(), [harbour.website, coast.website].sort());
   for (const [site, posts] of [
     [harbour, [postA, duplicate]],
-    [coast, [postB]],
+    [coast, [fb + 'coast/posts/123']],
   ]) {
     const lead = details.find((l) => l.website === site.website);
     assert.deepEqual(lead.socialPostUrls, posts.toSorted());
@@ -593,5 +602,143 @@ test('公开原帖的规范化跳转可读取，跳至登录页或另一条帖�
       assert.equal(reads.length, 1);
       assert.equal(found.review.social_post.url, url);
     }
+  }
+});
+
+test('X 短链别名和 Facebook 群组原帖经过官网核实，发布者证据不符保留待核实', async (t) => {
+  const [harbour, coast] = sites;
+  const x = 'https://x.com/harbour/status/41001';
+  const xAlias = 'https://twitter.com/Harbour/status/41001';
+  const badX = 'https://x.com/harbour/status/41002';
+  const facebook = 'https://www.facebook.com/groups/commercial-windows/posts/52001';
+  const missingAuthor = 'https://www.facebook.com/groups/commercial-windows/posts/52002';
+  const xQuote = 'Our new roller blinds are available.';
+  const facebookQuote = 'We supply custom roller blinds.';
+  const embed = (url, account) => ({
+    url,
+    author_url: 'https://twitter.com/' + account,
+    html:
+      '<blockquote class="twitter-tweet"><p lang="en">' +
+      xQuote +
+      ' ' +
+      harbour.website +
+      '</p><a href="' +
+      url +
+      '">Published</a></blockquote>',
+  });
+  const publicPages = new Map([
+    [
+      facebook,
+      '<script type="application/ld+json">' +
+        JSON.stringify({
+          '@type': 'DiscussionForumPosting',
+          url: facebook,
+          author: { url: 'https://www.facebook.com/coast' },
+          articleBody: facebookQuote + ' ' + coast.website,
+        }) +
+        '</script>',
+    ],
+  ]);
+  const { job, details } = await run(t, 'Australia', [], {
+    pageset: [
+      { ...harbour, footer: '<a href="https://twitter.com/Harbour">X</a>' },
+      { ...coast, footer: '<a href="https://www.facebook.com/coast">Facebook</a>' },
+    ],
+    publicPages,
+    embeddedPosts: new Map([
+      [x, embed(xAlias, 'Harbour')],
+      [badX, embed(badX, 'someone_else')],
+    ]),
+    postQuotes: [xQuote, facebookQuote],
+    searchResults: (query) => {
+      const urls = query.startsWith('site:facebook.com')
+        ? [missingAuthor, facebook]
+        : query.startsWith('site:x.com')
+          ? [badX, x, xAlias]
+          : [];
+      return urls.map((url) => ({ url }));
+    },
+  });
+  assert.equal(job.inserted, 2);
+  assert.deepEqual(details.find(({ website }) => website === harbour.website).socialPostUrls, [x]);
+  assert.deepEqual(details.find(({ website }) => website === coast.website).socialPostUrls, [
+    facebook,
+  ]);
+  assert.deepEqual(
+    [
+      ...new Set(job.rows.filter((r) => r.result === 'review').map((r) => r.social_post.url)),
+    ].sort(),
+    [missingAuthor, badX].sort(),
+  );
+  assert.ok(job.searchStats.every((m) => !m.filteredSources.length));
+});
+
+test('立即轮次和定时轮次应用已保存的平台设置，默认社媒和其他企业继续处理', async (t) => {
+  for (const scheduled of [false, true]) {
+    await t.test(scheduled ? '定时轮次' : '立即轮次', async (caseTest) => {
+      if (scheduled)
+        caseTest.mock.timers.enable({
+          apis: ['Date', 'setInterval'],
+          now: new Date('2030-01-01T00:59:50Z'),
+        });
+      const [harbour, coast] = sites;
+      const instagram = 'https://www.instagram.com/p/Kept1';
+      const facebook = 'https://www.facebook.com/blocked/posts/1';
+      const caption = 'We supply roller blinds.';
+      const { job, leads, queries } = await run(caseTest, 'Australia', [], {
+        scheduled,
+        target: 1,
+        pageset: [{ ...coast, footer: '<a href="https://www.instagram.com/coast">Instagram</a>' }],
+        postQuotes: [caption],
+        publicPages: new Map([
+          [
+            instagram,
+            '<meta property="og:description" content="coast on Monday: &quot;' +
+              caption +
+              ' ' +
+              coast.website +
+              '&quot;">',
+          ],
+        ]),
+        searchResults: (query) =>
+          query.startsWith('site:instagram.com')
+            ? [{ url: instagram }]
+            : [{ url: 'https://catalog.harbour.example.org/' }, { url: facebook }],
+        beforeRun: async ({ api, body }) => {
+          const url = api + '/acquisition/platform-filters';
+          const initial = await (await fetch(url)).json();
+          assert.deepEqual(initial.disabledPostPlatforms, []);
+          const response = await fetch(url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              revision: initial.revision,
+              disabledPostPlatforms: ['facebook'],
+              blockedDomains: [harbour.website.replace(/^https:\/\//, '').replace(/\/$/, '')],
+            }),
+          });
+          assert.equal(response.status, 200);
+          const preview = await (
+            await fetch(api + '/acquisition/search-preview', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            })
+          ).json();
+          assert.ok(preview.queries.some(({ query }) => query.startsWith('site:x.com')));
+          assert.ok(preview.queries.every(({ query }) => !query.startsWith('site:facebook.com')));
+        },
+      });
+      assert.deepEqual(
+        leads.map(({ website }) => website),
+        [coast.website],
+      );
+      assert.ok(queries.every((query) => !query.startsWith('site:facebook.com')));
+      assert.deepEqual(job.searchStats[0].filteredSources, [
+        { domain: 'catalog.harbour.example.org', reason: '平台过滤设置' },
+        { domain: 'facebook.com', reason: '平台过滤设置' },
+      ]);
+      assert.equal(job.rows.find((r) => r.result === 'inserted').social_post.url, instagram);
+    });
   }
 });

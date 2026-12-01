@@ -15,6 +15,7 @@ import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { validateCountryScope } from './search-target.mjs';
 import { acquisitionCountryNames, WORLDWIDE_COUNTRY } from '../src/domain/country-catalog.ts';
 import { websiteAdmissionVersion } from './customer-eligibility.mjs';
+import { initPlatformFilters, readPlatformFilters } from './acquisition-platforms.mjs';
 import {
   discoveryUrlKey,
   identityIntegrityCode,
@@ -22,10 +23,16 @@ import {
 } from './acquisition-subject.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
-function discoveryPlanKey(input, plan) {
+function discoveryPlanKey(input, plan, platformFilters) {
   try {
     return createHash('sha256')
-      .update(JSON.stringify([exclusionConditionsKey(input), plan]))
+      .update(
+        JSON.stringify([
+          exclusionConditionsKey(input),
+          plan,
+          ...(platformFilters ? [platformFilters] : []),
+        ]),
+      )
       .digest('hex');
   } catch (error) {
     // A retired target can still be stopped. Its backlog must not be inherited.
@@ -169,6 +176,7 @@ export class BatchJobs {
       PRIMARY KEY(scope,provider,schedule_id,plan_key)
     ); CREATE INDEX IF NOT EXISTS jobs_by_schedule ON jobs(json_extract(data,'$.scheduleId'))
        WHERE json_extract(data,'$.scheduleId') IS NOT NULL`);
+    initPlatformFilters(this.db);
     this.discover = discover;
     this.research = research;
     this.remoteStatus = status;
@@ -411,8 +419,15 @@ export class BatchJobs {
     if (this.blockingJob(input.country))
       throw fail(409, '该获客范围已有未结束任务，请先继续或停止该任务');
     const executionVersion = this.identityVersion && unifiedExecutionVersion;
-    const queryPlan = executionVersion ? unifiedSearchPlan(input) : searchPlan(input);
-    const planKey = discoveryPlanKey(input, queryPlan);
+    const { disabledPostPlatforms, blockedDomains } = readPlatformFilters(this.db);
+    const platformFilters =
+      disabledPostPlatforms.length || blockedDomains.length
+        ? { disabledPostPlatforms, blockedDomains }
+        : undefined;
+    const queryPlan = executionVersion
+      ? unifiedSearchPlan(input, platformFilters)
+      : searchPlan(input);
+    const planKey = discoveryPlanKey(input, queryPlan, platformFilters);
     const progress = this.db
       .prepare(
         'SELECT cursor,queue FROM discovery_progress WHERE scope=? AND provider=? AND schedule_id=? AND plan_key=?',
@@ -435,6 +450,7 @@ export class BatchJobs {
       admissionVersion: websiteAdmissionVersion,
       ...(this.identityVersion ? { identityVersion: this.identityVersion } : {}),
       ...(executionVersion ? { executionVersion } : {}),
+      ...(platformFilters ? { platformFilters } : {}),
       updated: 0,
       skipped: 0,
       rejected: 0,
@@ -475,7 +491,8 @@ export class BatchJobs {
     const row = this.db
       .prepare(
         `SELECT json_extract(data,'$.input') AS input,
-        json_extract(data,'$.queryPlan') AS plan, json_extract(data,'$.cursor') AS cursor
+        json_extract(data,'$.queryPlan') AS plan, json_extract(data,'$.cursor') AS cursor,
+        json_extract(data,'$.platformFilters') AS filters
       FROM jobs WHERE json_extract(data,'$.scope')=? AND json_extract(data,'$.provider')=?
         AND json_extract(data,'$.scheduleId')=? ORDER BY rowid DESC LIMIT 1`,
       )
@@ -486,7 +503,9 @@ export class BatchJobs {
       row.cursor < 0
     )
       return 0;
-    return discoveryPlanKey(JSON.parse(row.input), queryPlan) === planKey ? row.cursor : 0;
+    return discoveryPlanKey(JSON.parse(row.input), queryPlan, JSON.parse(row.filters)) === planKey
+      ? row.cursor
+      : 0;
   }
   kick(id) {
     if (this.schedule && !this.closed)
@@ -520,7 +539,8 @@ export class BatchJobs {
   finish(job, reason) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const planKey = job.queryPlan?.length && discoveryPlanKey(job.input, job.queryPlan);
+      const planKey =
+        job.queryPlan?.length && discoveryPlanKey(job.input, job.queryPlan, job.platformFilters);
       if (job.scope === this.scope && job.provider === this.provider && planKey) {
         this.db
           .prepare(
@@ -1320,6 +1340,7 @@ export class BatchJobs {
           try {
             found = await this.discover(j.input, search, j.seen, {
               exhaustedProviders,
+              platformFilters: j.platformFilters,
               admissionVersion: j.admissionVersion || 'legacy',
               ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
               ...(metric.discoveryRequestId

@@ -9,6 +9,7 @@ import {
 import { isAllProductScope, productTerms } from '../src/domain/acquisition-products.mjs';
 
 import { searchRegions } from './search-regions.mjs';
+import { enabledPostPlatforms } from './acquisition-platforms.mjs';
 
 export const unifiedExecutionVersion = 'unified-batches-v1';
 
@@ -30,7 +31,7 @@ const localizedWords = {
   nl: ['leverancier', 'rolgordijnen', 'gordijnen', 'zonwering', 'rolgordijn onderdelen'],
 };
 
-export function unifiedSearchPlan(input) {
+export function unifiedSearchPlan(input, platformFilters) {
   const plan = searchPlan(input).map((entry) => ({
     ...entry,
     language: input.query_mode !== 'auto' && entry.query === input.search_query ? 'und' : 'en',
@@ -68,20 +69,19 @@ export function unifiedSearchPlan(input) {
   }
   // Keep the first market pass, then alternate website and public post searches.
   const socialTerms = productTerms(input);
+  const platforms = enabledPostPlatforms(platformFilters);
   const socialQueries = [];
   for (
     let round = 0;
-    round < socialTerms.length * 3 && socialQueries.length < MAX_AUTO_SEARCH_QUERIES;
+    round < socialTerms.length * platforms.length && socialQueries.length < MAX_AUTO_SEARCH_QUERIES;
     round++
   ) {
-    const platform = ['instagram.com/p/', 'facebook.com inurl:posts', 'linkedin.com/posts/'][
-      round % 3
-    ];
-    const term = socialTerms[Math.floor(round / 3)];
+    const { querySite, domains } = platforms[round % platforms.length];
+    const term = socialTerms[Math.floor(round / platforms.length)];
     for (const country of territories) {
-      let query = `site:${platform} "${term}" ${country}`;
+      let query = `site:${querySite} "${term}" ${country}`;
       if (query.length > 128)
-        query = `site:${platform.split(/[ /]/)[0]} "${term}" ${countryFor(country)?.code || country}`;
+        query = `site:${domains[0]} "${term}" ${countryFor(country)?.code || country}`;
       if (query.length <= 128)
         socialQueries.push({ country, query, source_kind: 'social_post', language: 'en' });
     }

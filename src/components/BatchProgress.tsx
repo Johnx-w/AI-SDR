@@ -898,7 +898,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
   const searchStats = job.searchStats ?? [];
   const filteredPlatforms = searchStats.flatMap((metric) =>
     (metric.filteredSources || [])
-      .filter((source) => source.reason === '第三方平台或目录')
+      .filter((source) => ['第三方平台或目录', '平台过滤设置'].includes(source.reason))
       .map((source) => ({ ...source, query: metric.query })),
   );
   const usage = job.researchUsage;

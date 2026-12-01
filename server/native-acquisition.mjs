@@ -4,6 +4,11 @@ import {
   confirmsPostAccount,
   postProductRequest,
 } from './social-posts.mjs';
+import {
+  configuredPlatformReason,
+  isBuiltInWebsitePlatform,
+  isConfiguredPlatformBlocked,
+} from './acquisition-platforms.mjs';
 import { productTerms } from '../src/domain/acquisition-products.mjs';
 import { approvedDirectories, nextDirectory, readDirectory } from './acquisition-directories.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -109,8 +114,6 @@ const recoverySignal = (error) =>
   ['ACQUISITION_INTERRUPTED', 'ACQUISITION_PAID_UNKNOWN', identityIntegrityCode].includes(
     error.code,
   );
-const blockedHosts =
-  /(?:^|\.)(?:facebook|instagram|linkedin|youtube|youtu|tiktok|twitter|x|pinterest|reddit|quora|wikipedia|alibaba|made-in-china|seek|indeed|jora|glassdoor|careerone|adzuna|jobsora|jooble|talent|careerjet|simplyhired|ziprecruiter|workforceaustralia|hipages|oneflare|yellowpages|truelocal|localsearch|hotfrog|yelp|houzz|gumtree|airtasker|serviceseeking|startlocal|aussieweb|dlook|brownbook|boombusinessdirectory|cylex|yably|bark|google|bing|amazon|ebay|eventbrite|medium)\./i;
 const blockedMedia = [
   'abc.net.au',
   'smh.com.au',
@@ -130,11 +133,7 @@ function companyWebsiteSource(value, evidence = {}) {
   if (thirdPartySupplierProfile({ ...evidence, url: url.href }))
     return { url: null, profileUrl: url, reason: '第三方供应商档案' };
   const domain = domainKey(url.href);
-  if (
-    blockedHosts.test(url.hostname) ||
-    thirdPartyCompanySource({ ...evidence, url: url.href }) ||
-    /directory|findglocal|word-of-mouth|superpages/i.test(url.hostname)
-  )
+  if (isBuiltInWebsitePlatform(domain) || thirdPartyCompanySource({ ...evidence, url: url.href }))
     return { url: null, reason: '第三方平台或目录' };
   if (
     /gazette|herald|tribune|chronicle|newspaper|news\.co/i.test(url.hostname) ||
@@ -662,6 +661,7 @@ export class NativeAcquisition {
       identityVersion,
       discoveryRequestId,
       exhaustedProviders = new Set(),
+      platformFilters,
     } = {},
   ) {
     input = { ...input, ...validateTarget(input) };
@@ -675,7 +675,18 @@ export class NativeAcquisition {
     )
       throw Object.assign(new Error('搜索国家不在当前支持的市场范围内'), { status: 400 });
     this.ensureConfigured();
-    if (search.directory_id) return readDirectory(this.directories, search);
+    const filteredSources = [];
+    const blocked = (value) => isConfiguredPlatformBlocked(value, platformFilters);
+    const retainSource = (url) => {
+      if (!blocked(url)) return true;
+      filteredSources.push({ url, reason: configuredPlatformReason });
+      return false;
+    };
+    if (search.directory_id) {
+      const found = readDirectory(this.directories, search);
+      found.candidates = found.candidates.filter(({ source_url }) => retainSource(source_url));
+      return { ...found, filtered_sources: filteredSources };
+    }
     const byUrl = identityVersion === acquisitionIdentityVersion;
     const known = byUrl
       ? []
@@ -728,18 +739,21 @@ export class NativeAcquisition {
       if (op && error.paidRequest) error.paidRequests = paidRequestSummaries(op);
       throw error;
     }
+    const results = data.results.filter((row) => retainSource(row?.url));
     const postResults =
       byUrl && admissionVersion === websiteAdmissionVersion
-        ? data.results.filter((r) => socialPermalink(r?.url))
+        ? results.filter((r) => socialPermalink(r?.url))
         : [];
     const selected = selectWebsiteCandidates(
-      data.results.filter((row) => !postResults.includes(row)),
+      results.filter((row) => !postResults.includes(row)),
       excluded,
       20,
       byUrl,
       admissionVersion === websiteAdmissionVersion,
       input.country === 'United States' && byUrl && admissionVersion === websiteAdmissionVersion,
     );
+    selected.candidates = selected.candidates.filter(({ source_url }) => retainSource(source_url));
+    selected.filtered_sources.push(...filteredSources);
     if (postResults.length) {
       selected.review_candidates = [];
       const visited = new Set(seen);
@@ -779,7 +793,8 @@ export class NativeAcquisition {
         visited.add(post.url);
         const found = await discoverSocialPost(result, post, {
           readPage: this.readPage,
-          qualify: companyWebsiteSourceUrl,
+          fetchImpl: this.fetch,
+          qualify: (url) => !blocked(url) && companyWebsiteSourceUrl(url),
           lookup,
         });
         if (found.candidate) selected.candidates.push(found.candidate);
@@ -1883,6 +1898,7 @@ export class NativeAcquisition {
           if (permalink) {
             const reread = await discoverSocialPost(item, permalink, {
               readPage: this.readPage,
+              fetchImpl: this.fetch,
               qualify: companyWebsiteSourceUrl,
             });
             post = (reread.candidate || reread.review).social_post;
