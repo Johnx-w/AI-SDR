@@ -39,6 +39,13 @@ import { followupDesk, setFollowupPriority } from './followup-desk.mjs';
 import { listFollowupTasks, readFollowupTask } from './followup-task-view.mjs';
 import { readCustomerTimeline, timelineOriginal } from './customer-timeline.mjs';
 import { searchPlan, unifiedSearchPlan } from './search-plan.mjs';
+import {
+  describePlatformFilters,
+  readPlatformFilters,
+  savePlatformFilters,
+  validatePlatformSelection,
+} from './acquisition-platforms.mjs';
+import { previewPlatformLink } from './native-acquisition.mjs';
 import { buildSearchQuery } from '../src/domain/search-query.mjs';
 import { OutreachMailboxes } from './outreach-mailboxes.mjs';
 import { OutreachService } from './outreach-service.mjs';
@@ -819,6 +826,25 @@ export function createApp({
           return json(response, 200, { product, feishu: await productMirror().sync(product) });
         }
         const prefix = '/api/v1/acquisition';
+        if (url.pathname === `${prefix}/platform-filters/test` && request.method === 'POST') {
+          const input = await readJson(request, 32 * 1024);
+          return json(
+            response,
+            200,
+            previewPlatformLink(input?.url, validatePlatformSelection(input)),
+          );
+        }
+        if (url.pathname === `${prefix}/platform-filters`) {
+          if (request.method === 'GET')
+            return json(response, 200, describePlatformFilters(readPlatformFilters(jobs().db)));
+          if (request.method === 'PUT')
+            return json(
+              response,
+              200,
+              describePlatformFilters(savePlatformFilters(jobs().db, await readJson(request))),
+            );
+          throw new ApiError(405, '不支持的平台设置操作');
+        }
         if (url.pathname === `${prefix}/products`) {
           if (request.method === 'GET') return json(response, 200, { products: catalog().list() });
           if (request.method === 'POST')
@@ -828,7 +854,9 @@ export function createApp({
         if (url.pathname === `${prefix}/search-preview` && request.method === 'POST') {
           const input = validateInput({ ...(await readJson(request)), query_mode: 'auto' });
           return json(response, 200, {
-            queries: provider.identityVersion ? unifiedSearchPlan(input) : searchPlan(input),
+            queries: provider.identityVersion
+              ? unifiedSearchPlan(input, readPlatformFilters(jobs().db))
+              : searchPlan(input),
           });
         }
         if (

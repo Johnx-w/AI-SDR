@@ -73,9 +73,35 @@ export function businessDirectoryEvidence(text) {
   };
 }
 
-// A supplier's product card on a marketplace belongs to the marketplace
-// operator. Its membership, legal address and customer-service contacts must
-// never be attributed to the merchant named in that card.
+export const thirdPartyPlatformDomains = [
+  'safer.fmcsa.dot.gov',
+  'abr.business.gov.au',
+  'freightglobal.com',
+  'mapquest.com',
+  'trustpilot.com',
+  'bloomberg.com',
+  'crunchbase.com',
+  'panjiva.com',
+  'importinfo.com',
+  'eximagent.ai',
+  'importkey.com',
+  'importyeti.com',
+  'importgenius.com',
+  'exporthub.com',
+  'globalsources.com',
+  'tradeindia.com',
+  'indiamart.com',
+  'mydeal.com.au',
+  'canpages.ca',
+  'yp.ca',
+  'loc8nearme.com',
+  'infoisinfo-ca.com',
+  'go4worldbusiness.com',
+  'etsy.com',
+  'tracxn.com',
+];
+
+// A supplier's product card on a marketplace belongs to the marketplace operator.
 export function thirdPartyCompanySource({ url = '', title = '', text = '' } = {}) {
   const host =
     /^https?:\/\/([^/?#]+)/i
@@ -89,32 +115,10 @@ export function thirdPartyCompanySource({ url = '', title = '', text = '' } = {}
     /\bback to (?:the )?member directory\b/i.test(text)
   )
     return true;
-  const platforms = [
-    'safer.fmcsa.dot.gov',
-    'freightglobal.com',
-    'mapquest.com',
-    'trustpilot.com',
-    'bloomberg.com',
-    'panjiva.com',
-    'importinfo.com',
-    'eximagent.ai',
-    'importkey.com',
-    'importyeti.com',
-    'importgenius.com',
-    'exporthub.com',
-    'globalsources.com',
-    'tradeindia.com',
-    'indiamart.com',
-    'mydeal.com.au',
-    'canpages.ca',
-    'yp.ca',
-    'loc8nearme.com',
-    'infoisinfo-ca.com',
-    'go4worldbusiness.com',
-    'etsy.com',
-    'tracxn.com',
-  ];
-  if (platforms.some((platform) => host === platform || host.endsWith('.' + platform))) return true;
+  if (
+    thirdPartyPlatformDomains.some((platform) => host === platform || host.endsWith('.' + platform))
+  )
+    return true;
   if (thirdPartyTradeProfile({ title, text }) || thirdPartySupplierProfile({ url, title, text }))
     return true;
   const content = [title, text]

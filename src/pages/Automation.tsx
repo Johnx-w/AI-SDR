@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   CalendarDays,
+  Filter,
   History,
   Zap,
   CheckCircle2,
@@ -17,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { PageHeading } from '../components/PageHeading';
+import { PlatformFilters } from './PlatformFilters';
 import { ProductPicker } from '../components/ProductPicker';
 import { useWorkspace } from '../app/WorkspaceProvider';
 import { acquisitionApi } from '../services/acquisition';
@@ -116,8 +118,11 @@ export function Automation() {
   const [params, setParams] = useSearchParams();
   const editId = params.get('edit');
   const rerunId = params.get('rerun');
+  const requestedTab = params.get('tab');
   const tab =
-    params.get('tab') === 'schedules' ? 'schedules' : params.get('tab') === 'runs' ? 'runs' : 'new';
+    requestedTab === 'schedules' || requestedTab === 'runs' || requestedTab === 'platforms'
+      ? requestedTab
+      : 'new';
   const [restored] = useState(readSubmission);
   const [input, setInput] = useState<WorkflowInput>({
     ...initialInput,
@@ -612,6 +617,7 @@ export function Automation() {
     { id: 'new', label: editPlan ? '编辑计划' : '新建任务', icon: Plus },
     { id: 'schedules', label: '定时计划', icon: CalendarDays },
     { id: 'runs', label: '执行记录', icon: History },
+    { id: 'platforms', label: '平台过滤', icon: Filter },
   ];
   return (
     <SectionWorkspace
@@ -663,6 +669,8 @@ export function Automation() {
           <ScheduledAcquisition />
         ) : tab === 'runs' ? (
           <ExecutionRecords selectedId={params.get('job') || undefined} />
+        ) : tab === 'platforms' ? (
+          <PlatformFilters key={revision} />
         ) : (
           <>
             {(statusError || (status && !status.configured)) && (
@@ -1203,8 +1211,12 @@ export function Automation() {
                         <li key={`${q.country}:${q.query}`}>
                           <small>
                             {i + 1} ·{' '}
-                            {q.source_kind === 'social_post' ? '社媒帖子搜索' : '官网搜索'} ·{' '}
-                            {q.country || WORLDWIDE_LABEL}
+                            {q.source_kind === 'social_post'
+                              ? '社媒帖子搜索'
+                              : q.source_kind === 'social_profile'
+                                ? '社媒主页搜索'
+                                : '官网搜索'}{' '}
+                            · {q.country || WORLDWIDE_LABEL}
                           </small>
                           <span>{q.query}</span>
                         </li>

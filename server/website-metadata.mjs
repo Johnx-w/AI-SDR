@@ -124,6 +124,14 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
     ) {
       platform = 'LinkedIn';
       url = 'https://www.linkedin.com/' + parts.slice(0, 2).join('/');
+    } else if (
+      ['x.com', 'twitter.com'].includes(host) &&
+      parts.length === 1 &&
+      /^[a-z0-9_]{1,15}$/i.test(parts[0]) &&
+      !/^(i|intent|search|share|home|hashtag)$/i.test(parts[0])
+    ) {
+      platform = 'X';
+      url = 'https://x.com/' + parts[0].toLowerCase();
     }
     if (platform)
       social.push({

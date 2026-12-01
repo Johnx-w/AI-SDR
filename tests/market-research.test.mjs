@@ -120,17 +120,18 @@ test('购物地区选择器引用不能作为企业国家证据，独立官网�
     assert.equal(verified.country_match, 'matched');
   }
 });
-test('电话尾行不会拼入邮政地址；禁用平台不参与社媒解析', () => {
+test('电话尾行不会拼入邮政地址；仅收集支持的企业社媒账号链接', () => {
   const e = extractWebsiteMetadata({
     sourceUrl: 'https://business.example.org/',
     content:
-      'Phone 817-502-6200\n535 S. Nolen Drive Ste 200, Southlake, TX 76092 <a href="https://youtube.com/@acme">YouTube</a><a href="https://x.com/acme">X</a><a href="https://www.instagram.com/acme">Instagram</a>',
+      'Phone 817-502-6200\n535 S. Nolen Drive Ste 200, Southlake, TX 76092 <a href="https://youtube.com/@acme">YouTube</a><a href="https://x.com/acme/status/765">原帖</a><a href="https://twitter.com/Acme">X</a><a href="https://www.instagram.com/acme">Instagram</a>',
   });
   assert.equal(e.addresses[0].street, '535 S. Nolen Drive Ste 200');
   assert.deepEqual(
     e.social.map((s) => s.platform),
-    ['Instagram'],
+    ['X', 'Instagram'],
   );
+  assert.equal(e.social[0].url, 'https://x.com/acme');
 });
 
 test('卡片式服务城市只从明确服务标题中提取，后续产品区不混入', () => {

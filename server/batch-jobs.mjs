@@ -15,6 +15,7 @@ import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { validateCountryScope } from './search-target.mjs';
 import { acquisitionCountryNames, WORLDWIDE_COUNTRY } from '../src/domain/country-catalog.ts';
 import { websiteAdmissionVersion } from './customer-eligibility.mjs';
+import { initPlatformFilters, readPlatformFilters } from './acquisition-platforms.mjs';
 import {
   discoveryUrlKey,
   identityIntegrityCode,
@@ -22,10 +23,16 @@ import {
 } from './acquisition-subject.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
-function discoveryPlanKey(input, plan) {
+function discoveryPlanKey(input, plan, platformFilters) {
   try {
     return createHash('sha256')
-      .update(JSON.stringify([exclusionConditionsKey(input), plan]))
+      .update(
+        JSON.stringify([
+          exclusionConditionsKey(input),
+          plan,
+          ...(platformFilters ? [platformFilters] : []),
+        ]),
+      )
       .digest('hex');
   } catch (error) {
     // A retired target can still be stopped. Its backlog must not be inherited.
@@ -120,7 +127,8 @@ const labels = {
 };
 const interruptedReason = (job) => (job.batch ? 'checkpointed' : 'interrupted');
 const activeDiscoverySource = (item) =>
-  [undefined, 'web', 'directory', 'social_post'].includes(item?.source_kind);
+  [undefined, 'web', 'directory', 'social_post', 'social_profile'].includes(item?.source_kind);
+const socialSourceUrl = (item) => item.social_post?.url || item.social_profile_url;
 const uncertainReason = (job) => (job.batch ? 'write_uncertain' : 'uncertain');
 const batchCapacity = 200;
 const nextBatch = (job, reason) => ({
@@ -180,6 +188,7 @@ export class BatchJobs {
       PRIMARY KEY(scope,provider,schedule_id,plan_key)
     ); CREATE INDEX IF NOT EXISTS jobs_by_schedule ON jobs(json_extract(data,'$.scheduleId'))
        WHERE json_extract(data,'$.scheduleId') IS NOT NULL`);
+    initPlatformFilters(this.db);
     this.discover = discover;
     this.research = research;
     this.remoteStatus = status;
@@ -471,8 +480,16 @@ export class BatchJobs {
     if (this.blockingJob(input.country))
       throw fail(409, '该获客范围已有未结束任务，请先继续或停止该任务');
     const executionVersion = this.identityVersion && unifiedExecutionVersion;
-    const queryPlan = executionVersion ? unifiedSearchPlan(input) : searchPlan(input);
-    const planKey = discoveryPlanKey(input, queryPlan);
+    const { disabledPostPlatforms, domainRules } = readPlatformFilters(this.db);
+    const activeRules = domainRules.filter(({ active }) => active);
+    const platformFilters =
+      disabledPostPlatforms.length || activeRules.length
+        ? { disabledPostPlatforms, domainRules: activeRules }
+        : undefined;
+    const queryPlan = executionVersion
+      ? unifiedSearchPlan(input, platformFilters)
+      : searchPlan(input);
+    const planKey = discoveryPlanKey(input, queryPlan, platformFilters);
     const progress = this.db
       .prepare(
         'SELECT cursor,queue FROM discovery_progress WHERE scope=? AND provider=? AND schedule_id=? AND plan_key=?',
@@ -495,6 +512,7 @@ export class BatchJobs {
       admissionVersion: websiteAdmissionVersion,
       ...(this.identityVersion ? { identityVersion: this.identityVersion } : {}),
       ...(executionVersion ? { executionVersion } : {}),
+      ...(platformFilters ? { platformFilters } : {}),
       updated: 0,
       skipped: 0,
       rejected: 0,
@@ -510,7 +528,7 @@ export class BatchJobs {
       carriedCandidates: queue.length,
       seen: queue.map((item) =>
         this.identityVersion
-          ? discoveryUrlKey(item.source_url, item.social_post?.url || item.discovery_profile_url)
+          ? discoveryUrlKey(item.source_url, socialSourceUrl(item) || item.discovery_profile_url)
           : item.domain,
       ),
       skippedDomains: [],
@@ -535,7 +553,8 @@ export class BatchJobs {
     const row = this.db
       .prepare(
         `SELECT json_extract(data,'$.input') AS input,
-        json_extract(data,'$.queryPlan') AS plan, json_extract(data,'$.cursor') AS cursor
+        json_extract(data,'$.queryPlan') AS plan, json_extract(data,'$.cursor') AS cursor,
+        json_extract(data,'$.platformFilters') AS filters
       FROM jobs WHERE json_extract(data,'$.scope')=? AND json_extract(data,'$.provider')=?
         AND json_extract(data,'$.scheduleId')=? ORDER BY rowid DESC LIMIT 1`,
       )
@@ -546,7 +565,9 @@ export class BatchJobs {
       row.cursor < 0
     )
       return 0;
-    return discoveryPlanKey(JSON.parse(row.input), queryPlan) === planKey ? row.cursor : 0;
+    return discoveryPlanKey(JSON.parse(row.input), queryPlan, JSON.parse(row.filters)) === planKey
+      ? row.cursor
+      : 0;
   }
   kick(id) {
     if (this.schedule && !this.closed)
@@ -580,7 +601,8 @@ export class BatchJobs {
   finish(job, reason) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const planKey = job.queryPlan?.length && discoveryPlanKey(job.input, job.queryPlan);
+      const planKey =
+        job.queryPlan?.length && discoveryPlanKey(job.input, job.queryPlan, job.platformFilters);
       if (job.scope === this.scope && job.provider === this.provider && planKey) {
         this.db
           .prepare(
@@ -1139,6 +1161,9 @@ export class BatchJobs {
           ...(item.social_post
             ? { source_kind: 'social_post', social_post: item.social_post }
             : {}),
+          ...(item.social_profile_url
+            ? { source_kind: 'social_profile', social_profile_url: item.social_profile_url }
+            : {}),
           ...(output.collection_attempts?.length
             ? {
                 source_url: item.source_url,
@@ -1380,6 +1405,7 @@ export class BatchJobs {
           try {
             found = await this.discover(j.input, search, j.seen, {
               exhaustedProviders,
+              platformFilters: j.platformFilters,
               admissionVersion: j.admissionVersion || 'legacy',
               ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
               ...(metric.discoveryRequestId
@@ -1420,9 +1446,10 @@ export class BatchJobs {
           delete j.pendingMetricId;
           j.pendingSearch = null;
           for (const c of found.review_candidates || []) {
-            if (c.social_post) {
-              if (j.seen.includes(c.social_post.url)) continue;
-              j.seen.push(c.social_post.url);
+            const socialUrl = socialSourceUrl(c);
+            if (socialUrl) {
+              if (j.seen.includes(socialUrl)) continue;
+              j.seen.push(socialUrl);
             }
             j.review++;
             metric.review++;
@@ -1459,8 +1486,9 @@ export class BatchJobs {
           }
           for (const c of found.candidates || []) {
             const domain = domainKey(c.source_url);
+            const socialUrl = socialSourceUrl(c);
             const urlKey = j.identityVersion
-              ? discoveryUrlKey(c.source_url, c.social_post?.url || c.discovery_profile_url)
+              ? discoveryUrlKey(c.source_url, socialUrl || c.discovery_profile_url)
               : domain;
             const candidate =
               c.directory_id && urlKey
@@ -1468,11 +1496,16 @@ export class BatchJobs {
                 : urlKey;
             if (candidate && !j.seen.includes(candidate)) {
               j.seen.push(candidate);
-              if (c.social_post && !j.seen.includes(c.social_post.url))
-                j.seen.push(c.social_post.url);
+              if (socialUrl && !j.seen.includes(socialUrl)) j.seen.push(socialUrl);
               j.queue.push({
                 ...c,
-                source_kind: c.social_post ? 'social_post' : c.directory_id ? 'directory' : 'web',
+                source_kind: c.social_profile_url
+                  ? 'social_profile'
+                  : c.social_post
+                    ? 'social_post'
+                    : c.directory_id
+                      ? 'directory'
+                      : 'web',
                 domain,
                 source_url: c.source_url,
                 source_title: c.source_title || '',

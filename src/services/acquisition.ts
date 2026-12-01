@@ -54,7 +54,50 @@ async function list<T>(name: 'jobs' | 'schedules'): Promise<T> {
   if (!Array.isArray(body?.[name])) throw new Error('服务返回的列表格式不正确，请重试');
   return body as T;
 }
+export type PlatformDomainRule = {
+  domain: string;
+  scope: 'all' | 'website';
+  subdomains: boolean;
+  active: boolean;
+};
+type PlatformFilterSelection = {
+  revision: number;
+  disabledPostPlatforms: string[];
+  domainRules: PlatformDomainRule[];
+};
+type PlatformVerdict = { allowed: boolean; title: string; reason: string };
+export type PlatformFilterPreview = { discovery: PlatformVerdict; website: PlatformVerdict };
+export type PlatformFilterSettings = PlatformFilterSelection & {
+  postPlatforms: { id: string; label: string; domains: string[]; companyProfiles: boolean }[];
+  websiteLabels: string[];
+  websiteDomains: string[];
+  websitePatterns: string[];
+};
+
 export const acquisitionApi = {
+  platformFilters: (signal?: AbortSignal) =>
+    request<PlatformFilterSettings>('/platform-filters', { signal }),
+  savePlatformFilters: ({
+    revision,
+    domainRules,
+    disabledPostPlatforms,
+  }: PlatformFilterSelection) =>
+    request<PlatformFilterSettings>('/platform-filters', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision, domainRules, disabledPostPlatforms }),
+    }),
+  testPlatformLink: (
+    url: string,
+    { domainRules, disabledPostPlatforms }: PlatformFilterSelection,
+    signal: AbortSignal,
+  ) =>
+    request<PlatformFilterPreview>('/platform-filters/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domainRules, disabledPostPlatforms, url }),
+      signal,
+    }),
   products: () => request<{ products: ProductSelection[] }>('/products'),
   saveProduct: (product: ProductSelection) =>
     request<ProductSelection>('/products', {

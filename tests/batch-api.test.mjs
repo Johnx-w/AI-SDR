@@ -442,8 +442,12 @@ test('两国立即获客和异国定时轮次并行，同国互斥，新增企�
       const expected = samples.filter((sample) => sample[0] === country);
       assert.equal(job.status, expected.length ? 'completed' : 'partial', job.reason);
       assert.equal(job.inserted, expected.length);
-      const socialSearches = job.searchStats.filter((stat) => stat.source_kind === 'social_post');
-      assert.equal(socialSearches.length, expected.length ? 1 : 3);
+      const socialSearches = job.searchStats.filter((stat) =>
+        stat.source_kind?.startsWith('social_'),
+      );
+      assert.equal(socialSearches.length, expected.length ? 1 : 7);
+      if (!expected.length)
+        assert.ok(socialSearches.some(({ query }) => query.startsWith('site:x.com')));
       assert.equal(job.searches - socialSearches.length, expected.length ? 4 : 24);
       if (!expected.length) {
         assert.equal(job.reason, 'exhausted');
