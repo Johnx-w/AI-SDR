@@ -1,5 +1,5 @@
 import { SectionWorkspace } from '../components/SectionWorkspace';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, useEffect, useRef, useState } from 'react';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -10,6 +10,7 @@ import {
   Zap,
   CheckCircle2,
   ChevronDown,
+  ListChecks,
   LoaderCircle,
   Play,
   Plus,
@@ -113,6 +114,11 @@ function remember(value: Submission | null) {
     /* Restricted browsers retain pending requests in memory. */
   }
 }
+const DirectoryPrototype =
+  import.meta.env?.DEV && import.meta.env?.MODE === 'acquisition-channel-prototype'
+    ? lazy(() => import('./DirectoryPrototype'))
+    : null;
+
 export function Automation() {
   const { notify } = useWorkspace();
   const [params, setParams] = useSearchParams();
@@ -120,7 +126,10 @@ export function Automation() {
   const rerunId = params.get('rerun');
   const requestedTab = params.get('tab');
   const tab =
-    requestedTab === 'schedules' || requestedTab === 'runs' || requestedTab === 'platforms'
+    requestedTab === 'schedules' ||
+    requestedTab === 'runs' ||
+    requestedTab === 'platforms' ||
+    (DirectoryPrototype && requestedTab === 'directories')
       ? requestedTab
       : 'new';
   const [restored] = useState(readSubmission);
@@ -618,6 +627,7 @@ export function Automation() {
     { id: 'schedules', label: '定时计划', icon: CalendarDays },
     { id: 'runs', label: '执行记录', icon: History },
     { id: 'platforms', label: '平台过滤', icon: Filter },
+    ...(DirectoryPrototype ? [{ id: 'directories', label: '行业名录', icon: ListChecks }] : []),
   ];
   return (
     <SectionWorkspace
@@ -669,6 +679,8 @@ export function Automation() {
           <ScheduledAcquisition />
         ) : tab === 'runs' ? (
           <ExecutionRecords selectedId={params.get('job') || undefined} />
+        ) : tab === 'directories' && DirectoryPrototype ? (
+          <DirectoryPrototype />
         ) : tab === 'platforms' ? (
           <PlatformFilters key={revision} />
         ) : (

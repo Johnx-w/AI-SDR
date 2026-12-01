@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NativeAcquisition } from '../server/native-acquisition.mjs';
 import { withApp } from './helpers/http.mjs';
+import { parseDirectoryImport, readDirectoryFiles } from '../src/pages/directoryPrototypeModel.ts';
 
 const markets = [
   ['Australia', 'wsaa', 'Harbour', 'Coast'],
@@ -854,4 +855,139 @@ test('立即轮次和定时轮次应用已保存的平台设置，默认社媒�
       assert.equal(job.rows.find((r) => r.result === 'inserted').social_post.url, instagram);
     });
   }
+});
+
+test('前端导入 CSV 和 JSON 预览复用授权校验并拒绝重复编号', () => {
+  const csv = [
+    'id,name,country,products,permission,permission_reference,enabled,budget,company,website,role',
+    'front-test,"卷帘, 示例",Australia,roller blinds,pending,,false,20,"Example ""Shade""",https://example.org,retailer',
+    'front-test,"卷帘, 示例",Australia,roller blinds,pending,,false,20,Another Shade,,retailer',
+  ].join('\r\n');
+  const expected = [
+    {
+      id: 'front-test',
+      name: '卷帘, 示例',
+      country: 'Australia',
+      products: ['roller blinds'],
+      permission: 'pending',
+      permission_reference: '',
+      enabled: false,
+      budget: 20,
+      entries: [
+        { name: 'Example "Shade"', website: 'https://example.org', role: 'retailer' },
+        { name: 'Another Shade', website: '', role: 'retailer' },
+      ],
+    },
+  ];
+  for (const entries of [[], undefined]) {
+    assert.throws(
+      () => parseDirectoryImport('empty.json', JSON.stringify([{ ...expected[0], entries }]), []),
+      /至少需要一家客户/,
+    );
+  }
+  assert.throws(
+    () =>
+      parseDirectoryImport(
+        'empty.csv',
+        csv.split('\r\n')[0] + '\nempty,示例,Australia,roller blinds,pending,,false,10,,,',
+        [],
+      ),
+    /至少需要一家客户/,
+  );
+  assert.deepEqual(parseDirectoryImport('fixture.csv', '\uFEFF' + csv, []), expected);
+  assert.deepEqual(
+    parseDirectoryImport('fixture.json', JSON.stringify({ sources: expected }), []),
+    expected,
+  );
+  assert.throws(() => parseDirectoryImport('fixture.csv', csv, expected), /编号 front-test 已存在/);
+  assert.throws(
+    () =>
+      parseDirectoryImport(
+        'fixture.json',
+        JSON.stringify([{ ...expected[0], permission: 'approved' }]),
+        [],
+      ),
+    /须填写授权依据/,
+  );
+  assert.throws(
+    () =>
+      parseDirectoryImport(
+        'fixture.json',
+        JSON.stringify([
+          {
+            ...expected[0],
+            entries: [{ ...expected[0].entries[0], website: 'http://example.org' }],
+          },
+        ]),
+        [],
+      ),
+    /有效的 HTTPS 官网/,
+  );
+});
+
+test('前端按名录编号归集 CSV 条目并按各自授权状态启用', () => {
+  const csv = [
+    'id,name,country,products,permission,permission_reference,enabled,budget,company,website,role',
+    'au-sample,澳洲卷帘,Australia,roller blinds,approved,演示授权,true,12,Coast,,retailer',
+    'uk-sample,英国轨道,United Kingdom,curtain tracks,pending,,false,4,London,,retailer',
+    'au-sample,澳洲卷帘,Australia,roller blinds,approved,演示授权,true,12,West,,retailer',
+  ].join('\n');
+  const entries = parseDirectoryImport('markets.csv', csv, []);
+  assert.deepEqual(
+    entries.map((item) => [
+      item.id,
+      item.country,
+      item.enabled,
+      item.entries.map(({ name }) => name),
+    ]),
+    [
+      ['au-sample', 'Australia', true, ['Coast', 'West']],
+      ['uk-sample', 'United Kingdom', false, ['London']],
+    ],
+  );
+  assert.deepEqual(
+    entries.filter(({ country }) => country === 'United States'),
+    [],
+  );
+  assert.throws(
+    () => parseDirectoryImport('missing.csv', 'id,name\na,Example', []),
+    /CSV 表头须包含/,
+  );
+});
+
+test('前端批量导入普通名单按文件保存全部客户，整批失败时保留原数据', async () => {
+  const companies = Array.from({ length: 235 }, (_, i) => ({
+    name: '客户 ' + i,
+    role: '经销商',
+    website: '',
+  }));
+  const a = new File([JSON.stringify(companies)], '展会名单.json');
+  const b = new File(['公司名称,官网\n示例供应商,https://example.org'], '供应商.csv');
+  const invalid = new File(['name\n'], '空文件.csv');
+  const items = await readDirectoryFiles([a, b], []);
+  assert.deepEqual(
+    items.map(({ name, sourceFile, country, products, enabled }) => [
+      name,
+      sourceFile,
+      country,
+      products,
+      enabled,
+    ]),
+    [
+      ['展会名单', '展会名单.json', '', [], false],
+      ['供应商', '供应商.csv', '', [], false],
+    ],
+  );
+  assert.deepEqual(items[0].entries, companies);
+  assert.deepEqual(items[1].entries, [
+    { name: '示例供应商', role: '', website: 'https://example.org' },
+  ]);
+  const previous = [items[1]];
+  await assert.rejects(readDirectoryFiles([a, invalid], previous), /空文件.csv.*至少需要一家客户/);
+  assert.deepEqual(previous, [items[1]]);
+  await assert.rejects(readDirectoryFiles([a, a], []), /重复/);
+  await assert.rejects(
+    readDirectoryFiles([new File([await a.text()], '改名.json')], items),
+    /已导入/,
+  );
 });

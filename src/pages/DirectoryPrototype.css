@@ -1,0 +1,268 @@
+.directory-page {
+  min-width: 0;
+}
+.directory-page .acqp-panel {
+  padding: 22px;
+  min-width: 0;
+}
+.directory-page .acqp-toolbar,
+.directory-page .acqp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.directory-page .acqp-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.directory-page .acqp-toolbar h2,
+.directory-page .acqp-empty h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.directory-page .acqp-toolbar p,
+.directory-page .acqp-empty p {
+  margin: 5px 0 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+.directory-page .acqp-directory-filter,
+.directory-grid label,
+.directory-product-field {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.directory-page .acqp-directory-filter {
+  max-width: 180px;
+  margin-bottom: 16px;
+}
+.directory-grid :is(input, select),
+.acqp-directory-filter select {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-weight: 400;
+}
+.directory-page .directory-grid input:read-only {
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+}
+.directory-page .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.acqp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.acqp-panel .acqp-table {
+  min-width: 650px;
+}
+.acqp-table :is(td, th) {
+  padding: 11px 9px;
+  text-align: start;
+  border-bottom: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+.acqp-table thead {
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+}
+.acqp-table tbody tr:last-child :is(td, th) {
+  border-bottom: 0;
+}
+.acqp-table small {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-text-muted);
+  font-weight: 400;
+}
+.acqp-table caption {
+  text-align: start;
+  padding: 10px 0;
+}
+.acqp-table .btn.acqp-small {
+  padding: 4px 8px;
+  min-height: 30px;
+  white-space: nowrap;
+}
+.directory-page .acqp-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.acqp-check input {
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+.acqp-empty {
+  padding: 28px;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+.acqp-empty h3 {
+  color: var(--color-text);
+}
+.directory-page dialog.modal {
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+.directory-page dialog:has(.directory-editor) {
+  width: min(640px, calc(100vw - 32px));
+}
+.directory-product-field .geo__menu {
+  position: static;
+  margin: 5px 0 0;
+  box-shadow: none;
+  border: 1px solid var(--color-border);
+}
+.directory-product-field .geo__menu-list {
+  max-height: 108px;
+  overscroll-behavior: contain;
+}
+.directory-editor-fields,
+.directory-import {
+  display: grid;
+  padding: 22px 24px 24px;
+}
+.directory-page dialog[open]:has(.directory-editor) {
+  display: flex;
+  flex-direction: column;
+}
+.directory-page dialog:has(.directory-editor) > .modal-head {
+  flex: none;
+}
+.directory-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.directory-editor {
+  padding: 0;
+}
+.directory-editor-fields {
+  min-height: 0;
+  overflow-y: auto;
+  gap: 16px;
+}
+.directory-page .directory-editor .modal-actions {
+  flex: none;
+  padding: 12px 24px;
+}
+.directory-editor-fields:has(.geo__menu) {
+  row-gap: 14px;
+}
+.directory-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 24px;
+}
+.directory-permission {
+  padding-top: 18px;
+  border-top: 1px solid var(--color-border);
+}
+.directory-product-field .location-select {
+  font-weight: 400;
+}
+.directory-editor .modal-actions,
+.directory-import .modal-actions {
+  margin: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+.directory-import {
+  gap: 14px;
+}
+.directory-import > label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.directory-import small {
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+.directory-page .directory-import input[type='file'] {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+}
+.directory-import input::file-selector-button {
+  padding: 8px 14px;
+  margin-right: 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+.directory-import .modal-actions {
+  margin-top: 6px;
+}
+.directory-page .acqp-error {
+  margin: 0;
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .directory-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .directory-editor-fields,
+  .directory-import {
+    padding: 18px;
+  }
+  .directory-page .acqp-panel {
+    padding: 16px;
+  }
+  .directory-page dialog.modal {
+    max-height: calc(100dvh - 20px);
+  }
+}
+
+.directory-customers h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.directory-customers small,
+.directory-customers p,
+.directory-file-hint {
+  margin: 0 0 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.directory-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
+.directory-page dialog:has(.directory-import) {
+  width: min(640px, calc(100vw - 32px));
+}
