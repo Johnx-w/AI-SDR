@@ -398,7 +398,7 @@ try {
   evidence.before = {};
   for (const id of ['north', 'south', 'quiet']) evidence.before[id] = await history(id, 'before');
   for (const id of ['north', 'south']) {
-    await page.goto(base + '/business?tab=campaigns');
+    await page.goto(base + '/inbox?tab=campaigns');
     const row = page.getByRole('row').filter({ hasText: 'History QA plan ' + id });
     await row.getByRole('button', { name: '删除计划', exact: true }).click();
     const confirm = page.getByRole('dialog').filter({ hasText: '确认删除' });

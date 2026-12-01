@@ -127,8 +127,9 @@ export function createAcquisitionProvider({
     maintainPageSnapshots: () => native?.store?.maintainPageSnapshots(),
     close: () => {
       const pending = customers.close?.();
-      if (pending) return pending.finally(() => native?.close());
-      native?.close();
+      const instance = native ?? nativeImpl;
+      if (pending) return pending.finally(() => instance?.close?.());
+      return instance?.close?.();
     },
   };
 }

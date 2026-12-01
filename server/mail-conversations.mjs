@@ -658,7 +658,6 @@ export class MailConversations {
   list(
     {
       mailboxId = 'all',
-      allowedMailboxIds,
       customerId = '',
       q = '',
       unread = false,
@@ -671,12 +670,7 @@ export class MailConversations {
     lookup = this.customerLookup(),
   ) {
     this.importDeliveries();
-    const permitted = this.mailboxes
-      .list()
-      .filter((box) => !allowedMailboxIds || allowedMailboxIds.has(box.id));
-    const keys = this.selected(mailboxId)
-      .filter((box) => !allowedMailboxIds || allowedMailboxIds.has(box.id))
-      .map(keyFor);
+    const keys = this.selected(mailboxId).map(keyFor);
     const result = listThreadPage(this, keys, lookup, {
       customerId,
       query: text(q, 500).toLowerCase().trim(),
@@ -689,7 +683,7 @@ export class MailConversations {
     });
     return {
       ...result,
-      mailboxes: permitted.map((mailbox) => this.syncState(mailbox)),
+      mailboxes: this.mailboxes.list().map((mailbox) => this.syncState(mailbox)),
     };
   }
   detail(id) {
@@ -702,12 +696,6 @@ export class MailConversations {
       conversation: this.localCustomer(JSON.parse(row.data)),
       messages: this.messages(id).map(({ unread, ...message }) => message),
     };
-  }
-
-  threadMailbox(id) {
-    this.importDeliveries();
-    const row = this.db.prepare('SELECT account_key FROM mailbox_threads WHERE id=?').get(id);
-    return row && this.mailboxes.list().find((box) => keyFor(box) === row.account_key);
   }
 
   markRead(id, unread) {
@@ -870,11 +858,9 @@ export class MailConversations {
     this.db.prepare('UPDATE mailbox_threads SET data=? WHERE id=?').run(JSON.stringify(thread), id);
   }
 
-  async sync({ mailboxId = 'all', allowedMailboxIds } = {}) {
+  async sync({ mailboxId = 'all' } = {}) {
     if (this.closed) throw fail(503, '邮件服务已关闭');
-    const accounts = this.selected(mailboxId).filter(
-      (box) => !allowedMailboxIds || allowedMailboxIds.has(box.id),
-    );
+    const accounts = this.selected(mailboxId);
     let imported = 0;
     for (let start = 0; start < accounts.length; start += 3) {
       const results = await Promise.all(
@@ -883,11 +869,7 @@ export class MailConversations {
       imported += results.reduce((sum, count) => sum + count, 0);
     }
     this.importDeliveries();
-    const mailboxes = this.mailboxes
-      .list()
-      .filter((box) => !allowedMailboxIds || allowedMailboxIds.has(box.id))
-      .map((mailbox) => this.syncState(mailbox));
-    return { imported, mailboxes };
+    return { imported, mailboxes: this.mailboxes.list().map((mailbox) => this.syncState(mailbox)) };
   }
 
   async close() {

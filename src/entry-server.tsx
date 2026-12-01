@@ -5,14 +5,9 @@ import { WorkspaceProvider } from './app/WorkspaceProvider';
 import type { InitialPage } from './app/initialPage';
 import { LeadLibraryClient } from './services/leadLibrary';
 import { LeadLibrary } from './pages/LeadLibrary';
-import { CustomerBusiness } from './pages/CustomerBusiness';
-import { MailConversationsPage } from './pages/MailConversationsPage';
+import { OutreachCommunication } from './pages/OutreachCommunication';
 
-const serverPages = {
-  '/leads': LeadLibrary,
-  '/business': CustomerBusiness,
-  '/inbox': MailConversationsPage,
-};
+const serverPages = { '/leads': LeadLibrary, '/inbox': OutreachCommunication };
 
 export function renderPage(path: string, initial: InitialPage) {
   const library = new LeadLibraryClient();

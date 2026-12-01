@@ -132,7 +132,7 @@ try {
   page.on('response', async (r) => {
     if (r.status() >= 400) console.log(r.status(), r.url(), await r.text());
   });
-  await page.goto(base + '/business?tab=campaigns&campaignId=' + old);
+  await page.goto(base + '/inbox?tab=campaigns&campaignId=' + old);
   await page
     .getByRole('dialog', { name: /自动首发/ })
     .getByRole('button', { name: '删除计划', exact: true })

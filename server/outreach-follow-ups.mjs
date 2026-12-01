@@ -477,7 +477,7 @@ export class OutreachFollowUps {
     return null;
   }
   async mirror(item) {
-    if (!this.recordTask) return;
+    if (!this.recordTask || !item || item.mirroredAt) return;
     try {
       if ((await this.recordTask(item, this.service.delivery(item.firstId))) === false) return;
       this.service.db
@@ -740,14 +740,9 @@ export class OutreachFollowUps {
 const dueTime = (item) => Date.parse(item.dueAt) + 24 * hour;
 
 export function recordFollowUpTask(store, action, first) {
-  const messages = store.all('messages');
-  const source = messages.find(
-    (m) => m.externalId === first.messageId && m.customerId === first.customerId,
-  );
+  const source = store.findMessageReference(first.customerId, first.messageId);
   if (!source) return false;
-  const result = messages.find(
-    (m) => m.externalId === action.messageId && m.customerId === first.customerId,
-  );
+  const result = store.findMessageReference(first.customerId, action.messageId);
   const id = 'task_' + action.id,
     prior = store.get('tasks', id);
   const record = {

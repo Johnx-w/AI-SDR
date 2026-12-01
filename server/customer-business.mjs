@@ -162,6 +162,20 @@ export class CustomerBusiness {
       .all(this.scope, kind, ...(customerId ? [customerId] : []))
       .map((row) => JSON.parse(row.data));
   }
+  findMessageReference(customerId, externalId) {
+    if (!customerId || !externalId) return null;
+    return (
+      this.db
+        .prepare(
+          `SELECT id, json_extract(data,'$.conversationId') AS conversationId
+           FROM customer_business_entities INDEXED BY business_external_message
+           WHERE scope=? AND kind='messages' AND json_extract(data,'$.externalId')=?
+             AND json_extract(data,'$.customerId')=?
+           ORDER BY rowid LIMIT 1`,
+        )
+        .get(this.scope, externalId, customerId) || null
+    );
+  }
   context(customerId) {
     const row = this.db
       .prepare('SELECT data FROM customer_business_contexts WHERE scope=? AND customer_id=?')

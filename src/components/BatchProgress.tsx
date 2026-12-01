@@ -651,9 +651,7 @@ function AutomaticFirstTouchProgress({ job }: { job: AcquisitionJob }) {
       <span>
         获客后自动首发{cancelled ? ' · 已取消' : !job.scheduleId && paused ? ' · 已暂停' : ''}
       </span>
-      <Link to={`/business?tab=campaigns&campaignId=acquisition-${job.id}`}>
-        查看首发进度与缺项
-      </Link>
+      <Link to={`/inbox?tab=campaigns&campaignId=acquisition-${job.id}`}>查看首发进度与缺项</Link>
       {job.scheduleId ? (
         <Link to="/automation?tab=schedules">管理获客计划</Link>
       ) : !cancelled ? (
@@ -958,7 +956,7 @@ function BatchProgressDetail({ job: snapshot, control, busy }: BatchProgressProp
           {job.sourcePause.reason}。当前企业完成保存或核对后暂停，剩余队列与进度保留。
           {job.sourcePause.outreachPlanId && (
             <Link
-              to={`/business?tab=campaigns&campaignId=${encodeURIComponent(job.sourcePause.outreachPlanId)}`}
+              to={`/inbox?tab=campaigns&campaignId=${encodeURIComponent(job.sourcePause.outreachPlanId)}`}
             >
               查看原触达计划
             </Link>

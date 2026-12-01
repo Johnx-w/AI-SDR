@@ -178,7 +178,7 @@ export function MailReplySettings({
               ))}
             </select>
           </div>
-          <Link to="/business?tab=mailboxes">
+          <Link to="/inbox?tab=mailboxes">
             <ArrowLeft size={14} />
             邮箱管理
           </Link>

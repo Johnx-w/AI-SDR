@@ -389,16 +389,16 @@ const html = (title, content) =>
   '</h1>' +
   content +
   '</html>';
-const templates = '/business?tab=sequences';
+const templates = '/inbox?tab=sequences';
 function summary(plan) {
   const followups = actions(plan.id);
   return (
     '<section><h3>' +
     esc(plan.name) +
     '</h3><a href="' +
-    '/business?tab=campaigns&campaignTab=followups&campaignId=' +
+    '/inbox?tab=campaigns&campaignTab=followups&campaignId=' +
     plan.id +
-    '">查看跟进计划执行记录</a>' +
+    '">查看沟通中心执行记录</a>' +
     rows(plan.id)
       .map((d) => {
         const tasks = followups.filter((t) => t.firstId === d.id);
@@ -438,7 +438,7 @@ function report() {
     '开发信对照演示',
     '<p>本机合成企业 · 模拟时钟 · 离线写作与发信通道</p><p><a href="' +
       templates +
-      '">打开跟进计划 → 跟进序列</a>　<a href="/demo/card">查看演示产品卡</a></p><p>保存模板后可在这里用一家新企业重演。离线模型支持以英文陈述句试写首段、以英文问句试写结尾和跟进，例如 <em>May I send the roller blinds product card?</em>。正式模型可读取自然语言写作要求。</p><form method="post" action="/demo/run"><button>用已保存模板生成并模拟发送</button></form><p>重演先生成首封，再按已保存的步骤推进模拟日期。展开企业可看生成正文及实际跟进结果。</p>' +
+      '">打开沟通中心 → 跟进序列</a>　<a href="/demo/card">查看演示产品卡</a></p><p>保存模板后可在这里用一家新企业重演。离线模型支持以英文陈述句试写首段、以英文问句试写结尾和跟进，例如 <em>May I send the roller blinds product card?</em>。正式模型可读取自然语言写作要求。</p><form method="post" action="/demo/run"><button>用已保存模板生成并模拟发送</button></form><p>重演先生成首封，再按已保存的步骤推进模拟日期。展开企业可看生成正文及实际跟进结果。</p>' +
       plans.toReversed().map(summary).join(''),
   );
 }
@@ -452,7 +452,7 @@ const server = createServer(async (req, res) => {
     if (path === '/demo/followups' && req.method === 'GET') {
       res
         .writeHead(302, {
-          Location: '/business?tab=campaigns&campaignTab=followups&campaignId=' + dayPlan.id,
+          Location: '/inbox?tab=campaigns&campaignTab=followups&campaignId=' + dayPlan.id,
         })
         .end();
       return;

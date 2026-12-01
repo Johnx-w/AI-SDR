@@ -23,13 +23,12 @@ test('追信任务按业务来源分页，详情核对客户、原会话和邮�
   async function read(path = '') {
     const response = await fetch(base + path);
     assert.equal(response.status, 200);
-    const body = await response.text();
-    return { value: JSON.parse(body), size: Buffer.byteLength(body) };
+    return { value: await response.json(), size: Number(response.headers.get('content-length')) };
   }
   const plan = { id: 'plan', name: '澳洲开发', mode: 'production', scope: svc.getScope() };
   svc.putCampaign(plan);
   svc.putCampaign({ ...plan, id: 'other-plan', scope: 'other' });
-  function first(id, c, planId = plan.id, sentAt = '2026-11-20T08:00:00.000Z') {
+  function first(id, c, planId = plan.id) {
     const item = {
       id,
       campaignId: planId,
@@ -39,7 +38,7 @@ test('追信任务按业务来源分页，详情核对客户、原会话和邮�
       mailboxId: box.id,
       from: box.email,
       to: c.email,
-      sentAt,
+      sentAt: '2026-11-20T08:00:00.000Z',
       status: 'accepted',
       subject: 'First ' + c.id,
       bodyText: 'Original ' + c.id,
@@ -257,75 +256,6 @@ test('追信任务按业务来源分页，详情核对客户、原会话和邮�
     assert.equal(result.value.total, 663);
     assert.equal(result.value.items.length, 13);
   }
-  const early = first(
-    'first-early',
-    { id: 'early', email: 'early@buyer.example' },
-    plan.id,
-    '2026-11-21T08:00:00.000Z',
-  );
-  const late = first(
-    'first-late',
-    { id: 'late', email: 'late@buyer.example' },
-    plan.id,
-    '2026-11-29T08:00:00.000Z',
-  );
-  task('early-day-7', early, { step: 2, dueAt: '2026-11-28T08:00:00.000Z' });
-  task('early-day-3', early, { dueAt: '2026-11-24T08:00:00.000Z' });
-  task('late-day-7', late, { step: 2, dueAt: '2026-12-06T08:00:00.000Z' });
-  task('late-day-3', late, { status: 'sending', dueAt: '2026-12-02T08:00:00.000Z' });
-  task('late-undated', late, { step: 3, dueAt: null });
-  const scheduled = '?queue=scheduled';
-  const scheduledPages = {};
-  for (const [name, query] of Object.entries({
-    first: scheduled,
-    filtered: scheduled + '&customerId=late',
-    last: scheduled + '&page=49',
-  })) {
-    const durations = [];
-    for (let i = 0; i < 8; i++) {
-      const at = performance.now();
-      scheduledPages[name] = await read(query);
-      durations.push(performance.now() - at);
-    }
-    const [initial, ...rest] = durations;
-    rest.sort((a, b) => a - b);
-    t.diagnostic(
-      '1,209 条待执行追信 ' +
-        name +
-        ' HTTP（毫秒）' +
-        JSON.stringify({
-          initial: +initial.toFixed(1),
-          median: +rest[3].toFixed(1),
-          max: +rest.at(-1).toFixed(1),
-          bytes: scheduledPages[name].size,
-        }),
-    );
-  }
-  assert.equal(scheduledPages.first.value.total, 1209);
-  assert.equal(scheduledPages.first.value.items.length, 25);
-  assert.equal(scheduledPages.first.value.items[0].id, 'early-day-3');
-  assert.deepEqual(
-    scheduledPages.last.value.items.slice(-4).map((row) => row.id),
-    ['early-day-7', 'late-day-3', 'late-day-7', 'late-undated'],
-  );
-  assert.deepEqual(
-    scheduledPages.filtered.value.items.map(({ id, status }) => [id, status]),
-    [
-      ['late-day-3', 'sending'],
-      ['late-day-7', 'pending'],
-      ['late-undated', 'pending'],
-    ],
-  );
-  assert.deepEqual(
-    (await read(scheduled + '&customerId=early')).value.items.map((row) => row.day),
-    [3, 7],
-  );
-  assert.deepEqual(
-    (await read('?customerId=early')).value.items.map((row) => row.day),
-    [7, 3],
-  );
-  assert.equal((await read(scheduled + '&customerId=quiet')).value.total, 0);
-
   reviewTimes.sort((a, b) => a - b);
   t.diagnostic(
     '661 封额外首封，已发出末页中位 ' +

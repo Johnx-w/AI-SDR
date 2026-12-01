@@ -190,18 +190,14 @@ try {
     return url.origin === base ? route.continue() : route.abort();
   });
   page.setDefaultTimeout(10000);
-  const tab = (name) =>
-    ['收件箱', '待审草稿'].includes(name)
-      ? page.getByRole('tab', { name: new RegExp(name) })
-      : page
-          .getByRole('navigation', { name: '跟进任务栏目' })
-          .getByRole('button', { name, exact: true });
+  const tab = (name) => page.getByRole('tab', { name: new RegExp(name) });
   const button = (name) => page.getByRole('button', { name, exact: true });
   const close = () => button('关闭弹窗').last().click();
   const label = (name) => page.getByLabel(name, { exact: true });
-  await page.goto(base + '/business?tab=mailboxes');
+  await page.goto(base + '/inbox');
   await page.getByRole('heading', { name: box.email, exact: true }).waitFor();
-  for (const name of ['邮箱管理', '自动回复', '触达计划', '跟进序列']) await tab(name).waitFor();
+  for (const name of ['收件箱', '待审草稿', '邮箱管理', '自动回复', '触达计划', '跟进序列'])
+    await tab(name).waitFor();
   await tab('跟进序列').click();
   const rules = page.getByRole('region', { name: '未回复跟进规则' });
   await rules.getByRole('button', { name: '编辑序列' }).waitFor();
@@ -233,7 +229,7 @@ try {
   });
   service.putCampaign({ ...campaign, status: 'completed' });
   await page.goto(
-    base + '/business?tab=campaigns&campaignId=' + campaign.id + '&campaignTab=followups',
+    base + '/inbox?tab=campaigns&campaignId=' + campaign.id + '&campaignTab=followups',
   );
   await page.getByRole('heading', { name: '暂无已发首封', exact: true }).waitFor();
   assert.equal(await page.locator('.sequence-recipients tbody tr').count(), 0);
@@ -361,7 +357,6 @@ try {
   await page.getByRole('dialog').getByText(campaign.name, { exact: true }).first().waitFor();
   await close();
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('link', { name: '沟通中心', exact: true }).click();
   await tab('收件箱').click();
   await page.getByRole('button', { name: /QA accepted first email/ }).click();
   await page

@@ -151,3 +151,34 @@ test('未来十二步逐客户检查接管和退订，不加载全部跟进记�
     24,
   );
 });
+
+test('待追信暂停原因未变化时，后台轮询不重复投影', async (t) => {
+  const recordFollowUp = t.mock.fn();
+  const now = Date.UTC(2026, 10, 30);
+  const service = new OutreachService({
+    now: () => now,
+    mailboxes: { list: () => [], get: () => null },
+    recordFollowUp,
+  });
+  t.after(() => service.close());
+  service.putCampaign({ id: 'paused', status: 'paused', scope: 'local', followUpEnabled: true });
+  for (const id of ['first', 'second', 'future']) {
+    service.putDelivery({ id, campaignId: 'paused', status: 'accepted' });
+    service.followUps.put({
+      id,
+      firstId: id,
+      campaignId: 'paused',
+      status: 'pending',
+      reason: '等待计划恢复、发送时段或邮箱额度',
+      dueAt: new Date(now + (id === 'future' ? 60000 : 0)).toISOString(),
+    });
+  }
+  await service.tick();
+  await service.tick();
+  assert.deepEqual(recordFollowUp.mock.calls.map(({ arguments: [item] }) => item.id).sort(), [
+    'first',
+    'future',
+    'second',
+  ]);
+  for (const id of ['first', 'second', 'future']) assert.ok(service.followUps.get(id).mirroredAt);
+});
