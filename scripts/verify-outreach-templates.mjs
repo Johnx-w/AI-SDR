@@ -15,7 +15,7 @@ try {
     const timeout = setTimeout(() => reject(Error('演示启动超时')), 25000);
     child.stdout.on('data', (buf) => {
       output += buf;
-      const match = output.match(/(http:\/\/127\.0\.0\.1:\d+)\/business/);
+      const match = output.match(/(http:\/\/127\.0\.0\.1:\d+)\/inbox/);
       if (match) {
         clearTimeout(timeout);
         resolve(match[1]);
@@ -50,7 +50,7 @@ try {
   await button('计划概况').click();
   await page.getByText('本次计划的客户范围与产品内容', { exact: true }).waitFor();
   await page.goto(base + '/demo');
-  assert.equal(page.url(), base + '/business?tab=sequences');
+  assert.equal(page.url(), base + '/inbox?tab=sequences');
   const policy = page.getByRole('region', { name: '未回复跟进规则' });
   const sender = policy.getByLabel('发件邮箱', { exact: true });
   await sender.selectOption('demo-box');

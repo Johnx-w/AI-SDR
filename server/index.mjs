@@ -3,7 +3,6 @@ const port = Number(process.env.PORT || 4311);
 const app = createApp({
   env: {
     ...process.env,
-    SHADEFLOW_MAIL_ACCESS: process.env.SHADEFLOW_MAIL_ACCESS || '{}',
     BATCH_DB_PATH: process.env.BATCH_DB_PATH || '.data/acquisition.sqlite',
     LEAD_LIBRARY_DB_PATH: process.env.LEAD_LIBRARY_DB_PATH || '.data/lead-library.sqlite',
     CONNECTIONS_PATH: process.env.CONNECTIONS_PATH || '.data/api-connections.json',

@@ -213,23 +213,18 @@ export class MailReception {
       }),
     );
   }
-  list({ page = 1, allowedMailboxKeys } = {}) {
+  list({ page = 1 } = {}) {
     page = Number(page);
     if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) throw fail('审核列表页码无效');
-    const where =
-      "WHERE state IN ('review','attention','uncertain')" +
-      (allowedMailboxKeys
-        ? ' AND thread_id IN (SELECT id FROM mailbox_threads WHERE account_key IN (SELECT value FROM json_each(?)))'
-        : '');
-    const args = allowedMailboxKeys ? [JSON.stringify(allowedMailboxKeys)] : [];
+    const where = "WHERE state IN ('review','attention','uncertain')";
     const { total } = this.db
       .prepare('SELECT count(*) AS total FROM mail_reception ' + where)
-      .get(...args);
+      .get();
     const items = this.db
       .prepare(
         `SELECT source_id,thread_id,state,received_at,info FROM mail_reception INDEXED BY mail_reception_review_order ${where} ORDER BY received_at DESC,source_id LIMIT 20 OFFSET ?`,
       )
-      .all(...args, (page - 1) * 20)
+      .all((page - 1) * 20)
       .map((r) => ({
         sourceId: r.source_id,
         threadId: r.thread_id,

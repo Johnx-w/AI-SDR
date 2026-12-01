@@ -210,7 +210,7 @@ const expectGroups = async (sample, expected) => {
 const count = async (n) =>
   assert.match(await dialog().innerText(), new RegExp('供货产品 · 已选择 ' + n + ' 项'));
 try {
-  await page.goto(base + '/business?tab=campaigns');
+  await page.goto(base + '/inbox?tab=campaigns');
   await page.getByRole('button', { name: '已删除', exact: true }).click();
   await page.getByText('暂无已删除计划', { exact: true }).waitFor();
   assert.equal(await page.getByText('暂无公司试发计划', { exact: true }).count(), 0);

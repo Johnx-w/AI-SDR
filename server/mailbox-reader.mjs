@@ -391,7 +391,6 @@ export function createMailboxReader({
       cursors = {},
       since = new Date(Date.now() - 30 * 86400_000).toISOString(),
       checkOnly = false,
-      inboxOnly = false,
     } = {}) {
       if (!cursors || typeof cursors !== 'object' || Array.isArray(cursors) || !instant(since))
         throw invalid();
@@ -433,8 +432,7 @@ export function createMailboxReader({
             (item) => item.specialUse === '\\Inbox' || item.path?.toUpperCase() === 'INBOX',
           );
           const folders = [{ path: inbox?.path || 'INBOX', sent: false }];
-          if (!inboxOnly && sent && sent.path !== folders[0].path)
-            folders.push({ path: sent.path, sent: true });
+          if (sent && sent.path !== folders[0].path) folders.push({ path: sent.path, sent: true });
           const results = [];
           stage = 'read';
           for (const folder of folders)

@@ -29,12 +29,6 @@ import { OverviewReminders } from '../components/OverviewReminders';
 import type { InitialPage } from './initialPage';
 import { leadLibrary as defaultLibrary, type LeadLibraryClient } from '../services/leadLibrary';
 import { outreachApi, type OutreachState } from '../outreachApi';
-const conversationPreview = import.meta.env.MODE === 'chatwoot-preview';
-const LazyCustomerConversations = lazy(() =>
-  import('../pages/CustomerConversations').then(({ CustomerConversations }) => ({
-    default: CustomerConversations,
-  })),
-);
 const routeLoaders = {
   '/': () => import('../pages/Dashboard').then(({ Dashboard }) => ({ default: Dashboard })),
   '/automation': () =>
@@ -46,8 +40,8 @@ const routeLoaders = {
       default: CustomerBusiness,
     })),
   '/inbox': () =>
-    import('../pages/MailConversationsPage').then(({ MailConversationsPage }) => ({
-      default: MailConversationsPage,
+    import('../pages/OutreachCommunication').then(({ OutreachCommunication }) => ({
+      default: OutreachCommunication,
     })),
   '/materials': () =>
     import('../pages/ProductKnowledge').then(({ ProductKnowledgePage }) => ({
@@ -78,8 +72,8 @@ const nav = [
   { path: '/', name: '运营总览', icon: LayoutDashboard },
   { path: '/automation', name: '获客任务', icon: Zap },
   { path: '/leads', name: '客户库', icon: UsersRound },
-  { path: '/business', name: '跟进计划', icon: ClipboardList },
-  { path: '/inbox', name: '客户会话', icon: MessageSquare },
+  { path: '/business', name: '跟进任务', icon: ClipboardList },
+  { path: '/inbox', name: '沟通中心', icon: MessageSquare },
   { path: '/materials', name: '素材库', icon: FolderOpen },
   { path: '/settings', name: 'API 连接', icon: Settings2 },
 ];
@@ -253,15 +247,6 @@ export function App({
     };
   }, []);
   const current = nav.find((item) => item.path === location.pathname);
-  const inboxParams = new URLSearchParams(location.search);
-  const inboxTab = inboxParams.get('tab');
-  const movedTab = inboxTab === 'mailboxes' || inboxTab === 'campaigns' || inboxTab === 'sequences';
-  const showConversationPreview =
-    conversationPreview &&
-    current?.path === '/inbox' &&
-    !movedTab &&
-    inboxTab !== 'inbox' &&
-    inboxTab !== 'mail';
   const boot = useRef(initial);
   const initialLocationKey = useRef(location.key);
   const initialPage = location.key === initialLocationKey.current ? boot.current : undefined;
@@ -275,8 +260,7 @@ export function App({
       outreachPages.current = {};
       warmed.current = false;
     }
-    if (warmed.current || !['/', '/leads', '/business', '/inbox'].includes(location.pathname))
-      return;
+    if (warmed.current || !['/', '/leads', '/inbox'].includes(location.pathname)) return;
     const customerList = library ?? defaultLibrary;
     const pages = outreachPages.current;
     const inbox = location.pathname === '/inbox';
@@ -289,7 +273,7 @@ export function App({
           .list('page=1&q=&market=&grade=&product=&status=', false, true)
           .catch(() => {});
       const viewKey = 'view=current&status=all&q=&page=1&pageSize=20';
-      if (!pages.outreach && !(location.pathname === '/business' && tab === 'campaigns'))
+      if (!pages.outreach && !(inbox && tab === 'campaigns'))
         void outreachApi<OutreachState>('/state?' + viewKey)
           .then((data) => {
             pages.outreach ??= { ...data, viewKey };
@@ -379,14 +363,6 @@ export function App({
             <strong>{current?.name || '工作空间'}</strong>
           </div>
           <div className="topbar-right">
-            {conversationPreview && current?.path === '/inbox' && (
-              <NavLink
-                className="btn secondary"
-                to={showConversationPreview ? '/inbox?tab=mail' : '/inbox'}
-              >
-                {showConversationPreview ? '邮箱会话' : '返回全部会话'}
-              </NavLink>
-            )}
             <form
               className="global-search"
               onSubmit={(event) => {
@@ -442,7 +418,7 @@ export function App({
             />
           </div>
         )}
-        <main className={showConversationPreview ? 'customer-conversations-main' : undefined}>
+        <main>
           <Suspense fallback={<p role="status">正在读取页面…</p>}>
             <Routes>
               <Route path="/" element={<Dashboard />} />
@@ -457,26 +433,12 @@ export function App({
                 }
               />
               <Route path="/tasks" element={<Navigate to="/business?tab=tasks" replace />} />
-              <Route
-                path="/business"
-                element={<CustomerBusiness initial={initialPage} pages={outreachPages.current} />}
-              />
+              <Route path="/business" element={<CustomerBusiness />} />
               <Route path="/materials" element={<Materials />} />
-              <Route
-                path="/campaigns"
-                element={<Navigate to="/business?tab=campaigns" replace />}
-              />
+              <Route path="/campaigns" element={<Navigate to="/inbox?tab=campaigns" replace />} />
               <Route
                 path="/inbox"
-                element={
-                  movedTab ? (
-                    <Navigate to={'/business?' + inboxParams} replace />
-                  ) : showConversationPreview ? (
-                    <LazyCustomerConversations />
-                  ) : (
-                    <CommunicationPage preview={conversationPreview} />
-                  )
-                }
+                element={<CommunicationPage initial={initialPage} pages={outreachPages.current} />}
               />
               <Route path="/automation" element={<Automation />} />
               <Route path="/reports" element={<Navigate to="/" replace />} />

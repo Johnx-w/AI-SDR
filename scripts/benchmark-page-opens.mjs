@@ -309,12 +309,8 @@ try {
     const serverRendered = [
       ['客户库', '/leads', '.reference-lead-table tbody tr'],
       ['客户详情', '/leads?lead=buyer-111', '.prospect-title h2'],
-      [
-        '触达计划',
-        legacy ? '/inbox?tab=campaigns' : '/business?tab=campaigns',
-        '.outreach-campaign-table tbody tr',
-      ],
-      ['邮箱管理', legacy ? '/inbox' : '/business?tab=mailboxes', '.outreach-mailbox-card h3'],
+      ['触达计划', '/inbox?tab=campaigns', '.outreach-campaign-table tbody tr'],
+      ['邮箱管理', '/inbox', '.outreach-mailbox-card h3'],
     ];
     if (!legacy) {
       const plain = await browser.newContext({ javaScriptEnabled: false });
@@ -337,7 +333,7 @@ try {
       ['收件箱', '/inbox?tab=inbox', '.mail-conversation-row'],
       [
         '跟进序列',
-        legacy ? '/inbox?tab=sequences' : '/business?tab=sequences',
+        '/inbox?tab=sequences',
         '.sequence-mailbox select:has(option[value="bench-sales"])',
       ],
       ['获客任务', '/automation', '.acq-summary-count'],
@@ -383,16 +379,16 @@ try {
       ['跟进任务', 'a[href="/business"]', '.followup-row'],
       ['客户库', 'a[href="/leads"]', '.reference-lead-table tbody tr'],
       ['客户详情', '.reference-lead-table tbody tr', '.prospect-title h2'],
-      ['邮箱管理', legacy ? 'a[href="/inbox"]' : null, '.outreach-mailbox-card h3'],
-      ['触达计划', legacy ? '#outreach-tab-campaigns' : null, '.outreach-campaign-table tbody tr'],
-      ['收件箱', legacy ? '#outreach-tab-inbox' : 'a[href="/inbox"]', '.mail-conversation-row'],
+      ['邮箱管理', 'a[href="/inbox"]', '.outreach-mailbox-card h3'],
+      ['触达计划', '#outreach-tab-campaigns', '.outreach-campaign-table tbody tr'],
+      ['收件箱', '#outreach-tab-inbox', '.mail-conversation-row'],
       [
         '跟进序列',
-        legacy ? '#outreach-tab-sequences' : null,
+        '#outreach-tab-sequences',
         '.sequence-mailbox select:has(option[value="bench-sales"])',
       ],
     ];
-    await page.goto(base + (legacy ? '/inbox?tab=sequences' : '/business?tab=sequences'));
+    await page.goto(base + '/inbox?tab=sequences');
     const timings = clicks.map(() => []);
     if (!legacy) await page.locator('#root[data-interactive]').waitFor({ state: 'attached' });
     for (let iteration = 0; iteration < 6; iteration++) {
@@ -406,22 +402,7 @@ try {
         const elapsed = await page.evaluate(
           async ({ button, selector, label }) => {
             const before = performance.now();
-            if (button) {
-              document.querySelector(button).click();
-            } else {
-              if (label === '邮箱管理') document.querySelector('a[href="/business"]').click();
-              let item;
-              while (
-                !(item = Array.from(
-                  document.querySelectorAll('nav[aria-label="跟进任务栏目"] button'),
-                ).find((element) => element.textContent.trim() === label))
-              ) {
-                if (performance.now() - before > 10000)
-                  throw new Error('Could not locate ' + label);
-                await new Promise(requestAnimationFrame);
-              }
-              item.click();
-            }
+            document.querySelector(button).click();
             while (!document.querySelector(selector)?.getClientRects().length) {
               if (performance.now() - before > 10000) throw new Error('Could not open ' + label);
               await new Promise(requestAnimationFrame);
@@ -468,10 +449,7 @@ try {
       const reads = ['/leads/real/list?', '/outreach/state?view=current'].map((path) =>
         first.waitForResponse((res) => res.url().includes(path) && res.ok(), { timeout: 5000 }),
       );
-      const [, listResponse] = await Promise.all([
-        first.goto(base + '/business?tab=mailboxes'),
-        ...reads,
-      ]);
+      const [, listResponse] = await Promise.all([first.goto(base + '/inbox'), ...reads]);
       const prepared = await listResponse.json();
       assert.deepEqual(
         prepared.dossiers?.map((item) => item.lead.id),
