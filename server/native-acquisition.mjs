@@ -1,9 +1,13 @@
 import {
   discoverSocialPost,
+  discoverSocialProfile,
+  socialCompanyProfile,
+  socialCompanyProfileForPost,
   socialPermalink,
   confirmsPostAccount,
   postProductRequest,
 } from './social-posts.mjs';
+import { isSocialSearch } from './search-plan.mjs';
 import {
   configuredPlatformReason,
   isBuiltInWebsitePlatform,
@@ -697,7 +701,7 @@ export class NativeAcquisition {
     const request = {
       query,
       search_depth: 'basic',
-      max_results: search.source_kind === 'social_post' ? 10 : 20,
+      max_results: isSocialSearch(search) ? 10 : 20,
       include_answer: false,
       include_raw_content: false,
       auto_parameters: false,
@@ -740,12 +744,21 @@ export class NativeAcquisition {
       throw error;
     }
     const results = data.results.filter((row) => retainSource(row?.url));
-    const postResults =
+    const socialResults =
       byUrl && admissionVersion === websiteAdmissionVersion
-        ? results.filter((r) => socialPermalink(r?.url))
-        : [];
+        ? new Map(
+            results.flatMap((result) => {
+              const post = socialPermalink(result?.url);
+              const profile =
+                socialCompanyProfile(result?.url) ||
+                (search.source_kind === 'social_profile' && socialCompanyProfileForPost(post));
+              if (profile) return [[result, { source: profile, discover: discoverSocialProfile }]];
+              return post ? [[result, { source: post, discover: discoverSocialPost }]] : [];
+            }),
+          )
+        : new Map();
     const selected = selectWebsiteCandidates(
-      results.filter((row) => !postResults.includes(row)),
+      results.filter((row) => !socialResults.has(row)),
       excluded,
       20,
       byUrl,
@@ -754,7 +767,7 @@ export class NativeAcquisition {
     );
     selected.candidates = selected.candidates.filter(({ source_url }) => retainSource(source_url));
     selected.filtered_sources.push(...filteredSources);
-    if (postResults.length) {
+    if (socialResults.size) {
       selected.review_candidates = [];
       const visited = new Set(seen);
       const lookups = new Map();
@@ -787,11 +800,13 @@ export class NativeAcquisition {
           return empty;
         }
       };
-      for (const result of postResults.slice(0, request.max_results)) {
-        const post = socialPermalink(result?.url);
-        if (visited.has(post.url)) continue;
-        visited.add(post.url);
-        const found = await discoverSocialPost(result, post, {
+      for (const [result, { source, discover }] of [...socialResults].slice(
+        0,
+        request.max_results,
+      )) {
+        if (visited.has(source.url)) continue;
+        visited.add(source.url);
+        const found = await discover(result, source, {
           readPage: this.readPage,
           fetchImpl: this.fetch,
           qualify: (url) => !blocked(url) && companyWebsiteSourceUrl(url),
@@ -1941,9 +1956,23 @@ export class NativeAcquisition {
         op.verified_post = { url: post.url, account_url: post.account_url, quote: verdict.quote };
       }
       if (
+        item.social_profile_url &&
+        (!socialCompanyProfile(item.social_profile_url) ||
+          !confirmsPostAccount(page.website_metadata.social, item.social_profile_url))
+      ) {
+        return this.store.complete(
+          op,
+          this.output(op, {
+            outcome: 'review',
+            reason: '独立官网尚未证实该社媒主页属于同一经营主体',
+          }),
+        ).output;
+      }
+      if (
         scopedIdentity &&
         !review &&
         !item.social_post &&
+        !item.social_profile_url &&
         !item.directory_id &&
         !item.discovery_profile_url
       ) {
@@ -2215,6 +2244,7 @@ export class NativeAcquisition {
           source_kind: item.source_kind || 'website',
           ...(item.directory_id ? { directory_id: item.directory_id } : {}),
           ...(op.verified_post ? { social_post: op.verified_post } : {}),
+          ...(item.social_profile_url ? { social_profile_url: item.social_profile_url } : {}),
           name: research.company_identity.name,
           registration,
           ...(op.content_key && registration ? { content_key: op.content_key } : {}),

@@ -12,6 +12,8 @@ import { searchRegions } from './search-regions.mjs';
 import { enabledPostPlatforms } from './acquisition-platforms.mjs';
 
 export const unifiedExecutionVersion = 'unified-batches-v1';
+export const isSocialSearch = ({ source_kind } = {}) =>
+  source_kind === 'social_post' || source_kind === 'social_profile';
 
 const localizedTerritories = {
   DE: ['de', 'Deutschland'],
@@ -70,20 +72,31 @@ export function unifiedSearchPlan(input, platformFilters) {
   // Keep the first market pass, then alternate website and public post searches.
   const socialTerms = productTerms(input);
   const platforms = enabledPostPlatforms(platformFilters);
+  const socialSources = [
+    ...platforms.map(({ querySite, domains }) => ({ querySite, domains, kind: 'social_post' })),
+    ...platforms
+      .filter(({ profileQuerySite }) => profileQuerySite)
+      .map(({ profileQuerySite, domains }) => ({
+        querySite: profileQuerySite,
+        domains,
+        kind: 'social_profile',
+      })),
+  ];
   const socialQueries = [];
   for (
     let round = 0;
-    round < socialTerms.length * platforms.length && socialQueries.length < MAX_AUTO_SEARCH_QUERIES;
+    round < socialTerms.length * socialSources.length &&
+    socialQueries.length < MAX_AUTO_SEARCH_QUERIES;
     round++
   ) {
-    const { querySite, domains } = platforms[round % platforms.length];
-    const term = socialTerms[Math.floor(round / platforms.length)];
+    const { querySite, domains, kind } = socialSources[round % socialSources.length];
+    const term = socialTerms[Math.floor(round / socialSources.length)];
     for (const country of territories) {
       let query = `site:${querySite} "${term}" ${country}`;
       if (query.length > 128)
         query = `site:${domains[0]} "${term}" ${countryFor(country)?.code || country}`;
       if (query.length <= 128)
-        socialQueries.push({ country, query, source_kind: 'social_post', language: 'en' });
+        socialQueries.push({ country, query, source_kind: kind, language: 'en' });
     }
   }
   const mixed = interleaved.slice(0, firstPass);
@@ -201,17 +214,15 @@ export function regionalSearchAfter(job) {
   if (
     !regions?.length ||
     previous?.status !== 'completed' ||
-    previous.source_kind === 'social_post' ||
+    isSocialSearch(previous) ||
     previous.searchRegion ||
     !previous.duplicates ||
     previous.inserted !== 0 ||
     job.cursor < 1
   )
     return;
-  // A post search uses no regional website slot.
-  const postSlots =
-    job.queryPlan?.slice(0, job.cursor).filter((entry) => entry.source_kind === 'social_post')
-      .length || 0;
+  // Social searches use no regional website slot.
+  const postSlots = job.queryPlan?.slice(0, job.cursor).filter(isSocialSearch).length || 0;
   const region = regions[(job.cursor - postSlots - 1) % regions.length];
   const query = previous.query + ' ' + region;
   // Both supported providers must receive the complete product, country and region.

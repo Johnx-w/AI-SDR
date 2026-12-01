@@ -2,6 +2,9 @@ import { attributes, decode, websiteUrl } from './branding.mjs';
 import { canonicalSocialHost, postPlatforms } from './acquisition-platforms.mjs';
 
 const platforms = new Set(postPlatforms.map(({ domains }) => domains[0]));
+const profilePlatforms = new Set(
+  postPlatforms.filter(({ profileQuerySite }) => profileQuerySite).map(({ domains }) => domains[0]),
+);
 const hostOf = (url) => canonicalSocialHost(url.hostname);
 const handle = /^[\w.-]{1,100}$/;
 const origin = (host) => 'https://' + (host === 'x.com' ? '' : 'www.') + host;
@@ -68,6 +71,53 @@ function accountUrl(host, account) {
   return origin(host) + (host === 'linkedin.com' ? '/company/' : '/') + account.toLowerCase();
 }
 
+const facebookPages =
+  /^(about|ads|business|events|gaming|groups|help|home|login|marketplace|pages|people|photo|photos|plugins|policies|privacy|reel|reels|search|share|sharer|stories|terms|watch)$/i;
+const instagramPages =
+  /^(about|accounts|api|developer|direct|directory|explore|legal|p|reel|reels|stories|terms|web)$/i;
+
+export function socialCompanyProfile(value) {
+  const link = websiteUrl(value);
+  if (!link) return null;
+  const host = hostOf(link);
+  if (!profilePlatforms.has(host)) return null;
+  const path = link.pathname.replace(/\/$/, '');
+  const facebookId =
+    host === 'facebook.com' &&
+    (/^\/pages\/[\w.-]+\/(\d+)(?:\/about)?$/i.exec(path)?.[1] ||
+      (path === '/profile.php' && /^\d+$/.test(link.searchParams.get('id') || '')
+        ? link.searchParams.get('id')
+        : null));
+  const account =
+    facebookId ||
+    (host === 'linkedin.com'
+      ? /^\/company\/([\w.-]+)(?:\/about)?$/i
+      : host === 'facebook.com'
+        ? /^\/([\w.-]+)(?:\/about)?$/i
+        : /^\/([\w.]+)$/
+    )
+      .exec(path)?.[1]
+      ?.toLowerCase();
+  if (
+    !account ||
+    (host === 'facebook.com' && (facebookPages.test(account) || account.endsWith('.php'))) ||
+    (host === 'instagram.com' && instagramPages.test(account))
+  )
+    return null;
+  const url = accountUrl(host, account);
+  return url
+    ? {
+        url,
+        account,
+        ...(facebookId ? { readUrl: origin(host) + '/profile.php?id=' + facebookId } : {}),
+      }
+    : null;
+}
+
+export function socialCompanyProfileForPost(post) {
+  return post?.account ? socialCompanyProfile(accountUrl(post.host, post.account)) : null;
+}
+
 function metaTags(html) {
   const meta = {};
   for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
@@ -81,6 +131,7 @@ async function publicHtml(url, readPage) {
   try {
     let current = new URL(url);
     const post = socialPermalink(url);
+    const profile = socialCompanyProfile(url);
     const signal = AbortSignal.timeout(6000);
     for (let hop = 0; hop < 3; hop++) {
       const response = await readPage(current, signal);
@@ -92,7 +143,9 @@ async function publicHtml(url, readPage) {
       if (
         post
           ? !samePost(post, socialPermalink(next.href))
-          : next.pathname.replace(/\/$/, '') !== current.pathname.replace(/\/$/, '')
+          : profile
+            ? socialCompanyProfile(next.href)?.url !== profile.url
+            : next.pathname.replace(/\/$/, '') !== current.pathname.replace(/\/$/, '')
       )
         break;
       current = next;
@@ -127,12 +180,55 @@ function siteHints(text, qualify) {
   return [...sites.values()];
 }
 
+export async function discoverSocialProfile(result, profile, { readPage, qualify, lookup }) {
+  const html = await publicHtml(profile.readUrl || profile.url, readPage);
+  const meta = metaTags(html);
+  const candidate = {
+    name: String(meta['og:title'] || result.title || profile.account).slice(0, 180),
+    source_kind: 'social_profile',
+    social_profile_url: profile.url,
+  };
+  const review = (reason) => ({
+    review: { ...candidate, reason, review_kind: 'missing_evidence' },
+  });
+  if (meta['og:url'] && socialCompanyProfile(meta['og:url'])?.url !== profile.url)
+    return review('公开主页返回的账号与发现链接不一致');
+
+  const links = [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)].flatMap(([, tag, title]) => {
+    const attr = attributes(tag);
+    const host = websiteUrl(attr.href)?.hostname;
+    const linkLabel = [
+      attr['data-tracking-control-name'],
+      attr['aria-label'],
+      title.replace(/<[^>]*>/g, ''),
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return /website|官网|官方站点/i.test(linkLabel) ||
+      /^(?:l\.instagram|l\.facebook|lm\.facebook)\.com$/.test(host || '')
+      ? [attr.href]
+      : [];
+  });
+  let sites = siteHints([meta['og:description'], meta.description, ...links].join('\n'), qualify);
+  if (!sites.length && lookup) {
+    const found = await lookup(profile.account);
+    sites = siteHints(found.results.map(({ url }) => url).join('\n'), qualify);
+  }
+  if (sites.length !== 1)
+    return review(sites.length ? '企业主页对应多个可能的官网' : '尚未找到该企业主页对应的独立官网');
+  return { candidate: { ...candidate, source_url: sites[0] } };
+}
+
 function postAccountLink(href, host) {
   const link = websiteUrl(href);
   if (!link || hostOf(link) !== host) return;
   if (host === 'facebook.com' && link.pathname === '/profile.php') {
     const id = link.searchParams.get('id');
     return /^\d+$/.test(id || '') ? id : undefined;
+  }
+  if (host === 'facebook.com') {
+    const pageId = /^\/pages\/[\w.-]+\/(\d+)\/?$/i.exec(link.pathname)?.[1];
+    if (pageId) return pageId;
   }
   const pattern = host === 'linkedin.com' ? /^\/company\/([\w.-]+)\/?$/ : /^\/([\w.-]+)\/?$/;
   return pattern.exec(link.pathname)?.[1]?.toLowerCase();

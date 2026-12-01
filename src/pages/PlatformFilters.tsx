@@ -82,9 +82,10 @@ export function PlatformFilters() {
         }}
       >
         <fieldset disabled={saving}>
-          <legend>社媒原帖</legend>
+          <legend>社媒来源</legend>
           <p className="muted">
-            使用已启用平台的公开原帖找客户，企业和发帖账号归属由独立官网核实。
+            已启用的 Instagram、Facebook 和 LinkedIn 可发现企业主页及公开原帖。X
+            支持公开原帖。账号归属由独立官网核实。
           </p>
           <div className="platform-filters-options">
             {settings.postPlatforms.map(({ id, label, domains: sites }) => (

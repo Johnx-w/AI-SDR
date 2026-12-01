@@ -1206,8 +1206,12 @@ export function Automation() {
                         <li key={`${q.country}:${q.query}`}>
                           <small>
                             {i + 1} ·{' '}
-                            {q.source_kind === 'social_post' ? '社媒帖子搜索' : '官网搜索'} ·{' '}
-                            {q.country || WORLDWIDE_LABEL}
+                            {q.source_kind === 'social_post'
+                              ? '社媒帖子搜索'
+                              : q.source_kind === 'social_profile'
+                                ? '社媒主页搜索'
+                                : '官网搜索'}{' '}
+                            · {q.country || WORLDWIDE_LABEL}
                           </small>
                           <span>{q.query}</span>
                         </li>

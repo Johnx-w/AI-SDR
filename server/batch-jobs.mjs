@@ -127,7 +127,8 @@ const labels = {
 };
 const interruptedReason = (job) => (job.batch ? 'checkpointed' : 'interrupted');
 const activeDiscoverySource = (item) =>
-  [undefined, 'web', 'directory', 'social_post'].includes(item?.source_kind);
+  [undefined, 'web', 'directory', 'social_post', 'social_profile'].includes(item?.source_kind);
+const socialSourceUrl = (item) => item.social_post?.url || item.social_profile_url;
 const uncertainReason = (job) => (job.batch ? 'write_uncertain' : 'uncertain');
 const batchCapacity = 200;
 const nextBatch = (job, reason) => ({
@@ -466,7 +467,7 @@ export class BatchJobs {
       carriedCandidates: queue.length,
       seen: queue.map((item) =>
         this.identityVersion
-          ? discoveryUrlKey(item.source_url, item.social_post?.url || item.discovery_profile_url)
+          ? discoveryUrlKey(item.source_url, socialSourceUrl(item) || item.discovery_profile_url)
           : item.domain,
       ),
       skippedDomains: [],
@@ -1099,6 +1100,9 @@ export class BatchJobs {
           ...(item.social_post
             ? { source_kind: 'social_post', social_post: item.social_post }
             : {}),
+          ...(item.social_profile_url
+            ? { source_kind: 'social_profile', social_profile_url: item.social_profile_url }
+            : {}),
           ...(output.collection_attempts?.length
             ? {
                 source_url: item.source_url,
@@ -1381,9 +1385,10 @@ export class BatchJobs {
           delete j.pendingMetricId;
           j.pendingSearch = null;
           for (const c of found.review_candidates || []) {
-            if (c.social_post) {
-              if (j.seen.includes(c.social_post.url)) continue;
-              j.seen.push(c.social_post.url);
+            const socialUrl = socialSourceUrl(c);
+            if (socialUrl) {
+              if (j.seen.includes(socialUrl)) continue;
+              j.seen.push(socialUrl);
             }
             j.review++;
             metric.review++;
@@ -1420,8 +1425,9 @@ export class BatchJobs {
           }
           for (const c of found.candidates || []) {
             const domain = domainKey(c.source_url);
+            const socialUrl = socialSourceUrl(c);
             const urlKey = j.identityVersion
-              ? discoveryUrlKey(c.source_url, c.social_post?.url || c.discovery_profile_url)
+              ? discoveryUrlKey(c.source_url, socialUrl || c.discovery_profile_url)
               : domain;
             const candidate =
               c.directory_id && urlKey
@@ -1429,11 +1435,16 @@ export class BatchJobs {
                 : urlKey;
             if (candidate && !j.seen.includes(candidate)) {
               j.seen.push(candidate);
-              if (c.social_post && !j.seen.includes(c.social_post.url))
-                j.seen.push(c.social_post.url);
+              if (socialUrl && !j.seen.includes(socialUrl)) j.seen.push(socialUrl);
               j.queue.push({
                 ...c,
-                source_kind: c.social_post ? 'social_post' : c.directory_id ? 'directory' : 'web',
+                source_kind: c.social_profile_url
+                  ? 'social_profile'
+                  : c.social_post
+                    ? 'social_post'
+                    : c.directory_id
+                      ? 'directory'
+                      : 'web',
                 domain,
                 source_url: c.source_url,
                 source_title: c.source_title || '',

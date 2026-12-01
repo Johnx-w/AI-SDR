@@ -75,10 +75,12 @@ export function businessDirectoryEvidence(text) {
 
 export const thirdPartyPlatformDomains = [
   'safer.fmcsa.dot.gov',
+  'abr.business.gov.au',
   'freightglobal.com',
   'mapquest.com',
   'trustpilot.com',
   'bloomberg.com',
+  'crunchbase.com',
   'panjiva.com',
   'importinfo.com',
   'eximagent.ai',

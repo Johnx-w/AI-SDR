@@ -673,6 +673,107 @@ test('X 短链别名和 Facebook 群组原帖经过官网核实，发布者证�
   assert.ok(job.searchStats.every((m) => !m.filteredSources.length));
 });
 
+test('正常获客轮次从三家平台的企业主页找到官网，跨平台同一企业只新增一次', async (t) => {
+  const [harbour, coast] = sites;
+  const instagram = 'https://www.instagram.com/harbour_blinds';
+  const facebook = 'https://www.facebook.com/harbourblinds';
+  const linkedin = 'https://www.linkedin.com/company/coast-blinds';
+  const missing = 'https://www.instagram.com/no_customer_site';
+  const conflict = 'https://www.facebook.com/unrelatedblinds';
+  const ambiguous = 'https://www.linkedin.com/company/same-name-blinds';
+  const person = 'https://www.linkedin.com/in/individual-example';
+  const page = (url, extra = '') => '<meta property="og:url" content="' + url + '">' + extra;
+  const official = (url) =>
+    '<a data-tracking-control-name="about_website" href="' + url + '">Website</a>';
+  const publicPages = new Map([
+    [instagram, page(instagram, official(harbour.website))],
+    [
+      facebook,
+      page(
+        facebook,
+        '<a href="https://l.facebook.com/l.php?u=' +
+          encodeURIComponent(harbour.website) +
+          '">Harbour</a>',
+      ),
+    ],
+    [linkedin, page(linkedin)],
+    [missing, page(missing, '<a href="' + coast.website + '">Partner</a>')],
+    [conflict, page(conflict, official(coast.website))],
+    [ambiguous, page(ambiguous, official(coast.website) + official(harbour.website))],
+  ]);
+  const { job, leads, details, queries } = await run(t, 'Australia', [], {
+    pageset: [
+      {
+        ...harbour,
+        footer: '<a href="' + instagram + '">Instagram</a><a href="' + facebook + '">Facebook</a>',
+      },
+      { ...coast, footer: '<a href="' + linkedin + '">LinkedIn</a>' },
+    ],
+    publicPages,
+    searchResults: (query) => {
+      if (query === '"coast-blinds" Australia official website')
+        return [
+          { url: 'https://www.crunchbase.com/organization/coast-blinds' },
+          { url: 'https://abr.business.gov.au/AbnHistory/View?id=12345' },
+          { url: coast.website, title: coast.name },
+        ];
+      const urls = query.startsWith('site:instagram.com ')
+        ? [missing, instagram, instagram.toUpperCase().replace('HTTPS:', 'https:')]
+        : query.startsWith('site:facebook.com ') && !query.includes('inurl:posts')
+          ? [facebook + '/posts/our-showroom/125', facebook + '/about', conflict]
+          : query.startsWith('site:linkedin.com/company/')
+            ? [person, ambiguous, linkedin.replace('www.', 'au.') + '/about']
+            : [];
+      return urls.map((url) => ({ url }));
+    },
+  });
+  assert.equal(job.status, 'completed');
+  assert.equal(job.inserted, 2);
+  assert.deepEqual(
+    leads.map(({ website }) => website).sort(),
+    [coast.website, harbour.website].sort(),
+  );
+  assert.deepEqual(details.find(({ website }) => website === harbour.website).socialProfileUrls, [
+    facebook,
+    instagram,
+  ]);
+  assert.deepEqual(details.find(({ website }) => website === coast.website).socialProfileUrls, [
+    linkedin,
+  ]);
+  const observed = details
+    .flatMap(({ acquisitionSources }) => acquisitionSources)
+    .filter((row) => row.social_profile_url);
+  assert.deepEqual(
+    observed.map(({ social_profile_url }) => social_profile_url).sort(),
+    [facebook, instagram, linkedin].sort(),
+  );
+  assert.ok(
+    job.rows.some((row) => row.social_profile_url === facebook && row.result === 'duplicate'),
+  );
+  assert.deepEqual(
+    job.rows
+      .filter(({ result }) => result === 'review')
+      .map(({ social_profile_url }) => social_profile_url)
+      .sort(),
+    [missing, conflict, ambiguous].sort(),
+  );
+  assert.ok(
+    job.searchStats.some(({ filteredSources }) =>
+      filteredSources.some(({ domain }) => domain === 'linkedin.com'),
+    ),
+  );
+  assert.ok(queries.includes('"coast-blinds" Australia official website'));
+  assert.ok(job.searchStats.some(({ source_kind }) => source_kind === 'social_profile'));
+});
+
+test('无匹配社媒主页时，正常获客任务保持零新增和零待核实', async (t) => {
+  const { job, leads } = await run(t, 'Canada', [], { target: 1, searchResults: () => [] });
+  assert.equal(job.inserted, 0);
+  assert.equal(job.review, 0);
+  assert.deepEqual(leads, []);
+  assert.ok(job.searchStats.some(({ source_kind }) => source_kind === 'social_profile'));
+});
+
 test('立即轮次和定时轮次应用已保存的平台设置，默认社媒和其他企业继续处理', async (t) => {
   for (const scheduled of [false, true]) {
     await t.test(scheduled ? '定时轮次' : '立即轮次', async (caseTest) => {

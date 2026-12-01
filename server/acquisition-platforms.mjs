@@ -7,18 +7,21 @@ export const postPlatforms = [
     label: 'Instagram',
     domains: ['instagram.com'],
     querySite: 'instagram.com/p/',
+    profileQuerySite: 'instagram.com',
   },
   {
     id: 'facebook',
     label: 'Facebook',
     domains: ['facebook.com'],
     querySite: 'facebook.com inurl:posts',
+    profileQuerySite: 'facebook.com',
   },
   {
     id: 'linkedin',
     label: 'LinkedIn',
     domains: ['linkedin.com'],
     querySite: 'linkedin.com/posts/',
+    profileQuerySite: 'linkedin.com/company/',
   },
   {
     id: 'x',

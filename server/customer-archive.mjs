@@ -233,14 +233,19 @@ export class CustomerArchive {
     this.library.db
       .prepare('INSERT OR IGNORE INTO acquisition_archive_sources VALUES(?,?,?,?)')
       .run(this.library.scope, id, operationId, JSON.stringify(source));
-    if (source.social_post) {
+    const socialLink = source.social_post
+      ? { path: '$.social_post.url', field: 'socialPostUrls' }
+      : source.social_profile_url
+        ? { path: '$.social_profile_url', field: 'socialProfileUrls' }
+        : null;
+    if (socialLink) {
       const rows = this.library.db
         .prepare(
-          `SELECT DISTINCT json_extract(data,'$.social_post.url') AS url
-        FROM acquisition_archive_sources WHERE scope=? AND record_id=? AND json_type(data,'$.social_post.url')='text' ORDER BY url`,
+          `SELECT DISTINCT json_extract(data,?) AS url
+        FROM acquisition_archive_sources WHERE scope=? AND record_id=? AND json_type(data,?)='text' ORDER BY url`,
         )
-        .all(this.library.scope, id);
-      this.library.upsert({ id, socialPostUrls: rows.map(({ url }) => url) });
+        .all(socialLink.path, this.library.scope, id, socialLink.path);
+      this.library.upsert({ id, [socialLink.field]: rows.map(({ url }) => url) });
     }
   }
   acquisitionSources(id) {
