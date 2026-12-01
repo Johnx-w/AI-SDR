@@ -128,7 +128,7 @@ export function createAcquisitionProvider({
     status: (id, options) => service().status(id, { ...options, isMaintaining }),
     operationProgress: (id) => service().operationProgress?.(id),
     discoveryReady: (id) => service().discoveryReady?.(id),
-    maintainPageSnapshots: () => native?.store?.maintainPageSnapshots({ isMaintaining }),
+    maintainPageSnapshots: () => native?.store?.maintainPageSnapshots?.({ isMaintaining }),
     snapshotCleanupPending: () => Boolean(native?.store?.snapshotCleanup),
     close: () => {
       const pending = customers.close?.();
