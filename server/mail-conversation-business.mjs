@@ -199,7 +199,8 @@ export async function recordMailConversation({ store, conversation, messages }) 
       if (record.direction === 'inbound') store.applyIncoming(record);
       recorded++;
     }
-    store.putContext({ ...store.context(customerId), fixedEmail: account, updatedAt: timestamp });
+    if (context.fixedEmail !== account)
+      store.putContext({ ...store.context(customerId), fixedEmail: account, updatedAt: timestamp });
     store.db.exec('COMMIT');
     return { recorded, conversationId: target.id };
   } catch (error) {

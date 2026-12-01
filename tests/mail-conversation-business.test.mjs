@@ -51,6 +51,37 @@ test('only matched real messages enter customer business; no demands or tasks ar
   assert.equal(h.store.context('customer').fixedEmail, h.conversation.account);
 });
 
+test('重放已入账邮件不重复更新客户固定邮箱或业务数据库', async (t) => {
+  const h = setup(t);
+  const second = {
+    ...h.incoming,
+    id: 'second-message',
+    from: 'second@buyer.example',
+    messageId: '<second@buyer.example>',
+  };
+  const secondThread = {
+    id: 'second-thread',
+    customerId: 'second-customer',
+    participant: second.from,
+  };
+  h.store.now = () => new Date('2026-11-30T01:00:00Z');
+  assert.equal((await h.record([h.incoming])).recorded, 1);
+  assert.equal((await h.record([second], secondThread)).recorded, 1);
+  const changes = () => h.store.db.prepare('SELECT total_changes() AS count').get().count;
+  const before = changes();
+  const customerIds = ['customer', 'second-customer'];
+  const contexts = customerIds.map((id) => h.store.context(id));
+  h.store.now = () => new Date('2026-11-30T01:01:00Z');
+  assert.equal((await h.record([h.incoming])).recorded, 0);
+  assert.equal((await h.record([second], secondThread)).recorded, 0);
+  assert.equal((await h.record([second], { customerId: undefined })).recorded, 0);
+  assert.equal(changes(), before);
+  assert.deepEqual(
+    customerIds.map((id) => h.store.context(id)),
+    contexts,
+  );
+});
+
 test('reply headers are persisted and enrich historical business messages without replacing facts', async (t) => {
   const h = setup(t);
   await h.record([h.incoming]);

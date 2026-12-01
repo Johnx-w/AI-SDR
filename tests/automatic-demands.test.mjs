@@ -136,9 +136,22 @@ test('飞书无关的本地需求写入失败可按缓存重试，更新后中�
   }
 });
 
-test('T4投影只以追信动作及真实发送状态更新，重复投影不增加版本或记录', async () => {
+test('T4投影按客户和消息编号关联，重复投影不扫描历史或增加版本', async (t) => {
   const { store, incoming } = await fixture();
   try {
+    const otherThread = await store.saveConversation({
+      customerId: 'other',
+      title: 'Other inquiry',
+      channel: 'email',
+      account: 'other@example.org',
+    });
+    const other = await incoming('Same external ID in another account', {
+      customerId: 'other',
+      conversationId: otherThread.id,
+      account: 'other@example.org',
+      to: 'other@example.org',
+      externalId: '<first@example.org>',
+    });
     const source = await incoming('Original mail', { externalId: '<first@example.org>' });
     const first = { messageId: source.externalId, customerId: 'buyer' };
     const action = {
@@ -150,10 +163,13 @@ test('T4投影只以追信动作及真实发送状态更新，重复投影不增
       createdAt: '2026-11-10T01:00:00Z',
       updatedAt: '2026-11-10T01:00:00Z',
     };
+    const all = t.mock.method(store, 'all');
     recordFollowUpTask(store, action, first);
     recordFollowUpTask(store, action, first);
+    assert.equal(all.mock.callCount(), 0, 'projection must not load the message history');
     assert.equal(store.all('tasks').length, 1);
     assert.equal(store.all('tasks')[0].version, 1);
+    assert.equal(store.all('tasks')[0].basisMessageId, source.id);
     recordFollowUpTask(store, { ...action, status: 'unknown', reason: '结果待核实' }, first);
     assert.equal(store.all('tasks')[0].status, 'pending');
     const accepted = { ...action, status: 'accepted', messageId: '<followup@example.org>' };
@@ -163,6 +179,14 @@ test('T4投影只以追信动作及真实发送状态更新，重复投影不增
     const result = await incoming('Actual follow-up', { externalId: accepted.messageId });
     assert.equal(recordFollowUpTask(store, accepted, first), true);
     assert.equal(store.all('tasks')[0].resultMessageId, result.id);
+    const otherAction = { ...action, id: 'followup-other' };
+    assert.equal(recordFollowUpTask(store, otherAction, { ...first, customerId: 'other' }), true);
+    assert.equal(store.get('tasks', 'task_followup-other').basisMessageId, other.id);
+    assert.equal(
+      recordFollowUpTask(store, { ...action, id: 'missing' }, { ...first, customerId: 'missing' }),
+      false,
+    );
+    assert.equal(store.get('tasks', 'task_missing'), null);
   } finally {
     store.close();
   }
