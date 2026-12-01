@@ -62,21 +62,24 @@ export class MailConversations {
     db,
     mailboxes,
     deliveries = () => [],
+    deliveryBatches = () => [deliveries()],
     customers = () => [],
     recordCommunication,
     recordDeliveryBounces,
     onMessage,
     now = Date.now,
+    isMaintaining = () => false,
   }) {
     Object.assign(this, {
       db,
       mailboxes,
-      deliveries,
+      deliveryBatches,
       customers,
       recordCommunication,
       recordDeliveryBounces,
       onMessage,
       now,
+      isMaintaining,
     });
     this.pending = new Map();
     this.closed = false;
@@ -583,9 +586,33 @@ export class MailConversations {
   }
 
   importDeliveries() {
+    for (const _ of this.importDeliveryBatches()) {
+      // Existing synchronous readers see accepted mail before returning.
+    }
+  }
+
+  importDeliveriesAsync() {
+    return (this.importingDeliveries ??= (async () => {
+      for (const _ of this.importDeliveryBatches()) await yieldToRequests();
+    })().finally(() => {
+      this.importingDeliveries = undefined;
+    }));
+  }
+
+  *importDeliveryBatches() {
+    const accountKeys = this.mailboxes.list().map(keyFor);
+    if (!accountKeys.length || this.closed || this.isMaintaining()) return;
+    for (const batch of this.deliveryBatches(accountKeys)) {
+      if (this.closed || this.isMaintaining()) return;
+      if (batch.length) this.importDeliveryBatch(batch);
+      yield;
+    }
+  }
+
+  importDeliveryBatch(batch) {
     const accounts = new Map(this.mailboxes.list().map((mailbox) => [mailbox.id, mailbox]));
     this.transaction(() => {
-      for (const delivery of this.deliveries()) {
+      for (const delivery of batch) {
         const mailbox = accounts.get(delivery.mailboxId);
         if (
           !mailbox ||
@@ -663,7 +690,12 @@ export class MailConversations {
     }
   }
 
-  list(
+  list(options, lookup) {
+    this.importDeliveries();
+    return this.listCached(options, lookup);
+  }
+
+  listCached(
     {
       mailboxId = 'all',
       customerId = '',
@@ -677,7 +709,6 @@ export class MailConversations {
     } = {},
     lookup = this.customerLookup(),
   ) {
-    this.importDeliveries();
     const keys = this.selected(mailboxId).map(keyFor);
     const result = listThreadPage(this, keys, lookup, {
       customerId,
@@ -822,9 +853,15 @@ export class MailConversations {
         });
       });
       if (this.recordCommunication) {
-        for (const thread of this.list({ mailboxId: mailbox.id, pageSize: 200 }, lookup).items) {
+        await this.importDeliveriesAsync();
+        for (const thread of this.listCached({ mailboxId: mailbox.id, pageSize: 200 }, lookup)
+          .items) {
           await yieldToRequests();
-          if (this.closed || !this.mailboxes.list().some((current) => keyFor(current) === key))
+          if (
+            this.closed ||
+            this.isMaintaining() ||
+            !this.mailboxes.list().some((current) => keyFor(current) === key)
+          )
             break;
           try {
             await this.recordCommunication({
@@ -876,12 +913,12 @@ export class MailConversations {
       );
       imported += results.reduce((sum, count) => sum + count, 0);
     }
-    this.importDeliveries();
+    await this.importDeliveriesAsync();
     return { imported, mailboxes: this.mailboxes.list().map((mailbox) => this.syncState(mailbox)) };
   }
 
   async close() {
     this.closed = true;
-    await Promise.allSettled([...this.pending.values()]);
+    await Promise.allSettled([...this.pending.values(), this.importingDeliveries]);
   }
 }

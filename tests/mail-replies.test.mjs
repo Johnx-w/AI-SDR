@@ -681,6 +681,52 @@ test('real mailbox adapter accepts normalized attachments and long references an
   assert.equal(parsed.attachments[0].content.toString(), 'quotation');
 });
 
+test('reopening repairs interrupted archive and record work without decoding a settled reply', async (t) => {
+  const h = harness(t);
+  const saved = {
+    conversationId: 'conversation',
+    payloadHash: 'hash',
+    draftRevision: 1,
+    status: 'accepted',
+    archiveStatus: 'saved',
+    recordStatus: 'recorded',
+  };
+  h.replies.persist({ ...saved, idempotencyKey: 'archive-interrupted', archiveStatus: 'saving' });
+  h.replies.persist({ ...saved, idempotencyKey: 'record-interrupted', recordStatus: 'recording' });
+  const settled = {
+    ...saved,
+    idempotencyKey: 'settled-reply',
+    payload: { text: 'original reply' },
+  };
+  const settledJson = JSON.stringify(settled);
+  h.replies.persist(settled);
+
+  const parse = JSON.parse;
+  let decodedSettled = false;
+  const watch = t.mock.method(JSON, 'parse', (source, ...args) => {
+    if (source === settledJson) decodedSettled = true;
+    return parse(source, ...args);
+  });
+  try {
+    await h.reopen();
+  } finally {
+    watch.mock.restore();
+  }
+  assert.equal(decodedSettled, false);
+  const read = h.db.prepare('SELECT data FROM mail_reply_operations WHERE idempotency_key=?');
+  const archive = JSON.parse(read.get('archive-interrupted').data);
+  const record = JSON.parse(read.get('record-interrupted').data);
+  assert.deepEqual(
+    [archive.status, archive.archiveStatus, archive.recordStatus],
+    ['accepted', 'error', 'recorded'],
+  );
+  assert.deepEqual(
+    [record.status, record.archiveStatus, record.recordStatus],
+    ['accepted', 'saved', 'error'],
+  );
+  assert.equal(read.get('settled-reply').data, settledJson);
+});
+
 test('a process restart changes interrupted sending to unknown and replay never opens SMTP', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'mail-reply-recovery-'));
   const file = join(folder, 'reply.sqlite');

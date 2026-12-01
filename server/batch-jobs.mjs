@@ -222,7 +222,7 @@ export class BatchJobs {
     this.closed = false;
     for (const { id } of this.db
       .prepare(
-        'SELECT id FROM jobs WHERE ' +
+        'SELECT id FROM jobs INDEXED BY one_active_job_per_country WHERE ' +
           activeJobStatus +
           ' AND ' +
           runningJobStatus +
@@ -1001,7 +1001,7 @@ export class BatchJobs {
   async resumeInterrupted() {
     const candidates = this.db
       .prepare(
-        `SELECT id FROM jobs WHERE ${activeJobStatus}
+        `SELECT id FROM jobs INDEXED BY one_active_job_per_country WHERE ${activeJobStatus}
       AND json_extract(data,'$.status')='paused'
       AND json_extract(data,'$.provider')=? AND json_extract(data,'$.scope')=?
       AND json_extract(data,'$.reason') IN (${interruptedReasons.map(() => '?').join(',')})

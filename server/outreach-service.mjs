@@ -207,18 +207,8 @@ export class OutreachService {
     this.conversations = new MailConversations({
       db: this.db,
       mailboxes,
-      deliveries: () =>
-        this.db
-          .prepare(
-            `SELECT data FROM outreach_deliveries WHERE state='accepted'
-            AND NOT EXISTS (SELECT 1 FROM mailbox_imported_deliveries
-              WHERE delivery_id=outreach_deliveries.id)
-            UNION ALL SELECT data FROM outreach_followups WHERE state='accepted'
-            AND NOT EXISTS (SELECT 1 FROM mailbox_imported_deliveries
-              WHERE delivery_id=outreach_followups.id)`,
-          )
-          .all()
-          .map((row) => JSON.parse(row.data)),
+      isMaintaining,
+      deliveryBatches: (accountKeys) => this.acceptedMailBatches(accountKeys),
       customers,
       recordCommunication,
       onMessage: (box, thread, message, lookup) =>
@@ -273,6 +263,32 @@ export class OutreachService {
     }
     for (const c of this.campaigns().filter((c) => c.status === 'preparing'))
       this.putCampaign({ ...c, status: 'draft', lastError: '草稿准备曾中断，可以重新准备' });
+  }
+  *acceptedMailBatches(accountKeys) {
+    const batchSize = 16;
+    const keys = JSON.stringify(accountKeys);
+    // Use the (state,id) delivery index and the (state,rowid) order of the follow-up index.
+    for (const { table, cursor, initial } of [
+      { table: 'outreach_deliveries', cursor: 'id', initial: '' },
+      { table: 'outreach_followups', cursor: 'rowid', initial: 0 },
+    ]) {
+      const read = this.db.prepare(
+        `SELECT d.${cursor} AS cursor,
+            CASE WHEN mail_account_key(json_extract(d.data,'$.mailboxId'),json_extract(d.data,'$.from'))
+              IN (SELECT value FROM json_each(?)) THEN d.data END AS data
+          FROM ${table} d WHERE d.state='accepted' AND d.${cursor}>?
+          AND NOT EXISTS (SELECT 1 FROM mailbox_imported_deliveries WHERE delivery_id=d.id)
+          ORDER BY d.${cursor} LIMIT ?`,
+      );
+      let after = initial;
+      while (!this.closed && !this.isMaintaining()) {
+        const rows = read.all(keys, after, batchSize);
+        if (!rows.length) break;
+        after = rows.at(-1).cursor;
+        yield rows.flatMap(({ data }) => (data === null ? [] : [JSON.parse(data)]));
+        if (rows.length < batchSize) break;
+      }
+    }
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
