@@ -64,6 +64,34 @@ test('美国企业档案的明确官网进入核验，其他主体和不明确�
         urls,
       );
     }
+    const direct = 'https://independent.example.org/';
+    records.push({ url: direct, title: 'Independent window shades supplier' });
+    const filter = async (scope, domain = 'profiles.example.org') =>
+      service.discover(
+        { country: 'United States', product: 'window shades' },
+        { query: 'commercial shades' },
+        [],
+        {
+          identityVersion: 'registered-operator-v1',
+          platformFilters: {
+            disabledPostPlatforms: [],
+            domainRules: [{ domain, scope, subdomains: true, active: true }],
+          },
+        },
+      );
+    const urls = (result) => result.candidates.map((row) => row.source_url);
+    assert.deepEqual(urls(await filter('website')), [
+      'https://bayshade.example.org/',
+      'https://elmdrapery.example.org/',
+      ...records.slice(2).map(({ url }) => url),
+    ]);
+    assert.deepEqual(urls(await filter('all')), [direct]);
+    const blocked = await filter('website', 'bayshade.example.org');
+    assert.deepEqual(urls(blocked), [
+      'https://elmdrapery.example.org/',
+      ...records.slice(2).map(({ url }) => url),
+    ]);
+    assert.ok(blocked.filtered_sources.some(({ url }) => url === 'https://bayshade.example.org/'));
   } finally {
     service.close();
   }

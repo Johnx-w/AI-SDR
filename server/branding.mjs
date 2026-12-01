@@ -61,7 +61,7 @@ export function websiteRedirectUrl(value, base) {
     return null;
   }
 }
-const decode = (value) =>
+export const decode = (value) =>
   value
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')

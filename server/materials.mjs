@@ -99,7 +99,7 @@ export class MaterialLibrary {
     const fields = `p.id,json_extract(p.data,'$.name') AS name,json_extract(p.data,'$.version') AS version,json_extract(p.data,'$.status') AS status,
       json_extract(p.data,'$.updatedAt') AS updatedAt,COALESCE(json_extract(p.data,'$.materialCategory'),'未分类') AS category,
       COALESCE(json_extract(p.data,'$.keywords'),'[]') AS keywords, json_extract(p.data,'$.sourceUrl') AS sourceUrl, json_extract(p.data,'$.brands') AS brands,
-      d.id AS documentId,json_extract(d.metadata,'$.parseMode') AS parseMode,json_extract(d.metadata,'$.contentType') AS contentType,COALESCE(json_extract(d.metadata,'$.size'),0) AS size,asset_format(json_extract(d.metadata,'$.contentType')) AS format,
+      d.id AS documentId,json_extract(d.metadata,'$.name') AS fileName,json_extract(d.metadata,'$.parseMode') AS parseMode,json_extract(d.metadata,'$.contentType') AS contentType,COALESCE(json_extract(d.metadata,'$.size'),0) AS size,asset_format(json_extract(d.metadata,'$.contentType')) AS format,
       CASE WHEN d.extraction IS NULL THEN 'pending'
            WHEN json_extract(d.extraction,'$.model')='failed' THEN 'failed'
            WHEN json_type(d.extraction,'$.parameters')='array' THEN 'ready'
@@ -110,8 +110,10 @@ export class MaterialLibrary {
     const cond = ['documentId IS NOT NULL'],
       args = [];
     if (q) {
-      cond.push('(instr(lower(name),lower(?))>0 OR instr(lower(keywords),lower(?))>0)');
-      args.push(q, q);
+      cond.push(
+        '(instr(lower(name),lower(?))>0 OR instr(lower(fileName),lower(?))>0 OR instr(lower(keywords),lower(?))>0)',
+      );
+      args.push(q, q, q);
     }
     if (site) {
       const expr = 'asset_sites(sourceUrl,brands,?)';
@@ -249,17 +251,17 @@ export class MaterialLibrary {
         400,
         '图文报价清单支持 PDF、Excel、Word 和 Markdown。图片可选择型号参数或仅作附件。',
       );
-    if (mode === 'asset_only' && !/^(image|video)\//u.test(contentType))
-      throw fail(400, '仅登记适用于图片和视频。');
     const chosen =
-      mode === quoteMode
-        ? quoteMode
-        : mode === parameterMode && !contentType.startsWith('video/')
-          ? parameterMode
-          : isPagedMaterial(contentType) ||
-              (/^(image|video)\//u.test(contentType) && mode === 'rich_layout_recognition')
-            ? materialMode(mode)
-            : undefined;
+      mode === 'asset_only'
+        ? mode
+        : mode === quoteMode
+          ? quoteMode
+          : mode === parameterMode && !contentType.startsWith('video/')
+            ? parameterMode
+            : isPagedMaterial(contentType) ||
+                (/^(image|video)\//u.test(contentType) && mode === 'rich_layout_recognition')
+              ? materialMode(mode)
+              : undefined;
     if (
       workbookMappings &&
       (contentType !== workbookType ||
@@ -324,6 +326,7 @@ export class MaterialLibrary {
           const p = this.get(d.product_id),
             sites = scoped(p, this.sites);
           if (
+            (chosen === 'asset_only') !== (d.parseMode === 'asset_only') ||
             (d.mappings ?? null) !== (workbookMappings ? JSON.stringify(workbookMappings) : null) ||
             ((chosen === parameterMode) !== (d.parseMode === parameterMode) &&
               !(formats[contentType] === 'Excel' && d.model === 'failed')) ||
@@ -353,6 +356,7 @@ export class MaterialLibrary {
           });
       const document = this.k.documents.store(product.id, file);
       if (
+        (document.parseMode === 'asset_only') !== (chosen === 'asset_only') ||
         JSON.stringify(document.workbookMappings) !== JSON.stringify(workbookMappings) ||
         (document.parseMode === parameterMode) !== (chosen === parameterMode) ||
         (document.parseMode === quoteMode) !== (chosen === quoteMode)

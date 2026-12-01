@@ -107,17 +107,18 @@ test('已关闭计划独立筛选并复用恢复操作', async () => {
   };
   const cards = (tree) => elements(tree).filter((element) => element.type === 'section');
   assert.equal(cards(render()).length, 1, '进行中列表不混入已关闭计划，即使旧轮次仍在运行');
-  assert.match(words(cards(render())[0]), /北美东部时间.*获客范围：加拿大全境/);
+  assert.match(words(cards(render())[0]), /北美东部时间.*获客范围加拿大全境/);
+  assert.match(words(cards(render())[0]), /最近一轮运行中 · 新增 0 家查看本轮任务/);
   const history = elements(render()).find(
-    (element) => element.type === 'button' && words(element) === '已关闭计划',
+    (element) => element.type === 'button' && words(element) === '已关闭计划3',
   );
   history.props.onClick();
   const closed = render();
-  assert.equal(words(history), '已关闭计划');
+  assert.equal(words(history), '已关闭计划3');
   assert.equal(cards(closed).length, 3, '历史入口保留关闭计划及已结束单次计划');
-  assert.match(words(cards(closed)[0]), /澳大利亚东部.*获客范围：澳大利亚全境/);
-  assert.match(words(cards(closed)[1]), /北京时间.*获客范围：美国 \/ Texas/);
-  assert.match(words(cards(closed)[2]), /北京时间.*获客范围：所有国家/);
+  assert.match(words(cards(closed)[0]), /澳大利亚东部.*获客范围澳大利亚全境/);
+  assert.match(words(cards(closed)[1]), /北京时间.*获客范围美国 \/ Texas/);
+  assert.match(words(cards(closed)[2]), /北京时间.*获客范围所有国家/);
   assert.doesNotMatch(words(cards(closed)[2]), /worldwide|全境/);
   assert.ok(words(closed).includes('每天'));
   const restore = elements(closed).find(
@@ -129,7 +130,7 @@ test('已关闭计划独立筛选并复用恢复操作', async () => {
   assert.deepEqual(actions, [{ id: closedPlan.id, action: 'resume' }]);
   assert.equal(cards(render()).length, 2, '恢复成功的计划移出关闭列表');
   elements(render())
-    .find((element) => element.type === 'button' && words(element) === '进行中的计划')
+    .find((element) => element.type === 'button' && words(element) === '进行中的计划2')
     .props.onClick();
   assert.equal(cards(render()).length, 2, '恢复成功的计划回到进行中列表');
 });

@@ -256,6 +256,11 @@ export class ProductKnowledge {
         product_id TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY(product_id,revision)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS material_faq(
+        id TEXT PRIMARY KEY,version INTEGER NOT NULL,question TEXT NOT NULL,answer TEXT NOT NULL,
+        category TEXT NOT NULL,keywords TEXT NOT NULL,attachments TEXT NOT NULL,updatedAt TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS material_faq_updated ON material_faq(updatedAt DESC,id);
       CREATE TABLE IF NOT EXISTS material_upload_requests(
         request_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, product_id TEXT NOT NULL, document_id TEXT NOT NULL
       );`);

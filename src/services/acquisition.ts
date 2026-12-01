@@ -11,6 +11,28 @@ import type {
   AcquisitionReviewDecision,
 } from '../domain/types';
 
+export type ExecutionRecordGroup = 'running' | 'paused' | 'history';
+export type ExecutionRecord = Pick<
+  AcquisitionJob,
+  'id' | 'status' | 'inserted' | 'target' | 'createdAt'
+> & {
+  summary: true;
+  updatedAt: string | null;
+  manualPaused: boolean | null;
+  sourceControlRevision: number | null;
+  sourceDeletedAt: string | null;
+  input: Pick<
+    WorkflowInput,
+    'country' | 'region' | 'product' | 'products' | 'product_scope' | 'environment_preference'
+  >;
+};
+export type ExecutionRecordPages = Partial<Record<ExecutionRecordGroup, number>>;
+export type ExecutionRecordsPage = {
+  groups: Record<ExecutionRecordGroup, { items: ExecutionRecord[]; total: number; page: number }>;
+  pageSize: number;
+  selectedFound: boolean;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/v1/acquisition${path}`, {
     ...init,
@@ -32,7 +54,50 @@ async function list<T>(name: 'jobs' | 'schedules'): Promise<T> {
   if (!Array.isArray(body?.[name])) throw new Error('服务返回的列表格式不正确，请重试');
   return body as T;
 }
+export type PlatformDomainRule = {
+  domain: string;
+  scope: 'all' | 'website';
+  subdomains: boolean;
+  active: boolean;
+};
+type PlatformFilterSelection = {
+  revision: number;
+  disabledPostPlatforms: string[];
+  domainRules: PlatformDomainRule[];
+};
+type PlatformVerdict = { allowed: boolean; title: string; reason: string };
+export type PlatformFilterPreview = { discovery: PlatformVerdict; website: PlatformVerdict };
+export type PlatformFilterSettings = PlatformFilterSelection & {
+  postPlatforms: { id: string; label: string; domains: string[]; companyProfiles: boolean }[];
+  websiteLabels: string[];
+  websiteDomains: string[];
+  websitePatterns: string[];
+};
+
 export const acquisitionApi = {
+  platformFilters: (signal?: AbortSignal) =>
+    request<PlatformFilterSettings>('/platform-filters', { signal }),
+  savePlatformFilters: ({
+    revision,
+    domainRules,
+    disabledPostPlatforms,
+  }: PlatformFilterSelection) =>
+    request<PlatformFilterSettings>('/platform-filters', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision, domainRules, disabledPostPlatforms }),
+    }),
+  testPlatformLink: (
+    url: string,
+    { domainRules, disabledPostPlatforms }: PlatformFilterSelection,
+    signal: AbortSignal,
+  ) =>
+    request<PlatformFilterPreview>('/platform-filters/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domainRules, disabledPostPlatforms, url }),
+      signal,
+    }),
   products: () => request<{ products: ProductSelection[] }>('/products'),
   saveProduct: (product: ProductSelection) =>
     request<ProductSelection>('/products', {
@@ -115,6 +180,36 @@ export const acquisitionApi = {
       body: JSON.stringify({ sourceControlRevision }),
     }),
   jobs: () => list<{ jobs: AcquisitionJob[] }>('jobs'),
+  executionRecords: async (pages: ExecutionRecordPages, job: string, signal: AbortSignal) => {
+    const params = new URLSearchParams({ view: 'records' });
+    for (const [group, page] of Object.entries(pages)) params.set(group, String(page));
+    if (job) params.set('job', job);
+    const data = await request<ExecutionRecordsPage>(`/jobs?${params}`, { signal });
+    if (
+      !Number.isSafeInteger(data?.pageSize) ||
+      data.pageSize < 1 ||
+      typeof data.selectedFound !== 'boolean' ||
+      !(['running', 'paused', 'history'] as const).every((group) => {
+        const page = data.groups?.[group];
+        return (
+          Array.isArray(page?.items) &&
+          Number.isSafeInteger(page.total) &&
+          page.total >= 0 &&
+          Number.isSafeInteger(page.page) &&
+          page.page >= 1 &&
+          page.items.every(
+            (item) =>
+              typeof item?.id === 'string' &&
+              item.input &&
+              typeof item.input === 'object' &&
+              (!item.input.products || Array.isArray(item.input.products)),
+          )
+        );
+      })
+    )
+      throw new Error('服务返回的列表格式不正确，请重试');
+    return data;
+  },
   job: (id: string, signal?: AbortSignal) =>
     request<AcquisitionJob>(`/jobs/${encodeURIComponent(id)}?view=workspace`, { signal }),
   reviewEvidence: (jobId: string, index: number) =>

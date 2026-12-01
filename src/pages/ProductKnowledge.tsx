@@ -1,5 +1,5 @@
 import { SectionWorkspace } from '../components/SectionWorkspace';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowDownUp,
@@ -17,6 +17,7 @@ import {
   Info,
   Layers,
   ListFilter,
+  MessageCircleQuestion,
   Plus,
   Search,
   SlidersHorizontal,
@@ -67,10 +68,12 @@ function formatIcon(format: string) {
         ? File
         : FileText;
 }
+const FaqPanel = lazy(() => import('./MaterialFaq'));
+
 export function ProductKnowledgePage() {
   const [params, setParams] = useSearchParams();
   const id = params.get('id') || params.get('product') || params.get('productId');
-  const tab = params.get('tab') === 'test' ? 'test' : 'data';
+  const tab = params.get('tab') === 'faq' ? 'faq' : params.get('tab') === 'test' ? 'test' : 'data';
   const status = statusOptions.some(([s]) => s === params.get('status'))
     ? params.get('status')!
     : 'active';
@@ -98,6 +101,7 @@ export function ProductKnowledgePage() {
     [drag, setDrag] = useState(false),
     [progress, setProgress] = useState(''),
     [report, setReport] = useState('');
+  const [dropped, setDropped] = useState<File[]>([]);
   const [sort, setSort] = useState('updated-desc');
   const [selected, setSelected] = useState<string[]>([]),
     [applying, setApplying] = useState(false);
@@ -160,6 +164,7 @@ export function ProductKnowledgePage() {
   async function upload(files: File[]) {
     if (!files.length || busy) return;
     setBusy(true);
+    setDropped([]);
     setImporting(false);
     setReport('');
     setError('');
@@ -294,13 +299,14 @@ export function ProductKnowledgePage() {
         {
           items: [
             { id: 'data', label: '数据集', icon: Files },
+            { id: 'faq', label: 'FAQ', icon: MessageCircleQuestion },
             { id: 'test', label: '搜索测试', icon: Search },
           ],
         },
       ]}
       onSelect={(value) =>
         navigate({
-          tab: value === 'test' ? 'test' : null,
+          tab: value === 'data' ? null : value,
           id: null,
           product: null,
           productId: null,
@@ -339,7 +345,11 @@ export function ProductKnowledgePage() {
             if (tab === 'data' && e.dataTransfer.types.includes('Files')) {
               e.preventDefault();
               setDrag(false);
-              void upload(Array.from(e.dataTransfer.files));
+              const files = Array.from(e.dataTransfer.files);
+              if (!busy) {
+                setDropped(files);
+                setImporting(true);
+              }
             }
           }}
         >
@@ -349,7 +359,7 @@ export function ProductKnowledgePage() {
                 <span className="kb-avatar">
                   <BookOpen size={19} />
                 </span>
-                <h1>{tab === 'test' ? '搜索测试' : '数据集'}</h1>
+                <h1>{tab === 'faq' ? 'FAQ' : tab === 'test' ? '搜索测试' : '数据集'}</h1>
               </div>
 
               <button
@@ -361,7 +371,11 @@ export function ProductKnowledgePage() {
                 <Info size={17} />
               </button>
             </header>
-            {tab === 'test' ? (
+            {tab === 'faq' ? (
+              <Suspense fallback={<p>正在读取 FAQ…</p>}>
+                <FaqPanel />
+              </Suspense>
+            ) : tab === 'test' ? (
               <MaterialSearchTest />
             ) : (
               <>
@@ -610,15 +624,17 @@ export function ProductKnowledgePage() {
                               </div>
                             </td>
                             <td>
-                              {m.parseMode === 'quote_catalog'
-                                ? '图文报价清单'
-                                : m.parseMode === 'model_parameters'
-                                  ? '型号参数'
-                                  : m.extractionStatus === 'manual'
-                                    ? '人工录入'
-                                    : m.format === 'Excel'
-                                      ? '表格解析'
-                                      : '分块存储'}
+                              {m.parseMode === 'asset_only'
+                                ? '不解析 · 原件直发'
+                                : m.parseMode === 'quote_catalog'
+                                  ? '图文报价清单'
+                                  : m.parseMode === 'model_parameters'
+                                    ? '型号参数'
+                                    : m.extractionStatus === 'manual'
+                                      ? '人工录入'
+                                      : m.format === 'Excel'
+                                        ? '表格解析'
+                                        : '分块存储'}
                             </td>
                             <td>
                               {m.format === 'Excel' &&
@@ -733,7 +749,7 @@ export function ProductKnowledgePage() {
               </h3>
               <dl>
                 <dt>处理方式</dt>
-                <dd>型号参数 / 通用片段</dd>
+                <dd>型号参数 / 通用片段 / 原件直发</dd>
                 <dt>文档 / 图片</dt>
                 <dd>{documentLimitMiB} MiB / 份</dd>
                 <dt>视频</dt>
@@ -759,7 +775,10 @@ export function ProductKnowledgePage() {
               ref={uploadDialog}
               className="kb-modal kb-import"
               aria-label="导入本地文件"
-              onCancel={() => setImporting(false)}
+              onCancel={() => {
+                setImporting(false);
+                setDropped([]);
+              }}
               onDrop={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -772,12 +791,23 @@ export function ProductKnowledgePage() {
                 <button
                   className="kb-icon"
                   aria-label="关闭导入"
-                  onClick={() => setImporting(false)}
+                  onClick={() => {
+                    setImporting(false);
+                    setDropped([]);
+                  }}
                 >
                   <X size={18} />
                 </button>
               </header>
               <MaterialParseMode value={parseMode} onChange={setParseMode} />
+              {dropped.length > 0 && (
+                <>
+                  <p>{dropped.map((f) => f.name).join('、')}</p>
+                  <button className="kb-primary" onClick={() => void upload(dropped)}>
+                    导入所选文件（{dropped.length}）
+                  </button>
+                </>
+              )}
               {parseMode === 'quote_catalog' && (
                 <p>
                   选择带表头的 PDF、Excel、Word 或 Markdown
@@ -806,8 +836,8 @@ export function ProductKnowledgePage() {
                 onChange={(e) => void upload(Array.from(e.target.files || []))}
               />
               <p>
-                文档和图片每份最多 {documentLimitMiB} MiB，视频 {videoLimitMiB}{' '}
-                MiB。单图选“型号参数”识别图中数据，或选“仅登记图片或视频”。视频按名称、品类和关键词查找。
+                文档和图片每份最多 {documentLimitMiB} MiB，视频 {videoLimitMiB} MiB。选择“不解析 ·
+                原件直发”可保留完整文件。在已有的“编辑资料”中填写品类和关键词，用于匹配客户问题。
               </p>
             </dialog>
           )}

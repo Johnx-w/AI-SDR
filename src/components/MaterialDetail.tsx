@@ -122,6 +122,7 @@ export function MaterialDocument({
   const quote = doc?.parseMode === 'quote_catalog';
   const parameterReview = structured && !(!doc?.extraction?.parameters && doc?.extraction?.sheets);
   const visual =
+    doc?.parseMode !== 'asset_only' &&
     !doc?.referencePages &&
     (structured ||
       quote ||

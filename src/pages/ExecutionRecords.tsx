@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { acquisitionApi } from '../services/acquisition';
+import type {
+  ExecutionRecord,
+  ExecutionRecordGroup,
+  ExecutionRecordPages,
+  ExecutionRecordsPage,
+} from '../services/acquisition';
 import { overviewApi } from '../services/overview';
 import type { OverviewData } from '../services/overview';
 import type { OverviewPeriod } from '../domain/overview-rules.mjs';
 import { BatchProgress } from '../components/BatchProgress';
 import { Badge, Empty } from '../components/ui';
-import type { AcquisitionJob } from '../domain/types';
-import { WORLDWIDE_COUNTRY, WORLDWIDE_LABEL } from '../domain/country-catalog';
+import { countryFor, WORLDWIDE_COUNTRY, WORLDWIDE_LABEL } from '../domain/country-catalog';
 import {
   ALL_PRODUCTS_LABEL,
   environmentPreferenceLabels,
@@ -23,12 +28,23 @@ const states: Record<string, string> = {
   completed: '已完成',
   partial: '部分完成',
 };
+const recordGroups = [
+  { id: 'running', title: '正在进行', empty: '暂无正在进行的任务' },
+  { id: 'paused', title: '已暂停', empty: '暂无已暂停的任务' },
+  { id: 'history', title: '历史记录', empty: '暂无历史记录' },
+] as const;
+const executionTime = new Intl.DateTimeFormat('zh-CN', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Shanghai',
+});
+
 export function ExecutionRecords({ selectedId }: { selectedId?: string }) {
   const [params] = useSearchParams();
   return params.get('view') === 'captures' ? (
     <CapturedCompanies />
   ) : (
-    <AcquisitionExecutionList selectedId={selectedId} />
+    <AcquisitionExecutionList key={selectedId} selectedId={selectedId} />
   );
 }
 
@@ -182,148 +198,261 @@ function CapturedCompanies() {
   );
 }
 
-function AcquisitionExecutionList({ selectedId }: { selectedId?: string }) {
-  const scrolledTo = useRef('');
-  const [jobs, setJobs] = useState<AcquisitionJob[]>([]);
-  const [expanded, setExpanded] = useState(selectedId || '');
+function AcquisitionExecutionList({ selectedId = '' }: { selectedId?: string }) {
+  const scrollTarget = useRef(selectedId ? 'acquisition-record-' + selectedId : '');
+  const [records, setRecords] = useState<ExecutionRecordsPage | null>(null);
+  const [query, setQuery] = useState<{ pages: ExecutionRecordPages; job: string }>({
+    pages: {},
+    job: selectedId,
+  });
+  const [expanded, setExpanded] = useState(selectedId);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [controlError, setControlError] = useState('');
   const [revision, setRevision] = useState(0);
+
   useEffect(() => {
-    if (selectedId) setExpanded(selectedId);
-  }, [selectedId]);
-  useEffect(() => {
-    let alive = true;
+    const controller = new AbortController();
     let pending = false;
+    setLoading(true);
     const load = async () => {
       if (pending) return;
       pending = true;
       try {
-        const data = await acquisitionApi.jobs();
-        let selectedError = '';
-        if (selectedId && !data.jobs.some((job) => job.id === selectedId)) {
-          try {
-            const selected = await acquisitionApi.job(selectedId);
-            data.jobs = [selected, ...data.jobs];
-          } catch (cause) {
-            selectedError = cause instanceof Error ? cause.message : '指定执行记录无法读取';
-          }
-        }
-        if (alive) {
-          setJobs(data.jobs);
-          setError(selectedError);
-        }
-      } catch (e) {
-        if (alive) setError((e as Error).message);
+        const data = await acquisitionApi.executionRecords(
+          query.pages,
+          query.job,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        setRecords(data);
+        setError(query.job && !data.selectedFound ? '指定执行记录不存在。' : '');
+      } catch (cause) {
+        if (!controller.signal.aborted)
+          setError(cause instanceof Error ? cause.message : '执行记录读取失败');
       } finally {
         pending = false;
-        if (alive) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
     void load();
     const timer = setInterval(() => void load(), 5000);
     return () => {
-      alive = false;
+      controller.abort();
       clearInterval(timer);
     };
-  }, [revision, selectedId]);
+  }, [query, revision]);
+
   useEffect(() => {
-    if (!selectedId) scrolledTo.current = '';
-    if (!loading && selectedId && scrolledTo.current !== selectedId) {
-      const record = document.getElementById(`acquisition-record-${selectedId}`);
-      if (record) {
-        record.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        scrolledTo.current = selectedId;
-      }
+    if (!records || !scrollTarget.current) return;
+    const target = document.getElementById(scrollTarget.current);
+    if (target) {
+      target.scrollIntoView({
+        block: scrollTarget.current.startsWith('acq-records-title-') ? 'start' : 'nearest',
+      });
+      scrollTarget.current = '';
     }
-  }, [loading, selectedId, jobs]);
-  async function control(id: string, action: 'stop' | 'resume' | 'pause' | 'delete') {
-    setBusy(id);
+  }, [records]);
+
+  function visiblePages(): ExecutionRecordPages {
+    return {
+      running: records?.groups.running.page,
+      paused: records?.groups.paused.page,
+      history: records?.groups.history.page,
+    };
+  }
+
+  function changePage(group: ExecutionRecordGroup, page: number) {
+    scrollTarget.current = 'acq-records-title-' + group;
+    setQuery({ pages: { ...visiblePages(), [group]: page }, job: '' });
+  }
+
+  async function control(job: ExecutionRecord, action: 'stop' | 'resume' | 'pause' | 'delete') {
+    setBusy(job.id);
+    setControlError('');
     try {
-      const job = await acquisitionApi.controlJob(
-        id,
-        action,
-        jobs.find((job) => job.id === id)?.sourceControlRevision || 0,
-      );
-      setJobs((current) => current.map((j) => (j.id === id ? job : j)));
-      setError('');
-    } catch (e) {
-      setError((e as Error).message);
+      await acquisitionApi.controlJob(job.id, action, job.sourceControlRevision ?? 0);
+      scrollTarget.current = 'acquisition-record-' + job.id;
+      setQuery({ pages: visiblePages(), job: job.id });
+    } catch (cause) {
+      setControlError(cause instanceof Error ? cause.message : '执行操作失败');
     } finally {
       setBusy('');
     }
   }
+
   return (
     <div className="acq-executions">
-      <div className="acq-list-toolbar">
-        <p className="muted">查看实际执行进度、企业结果与搜索词产出</p>
+      <header className="acq-records-toolbar">
+        <div>
+          <h1>执行记录</h1>
+          <p className="muted">执行时间统一显示为北京时间</p>
+        </div>
         <button className="btn secondary" onClick={() => setRevision((n) => n + 1)}>
-          <RefreshCw size={15} />
-          刷新
+          <RefreshCw size={15} /> 刷新
         </button>
-      </div>
-      {error && (
+      </header>
+      {(error || controlError) && (
         <p className="error-message" role="alert">
-          {error}
+          {controlError || error}
         </p>
       )}
-      {loading && <p className="muted">正在读取执行记录…</p>}
-      {!loading && !jobs.length && !error && (
-        <Empty title="暂无执行记录" detail="开始获客或定时计划触发后，可在这里查看进度。" />
+      {!records && loading && (
+        <p className="muted" role="status">
+          正在读取执行记录…
+        </p>
       )}
-      {jobs.map((job) => (
-        <section
-          className="panel acq-execution-card"
-          key={job.id}
-          id={`acquisition-record-${job.id}`}
-        >
-          <button
-            className="acq-execution-heading"
-            aria-expanded={expanded === job.id}
-            onClick={() => setExpanded(expanded === job.id ? '' : job.id)}
-          >
-            <span>
-              <strong>
-                {job.input.country === WORLDWIDE_COUNTRY ? WORLDWIDE_LABEL : job.input.country}
-                {job.input.region ? ' · ' + job.input.region : ''}
-              </strong>
-              <small>
-                {isAllProductScope(job.input)
-                  ? `${ALL_PRODUCTS_LABEL}（成品、半成品和零件）`
-                  : job.input.products?.map((p) => p.label).join('、') || job.input.product}
-                {job.input.environment_preference &&
-                  job.input.environment_preference !== 'all' &&
-                  ` · ${environmentPreferenceLabels[job.input.environment_preference]}`}
-              </small>
-              <small>
-                {new Date(job.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
-                （北京时间）
-              </small>
-            </span>
-            <span>
-              <Badge tone={job.status === 'completed' ? 'green' : 'neutral'}>
-                {job.sourceDeletedAt
-                  ? '来源已删除'
-                  : job.manualPaused && job.status === 'paused'
-                    ? '已人工暂停'
-                    : states[job.status]}
-              </Badge>
-              <strong>
-                新增收录 {job.inserted} / {job.target} 家
-              </strong>
-              <small>{expanded === job.id ? '收起详情' : '查看详情'}</small>
-            </span>
-          </button>
-          {expanded === job.id && (
-            <BatchProgress
-              job={job}
-              busy={busy === job.id}
-              control={(action) => void control(job.id, action)}
-            />
-          )}
-        </section>
-      ))}
+      {records &&
+        recordGroups.map(({ id, title, empty }) => {
+          const { items, total, page } = records.groups[id];
+          const pages = Math.max(1, Math.ceil(total / records.pageSize));
+          return (
+            <section
+              className="panel acq-records-group"
+              id={'acq-records-' + id}
+              aria-labelledby={'acq-records-title-' + id}
+              aria-busy={loading}
+              key={id}
+            >
+              <header className="acq-records-group-head">
+                <h2 id={'acq-records-title-' + id}>
+                  <span className="acq-records-dot" data-group={id} />
+                  {title}
+                </h2>
+                <span className="acq-records-count">{total} 条</span>
+              </header>
+              {items.length > 0 ? (
+                <>
+                  <div className="acq-records-columns" aria-hidden="true">
+                    <span>获客范围</span>
+                    <span>执行时间</span>
+                    <span>新增收录</span>
+                    <span>状态</span>
+                  </div>
+                  {items.map((job) => (
+                    <ExecutionRecordRow
+                      key={job.id}
+                      job={job}
+                      open={expanded === job.id}
+                      toggle={() => setExpanded(expanded === job.id ? '' : job.id)}
+                      busy={busy === job.id || loading}
+                      control={(action) => void control(job, action)}
+                    />
+                  ))}
+                  {pages > 1 && (
+                    <nav className="acq-records-pagination" aria-label={title + '分页'}>
+                      <span>
+                        第 {(page - 1) * records.pageSize + 1}–
+                        {(page - 1) * records.pageSize + items.length} 条，共 {total} 条
+                      </span>
+                      <div>
+                        <button
+                          className="btn secondary"
+                          aria-label="上一页"
+                          disabled={loading || Boolean(busy) || page === 1}
+                          onClick={() => changePage(id, page - 1)}
+                        >
+                          <ChevronLeft size={16} />
+                        </button>
+                        <span role="status">
+                          第 {page} / {pages} 页
+                        </span>
+                        <button
+                          className="btn secondary"
+                          aria-label="下一页"
+                          disabled={loading || Boolean(busy) || page === pages}
+                          onClick={() => changePage(id, page + 1)}
+                        >
+                          <ChevronRight size={16} />
+                        </button>
+                      </div>
+                    </nav>
+                  )}
+                </>
+              ) : (
+                <p className="acq-records-empty">{empty}</p>
+              )}
+            </section>
+          );
+        })}
+    </div>
+  );
+}
+
+function ExecutionRecordRow({
+  job,
+  open,
+  toggle,
+  busy,
+  control,
+}: {
+  job: ExecutionRecord;
+  open: boolean;
+  toggle: () => void;
+  busy: boolean;
+  control: (action: 'stop' | 'resume' | 'pause' | 'delete') => void;
+}) {
+  const { country, region, products, product, environment_preference } = job.input;
+  const createdAt = new Date(job.createdAt);
+  const market =
+    country === WORLDWIDE_COUNTRY ? WORLDWIDE_LABEL : countryFor(country)?.zh || country;
+  const label = isAllProductScope(job.input)
+    ? ALL_PRODUCTS_LABEL
+    : products?.map(({ label }) => label).join('、') || product;
+  const statusLabel = job.sourceDeletedAt
+    ? '来源已删除'
+    : job.status === 'paused' && job.manualPaused
+      ? '已人工暂停'
+      : states[job.status] || job.status;
+  const tone = job.sourceDeletedAt
+    ? 'neutral'
+    : {
+        running: 'blue',
+        stopping: 'amber',
+        paused: 'amber',
+        completed: 'green',
+        partial: 'neutral',
+      }[job.status];
+  const detailId = 'acquisition-detail-' + job.id;
+  return (
+    <div className="acq-execution-card" id={'acquisition-record-' + job.id}>
+      <button
+        type="button"
+        className="acq-execution-heading"
+        aria-expanded={open}
+        aria-controls={open ? detailId : undefined}
+        onClick={toggle}
+      >
+        <span className="acq-record-market">
+          <strong>{region ? market + ' · ' + region : market}</strong>
+          <small>
+            {label}
+            {environment_preference &&
+              environment_preference !== 'all' &&
+              ' · ' + environmentPreferenceLabels[environment_preference]}
+          </small>
+        </span>
+        <time dateTime={job.createdAt}>
+          {Number.isNaN(createdAt.getTime()) ? '—' : executionTime.format(createdAt)}
+        </time>
+        <span className="acq-record-progress">
+          <span>
+            <span className="acq-record-progress-label">新增 </span>
+            <strong>{job.inserted}</strong> / {job.target} 家
+          </span>
+          <progress value={job.inserted} max={job.target} aria-hidden="true" />
+        </span>
+        <span className="acq-record-state">
+          <Badge tone={tone}>{statusLabel}</Badge>
+          <ChevronDown size={16} aria-hidden="true" />
+        </span>
+      </button>
+      {open && (
+        <div className="acq-record-detail" id={detailId}>
+          <BatchProgress job={job} busy={busy} control={control} />
+        </div>
+      )}
     </div>
   );
 }

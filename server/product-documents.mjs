@@ -116,6 +116,16 @@ function extracted(data, contentType) {
 }
 
 async function documentExtraction(file, options) {
+  if (file.parseMode === 'asset_only' || options.mode === 'asset_only')
+    return {
+      extraction: {
+        facts: [],
+        warnings: [],
+        model: 'manual',
+        mode: 'asset_only',
+        extractedAt: new Date().toISOString(),
+      },
+    };
   const result = await readDocument(file, options);
   const data = result.extraction;
   if (
@@ -324,6 +334,7 @@ export class ProductDocuments {
     }
   }
   prepareReplacement(file, options) {
+    if (options.mode === 'asset_only') return documentExtraction(file, options);
     return this.runExtraction(file, () => documentExtraction(file, options));
   }
   saveExtraction(id, { extraction, rows, photos, figures }, replace = false) {
@@ -408,6 +419,13 @@ export class ProductDocuments {
   ) {
     const file = this.get(productId, id);
     if (file.referencePages) throw fail(400, '这是用于核对的来源 PDF，可独立导入以提取参数');
+    if (file.parseMode === 'asset_only') {
+      if (reparse || (mode && mode !== 'asset_only'))
+        throw fail(400, '请按需要的解析方式另行导入原件');
+      if (!file.extraction)
+        this.saveExtraction(id, await documentExtraction(file, { mode: 'asset_only' }));
+      return this.list(productId).find((item) => item.id === id);
+    }
     const structured = material && [parameterMode, quoteMode].includes(file.parseMode);
     if (
       material &&

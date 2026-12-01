@@ -94,6 +94,85 @@ test('获客列表拒绝无效 JSON 和缺少列表的成功响应，避免页�
   }
 });
 
+test('执行记录分页拒绝缺分组及无任务输入的成功响应，保留有效空结果', async (t) => {
+  const empty = { items: [], total: 0, page: 1 };
+  const valid = {
+    groups: { running: empty, paused: empty, history: empty },
+    pageSize: 10,
+    selectedFound: false,
+  };
+  const signal = new AbortController().signal;
+  const read = t.mock.method(globalThis, 'fetch', async () => Response.json(valid));
+  assert.deepEqual(await acquisitionApi.executionRecords({}, '', signal), valid);
+  for (const data of [
+    {},
+    { ...valid, groups: { running: empty, history: empty } },
+    { ...valid, groups: { ...valid.groups, running: { ...empty, items: [{ id: 'missing' }] } } },
+  ]) {
+    read.mock.mockImplementation(async () => Response.json(data));
+    await assert.rejects(acquisitionApi.executionRecords({}, '', signal), /列表格式/);
+  }
+});
+
+test('执行记录慢于轮询间隔时只保留一个请求，切换轮次后忽略旧结果', async (t) => {
+  const reads = [];
+  const effects = [];
+  const setRecords = t.mock.fn();
+  const poll = t.mock.method(globalThis, 'setInterval', () => 1);
+  const clear = t.mock.method(globalThis, 'clearInterval', () => {});
+  const load = createModuleLoader((specifier, path) => {
+    if (!path.pathname.endsWith('/ExecutionRecords.tsx')) return;
+    if (specifier === 'react')
+      return {
+        ...React,
+        useState: (initial) => [initial, initial === null ? setRecords : () => {}],
+        useRef: (initial) => ({ current: initial }),
+        useEffect: (effect) => effects.push(effect),
+      };
+    if (specifier === 'react-router-dom') return { useSearchParams: () => [new URLSearchParams()] };
+    if (specifier === '../services/acquisition')
+      return {
+        acquisitionApi: {
+          executionRecords(_pages, id, signal) {
+            return new Promise((resolve) => reads.push({ id, signal, resolve }));
+          },
+        },
+      };
+  });
+  const { ExecutionRecords } = load(new URL('../src/pages/ExecutionRecords.tsx', import.meta.url));
+  const mount = (selectedId) => {
+    const element = ExecutionRecords({ selectedId });
+    element.type(element.props);
+    return effects.at(-2)();
+  };
+  const first = mount('first');
+  const [tick, interval] = poll.mock.calls[0].arguments;
+  assert.equal(interval, 5000);
+  await tick();
+  await tick();
+  assert.deepEqual(
+    reads.map(({ id }) => id),
+    ['first'],
+  );
+  first();
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(clear.mock.callCount(), 1);
+  const second = mount('second');
+  const result = { selectedFound: true };
+  reads[1].resolve(result);
+  reads[0].resolve({ selectedFound: false });
+  await Promise.resolve();
+  assert.deepEqual(
+    reads.map(({ id }) => id),
+    ['first', 'second'],
+  );
+  assert.deepEqual(
+    setRecords.mock.calls.map(({ arguments: args }) => args),
+    [[result]],
+  );
+  second();
+});
+
 test('计划与执行摘要不携带历史明细，完整接口和原始数据保持不变', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'acquisition-loading-'));
   const env = {

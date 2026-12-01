@@ -1,9 +1,19 @@
 import {
   discoverSocialPost,
+  discoverSocialProfile,
+  socialCompanyProfile,
+  socialCompanyProfileForPost,
   socialPermalink,
   confirmsPostAccount,
   postProductRequest,
 } from './social-posts.mjs';
+import { isSocialSearch } from './search-plan.mjs';
+import {
+  configuredPlatformReason,
+  isBuiltInWebsitePlatform,
+  configuredPlatformMatch,
+  socialPlatform,
+} from './acquisition-platforms.mjs';
 import { productTerms } from '../src/domain/acquisition-products.mjs';
 import { approvedDirectories, nextDirectory, readDirectory } from './acquisition-directories.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -109,8 +119,6 @@ const recoverySignal = (error) =>
   ['ACQUISITION_INTERRUPTED', 'ACQUISITION_PAID_UNKNOWN', identityIntegrityCode].includes(
     error.code,
   );
-const blockedHosts =
-  /(?:^|\.)(?:facebook|instagram|linkedin|youtube|youtu|tiktok|twitter|x|pinterest|reddit|quora|wikipedia|alibaba|made-in-china|seek|indeed|jora|glassdoor|careerone|adzuna|jobsora|jooble|talent|careerjet|simplyhired|ziprecruiter|workforceaustralia|hipages|oneflare|yellowpages|truelocal|localsearch|hotfrog|yelp|houzz|gumtree|airtasker|serviceseeking|startlocal|aussieweb|dlook|brownbook|boombusinessdirectory|cylex|yably|bark|google|bing|amazon|ebay|eventbrite|medium)\./i;
 const blockedMedia = [
   'abc.net.au',
   'smh.com.au',
@@ -130,11 +138,7 @@ function companyWebsiteSource(value, evidence = {}) {
   if (thirdPartySupplierProfile({ ...evidence, url: url.href }))
     return { url: null, profileUrl: url, reason: '第三方供应商档案' };
   const domain = domainKey(url.href);
-  if (
-    blockedHosts.test(url.hostname) ||
-    thirdPartyCompanySource({ ...evidence, url: url.href }) ||
-    /directory|findglocal|word-of-mouth|superpages/i.test(url.hostname)
-  )
+  if (isBuiltInWebsitePlatform(domain) || thirdPartyCompanySource({ ...evidence, url: url.href }))
     return { url: null, reason: '第三方平台或目录' };
   if (
     /gazette|herald|tribune|chronicle|newspaper|news\.co/i.test(url.hostname) ||
@@ -161,6 +165,46 @@ function companyWebsiteSource(value, evidence = {}) {
 
 function companyWebsiteSourceUrl(value, evidence = {}) {
   return companyWebsiteSource(value, evidence).url;
+}
+
+export function previewPlatformLink(value, filters) {
+  const input = typeof value === 'string' && value.length <= 2048 ? value.trim() : '';
+  const url = input && websiteUrl(input.includes('://') ? input : 'https://' + input);
+  if (!url) throw Object.assign(new Error('请输入域名或有效的 HTTPS 链接'), { status: 400 });
+  const match = configuredPlatformMatch(url.href, filters);
+  const websiteRule = configuredPlatformMatch(url.href, filters, true);
+  const source = companyWebsiteSource(url.href);
+  const post = socialPermalink(url.href);
+  const profile = socialCompanyProfile(url.href);
+  const platform = socialPlatform(url.href);
+  const discovery = match?.domain
+    ? { allowed: false, title: '从企业发现排除', reason: match.domain + ' · 自定义规则' }
+    : match?.platform
+      ? { allowed: false, title: '来源已停用', reason: match.platform + ' · 社媒来源开关' }
+      : post || profile
+        ? {
+            allowed: true,
+            title: profile ? '作为企业主页发现' : '作为原帖发现',
+            reason: '继续寻找独立官网并核实账号归属',
+          }
+        : source.url
+          ? { allowed: true, title: '可用于网页发现', reason: '未命中发现排除规则' }
+          : {
+              allowed: false,
+              title: platform ? '未识别到主页或原帖' : '从网页发现排除',
+              reason: source.reason,
+            };
+  return {
+    discovery,
+    website:
+      websiteRule || !source.url
+        ? {
+            allowed: false,
+            title: '从官网候选排除',
+            reason: websiteRule ? websiteRule.domain + ' · 自定义规则' : source.reason,
+          }
+        : { allowed: true, title: '可进入官网候选', reason: '仍需核实企业身份和目标产品' },
+  };
 }
 
 // Keep legal suffixes when comparing a directory claim with an operator.
@@ -247,6 +291,7 @@ export function selectWebsiteCandidates(
   byUrl = false,
   retainSupplierProfiles = false,
   followProfileWebsites = false,
+  retainWebsite = () => true,
 ) {
   const known = new Set(knownDomains),
     seen = new Set(),
@@ -268,6 +313,8 @@ export function selectWebsiteCandidates(
       filtered.push({ url: result?.url || '', reason: source.reason });
       continue;
     }
+    const unresolvedProfile = !official?.site && (official || source.profileUrl);
+    if (!unresolvedProfile && !retainWebsite(url.href)) continue;
     const domain = domainKey(url.href);
     const profileUrl = official?.site ? result.url : undefined;
     const candidateKey = byUrl ? discoveryUrlKey(url.href, profileUrl) : domain;
@@ -292,7 +339,7 @@ export function selectWebsiteCandidates(
             discovery_profile_name: official.name,
             discovery_profile_title: result.title,
           }
-        : official || source.profileUrl
+        : unresolvedProfile
           ? { third_party_profile_url: url.href }
           : {}),
     });
@@ -662,6 +709,7 @@ export class NativeAcquisition {
       identityVersion,
       discoveryRequestId,
       exhaustedProviders = new Set(),
+      platformFilters,
     } = {},
   ) {
     input = { ...input, ...validateTarget(input) };
@@ -675,7 +723,19 @@ export class NativeAcquisition {
     )
       throw Object.assign(new Error('搜索国家不在当前支持的市场范围内'), { status: 400 });
     this.ensureConfigured();
-    if (search.directory_id) return readDirectory(this.directories, search);
+    const filteredSources = [];
+    const retainSource = (url, forWebsite = false) => {
+      if (!configuredPlatformMatch(url, platformFilters, forWebsite)) return true;
+      filteredSources.push({ url, reason: configuredPlatformReason });
+      return false;
+    };
+    if (search.directory_id) {
+      const found = readDirectory(this.directories, search);
+      found.candidates = found.candidates.filter(({ source_url }) =>
+        retainSource(source_url, true),
+      );
+      return { ...found, filtered_sources: filteredSources };
+    }
     const byUrl = identityVersion === acquisitionIdentityVersion;
     const known = byUrl
       ? []
@@ -686,7 +746,7 @@ export class NativeAcquisition {
     const request = {
       query,
       search_depth: 'basic',
-      max_results: search.source_kind === 'social_post' ? 10 : 20,
+      max_results: isSocialSearch(search) ? 10 : 20,
       include_answer: false,
       include_raw_content: false,
       auto_parameters: false,
@@ -728,19 +788,31 @@ export class NativeAcquisition {
       if (op && error.paidRequest) error.paidRequests = paidRequestSummaries(op);
       throw error;
     }
-    const postResults =
+    const results = data.results.filter((row) => retainSource(row?.url));
+    const socialResults =
       byUrl && admissionVersion === websiteAdmissionVersion
-        ? data.results.filter((r) => socialPermalink(r?.url))
-        : [];
+        ? new Map(
+            results.flatMap((result) => {
+              const post = socialPermalink(result?.url);
+              const profile =
+                socialCompanyProfile(result?.url) ||
+                (search.source_kind === 'social_profile' && socialCompanyProfileForPost(post));
+              if (profile) return [[result, { source: profile, discover: discoverSocialProfile }]];
+              return post ? [[result, { source: post, discover: discoverSocialPost }]] : [];
+            }),
+          )
+        : new Map();
     const selected = selectWebsiteCandidates(
-      data.results.filter((row) => !postResults.includes(row)),
+      results.filter((row) => !socialResults.has(row)),
       excluded,
       20,
       byUrl,
       admissionVersion === websiteAdmissionVersion,
       input.country === 'United States' && byUrl && admissionVersion === websiteAdmissionVersion,
+      (url) => retainSource(url, true),
     );
-    if (postResults.length) {
+    selected.filtered_sources.push(...filteredSources);
+    if (socialResults.size) {
       selected.review_candidates = [];
       const visited = new Set(seen);
       const lookups = new Map();
@@ -773,13 +845,17 @@ export class NativeAcquisition {
           return empty;
         }
       };
-      for (const result of postResults.slice(0, request.max_results)) {
-        const post = socialPermalink(result?.url);
-        if (visited.has(post.url)) continue;
-        visited.add(post.url);
-        const found = await discoverSocialPost(result, post, {
+      for (const [result, { source, discover }] of [...socialResults].slice(
+        0,
+        request.max_results,
+      )) {
+        if (visited.has(source.url)) continue;
+        visited.add(source.url);
+        const found = await discover(result, source, {
           readPage: this.readPage,
-          qualify: companyWebsiteSourceUrl,
+          fetchImpl: this.fetch,
+          qualify: (url) =>
+            !configuredPlatformMatch(url, platformFilters, true) && companyWebsiteSourceUrl(url),
           lookup,
         });
         if (found.candidate) selected.candidates.push(found.candidate);
@@ -1883,6 +1959,7 @@ export class NativeAcquisition {
           if (permalink) {
             const reread = await discoverSocialPost(item, permalink, {
               readPage: this.readPage,
+              fetchImpl: this.fetch,
               qualify: companyWebsiteSourceUrl,
             });
             post = (reread.candidate || reread.review).social_post;
@@ -1925,9 +2002,23 @@ export class NativeAcquisition {
         op.verified_post = { url: post.url, account_url: post.account_url, quote: verdict.quote };
       }
       if (
+        item.social_profile_url &&
+        (!socialCompanyProfile(item.social_profile_url) ||
+          !confirmsPostAccount(page.website_metadata.social, item.social_profile_url))
+      ) {
+        return this.store.complete(
+          op,
+          this.output(op, {
+            outcome: 'review',
+            reason: '独立官网尚未证实该社媒主页属于同一经营主体',
+          }),
+        ).output;
+      }
+      if (
         scopedIdentity &&
         !review &&
         !item.social_post &&
+        !item.social_profile_url &&
         !item.directory_id &&
         !item.discovery_profile_url
       ) {
@@ -2199,6 +2290,7 @@ export class NativeAcquisition {
           source_kind: item.source_kind || 'website',
           ...(item.directory_id ? { directory_id: item.directory_id } : {}),
           ...(op.verified_post ? { social_post: op.verified_post } : {}),
+          ...(item.social_profile_url ? { social_profile_url: item.social_profile_url } : {}),
           name: research.company_identity.name,
           registration,
           ...(op.content_key && registration ? { content_key: op.content_key } : {}),

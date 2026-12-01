@@ -32,6 +32,7 @@ export type Material = {
   category: string;
   keywords: string[];
   sites: string[];
+  fileName: string | null;
   documentId: string | null;
   contentType: string | null;
   size: number;
@@ -182,7 +183,8 @@ export async function uploadMaterial(
     !/\.(?:webm|mp4|mov)$/iu.test(file.name);
   const media = /\.(?:png|jpe?g|webp|gif|mp4|mov|webm)$/iu.test(file.name);
   if (
-    (paged ||
+    (options.mode === 'asset_only' ||
+      paged ||
       structured ||
       (media && ['rich_layout_recognition', 'asset_only'].includes(options.mode ?? ''))) &&
     options.mode
