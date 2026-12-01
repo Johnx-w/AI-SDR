@@ -4,6 +4,7 @@ import { checkMirrorMaintenance } from './mirror-maintenance.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { CustomerBusinessFeishu, safeWrite, sameFields } from './customer-business-feishu.mjs';
 import { fieldText } from './feishu.mjs';
 import { referenceRows } from '../scripts/fill-follow-up-references.mjs';
@@ -33,11 +34,26 @@ const formalTables = {
   T11: 'tblkpGzQTkz5Daxa',
 };
 
-export function acquisitionJobs(db, scope) {
-  return db
-    .prepare("SELECT data FROM jobs WHERE json_extract(data,'$.scope')=? ORDER BY rowid")
-    .all(scope)
-    .map(({ data }) => JSON.parse(data));
+export async function acquisitionJobs(db, scope, isMaintaining = () => false) {
+  const ids = db.prepare('SELECT rowid FROM jobs ORDER BY rowid');
+  ids.setReadBigInts(true);
+  const read = db.prepare(`SELECT CASE WHEN json_extract(data,'$.scope')=? THEN json_object(
+    'id',data -> '$.id','input',data -> '$.input','status',data -> '$.status',
+    'reason',data -> '$.reason','scheduleId',data -> '$.scheduleId','createdAt',data -> '$.createdAt',
+    'completedAt',data -> '$.completedAt','target',data -> '$.target','inserted',data -> '$.inserted',
+    'skipped',data -> '$.skipped','researched',data -> '$.researched','searches',data -> '$.searches',
+    'rejected',data -> '$.rejected','pending',data -> '$.pending','failed',data -> '$.failed',
+    'searchStats',data -> '$.searchStats'
+  ) END AS summary FROM jobs WHERE rowid=?`);
+  const jobs = [];
+  for (const { rowid } of ids.all()) {
+    checkMirrorMaintenance(isMaintaining);
+    const row = read.get(scope, rowid);
+    if (row?.summary) jobs.push(JSON.parse(row.summary));
+    await yieldToRequests();
+  }
+  checkMirrorMaintenance(isMaintaining);
+  return jobs;
 }
 
 export function keywordRow(job) {

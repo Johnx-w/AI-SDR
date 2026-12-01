@@ -357,32 +357,32 @@ export class BatchJobs {
     }
     return { groups, pageSize: executionRecordPageSize, selectedFound: Boolean(selected) };
   }
-  overview() {
+  async overview() {
     // The persisted identity ledger is the source of confirmed new companies.
     // Neither the last 100 jobs nor a customer's last research time can replace it.
     const entities = this.db
       .prepare('SELECT record_id,domain,data FROM handoff_entities WHERE scope=?')
       .all(this.scope)
       .map((row) => ({ ...row, data: JSON.parse(row.data) }));
-    const jobs = this.db
-      .prepare('SELECT data FROM jobs ORDER BY rowid DESC')
-      .all()
-      .map((row) => JSON.parse(row.data))
-      .filter((job) => job.scope === this.scope)
-      .map((job) => ({
-        id: job.id,
-        input: job.input,
-        status: job.status,
-        countPolicy: job.countPolicy,
-        inserted: job.inserted,
-        target: job.target,
-        updated: job.updated,
-        pending: job.pending,
-        reason: job.reason,
-        message: labels[job.reason] || '',
-        createdAt: job.createdAt,
-        updatedAt: job.updatedAt,
-      }));
+    const jobs = [];
+    const ids = this.db.prepare('SELECT rowid FROM jobs ORDER BY rowid DESC');
+    ids.setReadBigInts(true);
+    const read = this.db.prepare(`SELECT
+      CASE WHEN json_extract(data,'$.scope')=? THEN json_object(
+        'id',data -> '$.id','input',data -> '$.input','status',data -> '$.status',
+        'countPolicy',data -> '$.countPolicy','inserted',data -> '$.inserted',
+        'target',data -> '$.target','updated',data -> '$.updated','pending',data -> '$.pending',
+        'reason',data -> '$.reason','createdAt',data -> '$.createdAt','updatedAt',data -> '$.updatedAt'
+      ) END AS summary FROM jobs WHERE rowid=?`);
+    // Historical rounds can hold megabytes of research evidence. Yield after each source row.
+    for (const { rowid } of ids.all()) {
+      const row = read.get(this.scope, rowid);
+      if (row?.summary) {
+        const job = JSON.parse(row.summary);
+        jobs.push({ ...job, message: labels[job.reason] || '' });
+      }
+      await yieldToRequests();
+    }
     const captures = entities
       .filter(
         (row) =>
@@ -402,6 +402,14 @@ export class BatchJobs {
   }
   get busy() {
     return this.working.size > 0 || this.resuming.size > 0;
+  }
+  activeJobTargets() {
+    return this.db
+      .prepare(
+        `SELECT id, COALESCE(json_extract(data,'$.input.country'),'') AS country
+        FROM jobs INDEXED BY one_active_job_per_country WHERE ${activeJobStatus} ORDER BY rowid DESC`,
+      )
+      .all();
   }
   activeJobs() {
     return this.db

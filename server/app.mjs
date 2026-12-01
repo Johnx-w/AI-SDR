@@ -361,13 +361,14 @@ export function createApp({
     if (!current.FEISHU_APP_ID || !current.FEISHU_APP_SECRET || !current.FEISHU_APP_TOKEN) return;
     const service = outreach();
     operationalSync = Promise.all([
-      syncOperationalFeishu({
-        isMaintaining,
-        env: current,
-        jobs: acquisitionJobs(jobs().db, acquisitionScope()),
-        mailboxes: service.mailboxes.list(),
-        deliveries: service.deliveryActivity('accepted'),
-      }).catch((error) => {
+      (async () =>
+        syncOperationalFeishu({
+          isMaintaining,
+          env: current,
+          jobs: await acquisitionJobs(jobs().db, acquisitionScope(), isMaintaining),
+          mailboxes: service.mailboxes.list(),
+          deliveries: service.deliveryActivity('accepted'),
+        }))().catch((error) => {
         if (!error.maintenance) console.error('T7/T8/T10 飞书同步失败：' + error.message);
       }),
       (async () => {
@@ -418,7 +419,7 @@ export function createApp({
       ...business.state().store.overview(),
       ...outreach().conversations.positiveReplyPage(page),
     }),
-    acquisition: () => ({ ...jobs().overview(), schedules: plans().list() }),
+    acquisition: async () => ({ ...(await jobs().overview()), schedules: plans().list() }),
     products: () => knowledge().list(),
     scope: () =>
       createHash('sha256')
@@ -1115,6 +1116,12 @@ export function createApp({
           url.searchParams.get('view') === 'records'
         )
           return await pageJson(response, 200, jobs().executionRecords(url.searchParams));
+        if (
+          url.pathname === `${prefix}/jobs` &&
+          request.method === 'GET' &&
+          url.searchParams.get('view') === 'active'
+        )
+          return json(response, 200, { jobs: jobs().activeJobTargets() });
         if (url.pathname === `${prefix}/jobs` || url.pathname.startsWith(`${prefix}/jobs/`)) {
           const suffix = url.pathname.slice(`${prefix}/jobs`.length).split('/').filter(Boolean);
           plans().recoverAuthorizations();

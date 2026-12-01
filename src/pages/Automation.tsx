@@ -22,7 +22,7 @@ import { PageHeading } from '../components/PageHeading';
 import { PlatformFilters } from './PlatformFilters';
 import { ProductPicker } from '../components/ProductPicker';
 import { useWorkspace } from '../app/WorkspaceProvider';
-import { acquisitionApi } from '../services/acquisition';
+import { acquisitionApi, type ActiveAcquisitionJob } from '../services/acquisition';
 import {
   acquisitionScopes,
   isCountryScope,
@@ -33,7 +33,6 @@ import {
 import { SearchableLocation } from '../components/SearchableLocation';
 import { Modal } from '../components/ui';
 import type {
-  AcquisitionJob,
   AcquisitionSchedule,
   DiscoveryQuery,
   IntegrationStatus,
@@ -164,7 +163,7 @@ export function Automation() {
   const [preview, setPreview] = useState<DiscoveryQuery[]>([]);
   const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
-  const [activeJobs, setActiveJobs] = useState<AcquisitionJob[]>([]);
+  const [activeJobs, setActiveJobs] = useState<ActiveAcquisitionJob[]>([]);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [pending, setPending] = useState<Submission | null>(restored);
@@ -297,12 +296,9 @@ export function Automation() {
     let alive = true;
     const load = () =>
       acquisitionApi
-        .jobs()
+        .activeJobs()
         .then((data) => {
-          if (alive)
-            setActiveJobs(
-              data.jobs.filter((job) => ['running', 'stopping', 'paused'].includes(job.status)),
-            );
+          if (alive) setActiveJobs(data.jobs);
         })
         .catch(() => {});
     void load();
@@ -340,7 +336,7 @@ export function Automation() {
       controller.abort();
     };
   }, [JSON.stringify(input), revision, tab]);
-  const active = activeJobs.find((job) => job.input.country === input.country);
+  const active = activeJobs.find((job) => job.country === input.country);
   const taskCountry = input.country === WORLDWIDE_COUNTRY ? WORLDWIDE_LABEL : input.country;
   const scheduleName =
     name?.trim() ??
@@ -457,7 +453,10 @@ export function Automation() {
         setPending(null);
         remember(null);
         patch(acquisitionOnly);
-        setActiveJobs((jobs) => [job, ...jobs.filter((previous) => previous.id !== job.id)]);
+        setActiveJobs((jobs) => [
+          { id: job.id, country: job.input.country },
+          ...jobs.filter((previous) => previous.id !== job.id),
+        ]);
         notify('获客任务已开始');
         setParams({ tab: 'runs', job: job.id });
       }

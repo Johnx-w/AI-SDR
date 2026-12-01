@@ -137,14 +137,17 @@ test('获客列表拒绝无效 JSON 和缺少列表的成功响应，避免页�
     for (const body of ['<html>连接中断</html>', '{}', 'null']) {
       globalThis.fetch = async () => new Response(body);
       await assert.rejects(acquisitionApi.schedules(), /JSON|列表/);
-      await assert.rejects(acquisitionApi.jobs(), /JSON|列表/);
+      await assert.rejects(acquisitionApi.activeJobs(), /JSON|列表/);
     }
-    for (const name of ['schedules', 'jobs']) {
+    for (const [method, name, query] of [
+      ['schedules', 'schedules', 'summary=1'],
+      ['activeJobs', 'jobs', 'view=active'],
+    ]) {
       globalThis.fetch = async (path) => {
-        assert.equal(path, `/api/v1/acquisition/${name}?summary=1`);
+        assert.equal(path, `/api/v1/acquisition/${name}?${query}`);
         return Response.json({ [name]: [] });
       };
-      assert.deepEqual(await acquisitionApi[name](), { [name]: [] });
+      assert.deepEqual(await acquisitionApi[method](), { [name]: [] });
     }
   } finally {
     globalThis.fetch = originalFetch;
