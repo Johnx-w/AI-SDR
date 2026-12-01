@@ -64,6 +64,68 @@ test(
           await thread.getByText('WhatsApp · ' + account, { exact: true }).waitFor();
           await thread.getByRole('heading', { name, exact: true }).waitFor();
         }
+        for (const width of [1100, 390]) {
+          await page.setViewportSize({ width, height: 713 });
+          const bounds = await page.locator('.social-workspace').boundingBox();
+          const bar = await page.locator('.topbar').boundingBox();
+          assert.ok(Math.abs(bounds.y - bar.y - bar.height) < 2);
+          assert.ok(Math.abs(bounds.y + bounds.height - 713) < 2);
+          assert.equal(
+            await page.locator('.social-heading,.social-queues,[aria-label="分配负责人"]').count(),
+            0,
+          );
+        }
+        await page.setViewportSize({ width: 1100, height: 713 });
+        await navigation.getByRole('button', { name: '渠道设置', exact: true }).click();
+        const settings = page.getByRole('region', { name: '渠道设置' });
+        for (const channel of ['WhatsApp', 'Facebook', 'Instagram', 'LinkedIn', 'X']) {
+          await settings
+            .locator('.social-platforms button')
+            .filter({ has: page.getByText(channel, { exact: true }) })
+            .click();
+          const modal = page.getByRole('dialog');
+          await modal.getByText('渠道连接服务暂不可用。', { exact: false }).waitFor();
+          assert.equal(
+            await modal
+              .locator('button[type="submit"],footer button:last-child')
+              .last()
+              .isDisabled(),
+            true,
+          );
+          await modal.getByRole('button', { name: '关闭', exact: true }).click();
+        }
+        const assets = [
+          { id: 'n1', name: '欧洲', account: '+44001' },
+          { id: 'n2', name: '美洲', account: '+12002' },
+        ];
+        await page.route('**/api/v1/social/connections/**', async (route) => {
+          const req = route.request(),
+            path = new URL(req.url()).pathname;
+          if (path.endsWith('/availability')) return route.fulfill({ json: { available: true } });
+          if (path.endsWith('/verify')) {
+            assert.equal(req.postDataJSON().phoneNumberId, '12345');
+            return route.fulfill({ json: { session: 's1' } });
+          }
+          if (path.endsWith('/assets'))
+            return route.fulfill({ json: { channel: 'whatsapp', assets } });
+          assert.ok(path.endsWith('/bind'));
+          assert.equal(req.postDataJSON().assetId, 'n2');
+          return route.fulfill({ json: { inbox: { ...assets[1], channel: 'whatsapp' } } });
+        });
+        await settings
+          .locator('.social-platforms button')
+          .filter({ hasText: /^WhatsApp/ })
+          .click();
+        const modal = page.getByRole('dialog');
+        await modal.getByLabel('WhatsApp Business Account ID').fill('98765');
+        await modal.getByLabel('电话号码 ID').fill('12345');
+        await modal.getByLabel('系统用户访问令牌').fill('test-only');
+        await modal.getByRole('button', { name: '验证商务号码' }).click();
+        await modal.getByLabel('已授权账号').selectOption('n2');
+        await modal.getByRole('button', { name: '接入账号' }).click();
+        await settings.getByText('WhatsApp · +12002').waitFor();
+        assert.equal(await settings.getByText('WhatsApp · +44001').count(), 0);
+        assert.doesNotMatch(await settings.innerText(), /演示|分配|负责人|成员/);
       } finally {
         await browser.close();
       }

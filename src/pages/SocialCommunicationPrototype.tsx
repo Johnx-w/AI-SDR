@@ -2,13 +2,11 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  ArrowRight,
   Building2,
   Check,
   CheckCheck,
   ChevronDown,
   ChevronRight,
-  CircleHelp,
   Facebook,
   Globe2,
   Inbox as InboxIcon,
@@ -24,7 +22,6 @@ import {
   Send,
   Settings2,
   Tag,
-  UsersRound,
   X,
 } from 'lucide-react';
 import {
@@ -32,7 +29,6 @@ import {
   channels,
   initialConversations,
   initialInboxes,
-  members,
   statuses,
   type Channel,
   type Conversation,
@@ -48,9 +44,7 @@ const channelIcons = {
   x: null,
   instagram: Instagram,
 };
-const queues = { all: '全部', mine: '分配给我', unassigned: '未分配' } as const;
-type Queue = keyof typeof queues;
-type DialogState = { channel?: Channel; inbox?: Inbox };
+type DialogState = { channel?: Channel; ticket?: string; inbox?: Inbox };
 
 function ChannelIcon({ channel }: { channel: Channel }) {
   const Icon = channelIcons[channel];
@@ -86,6 +80,41 @@ function Empty({ title, description }: { title: string; description: string }) {
   );
 }
 
+type Asset = { id: string; name: string; account: string };
+const providers = {
+  whatsapp: {
+    label: 'WhatsApp Business',
+    detail: '使用 Meta 商务管理平台中的系统用户访问令牌验证商务号码。',
+  },
+  facebook: {
+    label: 'Facebook',
+    detail: '登录管理公共主页的 Facebook 账号，授权 Messenger 消息权限。',
+  },
+  instagram: { label: 'Instagram', detail: '登录 Instagram 专业账号并授权私信访问。' },
+  linkedin: { label: 'LinkedIn', detail: '需要已获 LinkedIn 消息权限的合作伙伴连接器。' },
+  x: { label: 'X', detail: '使用 X 账号授权读取和发送私信。' },
+};
+async function connectionRequest(path: string, body?: object, signal?: AbortSignal) {
+  const response = await fetch('/api/v1/social/connections/' + path, {
+    method: body ? 'POST' : 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    signal,
+    headers: body
+      ? { 'Content-Type': 'application/json', Accept: 'application/json' }
+      : { Accept: 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
+    if (response.status === 401) throw new Error('登录已过期，请重新登录。');
+    if (response.status === 403) throw new Error('当前账号没有该渠道的接入权限。');
+    if (response.status === 409) throw new Error('该账号已接入，请在收件箱列表中查看。');
+    throw new Error('渠道连接服务暂不可用。');
+  }
+  return response.json();
+}
+
 function InboxDialog({
   state,
   onClose,
@@ -97,189 +126,271 @@ function InboxDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [channel, setChannel] = useState(state.inbox?.channel ?? state.channel);
-  const [step, setStep] = useState(state.inbox ? 2 : state.channel ? 1 : 0);
   const [name, setName] = useState(state.inbox?.name ?? '');
-  const [account, setAccount] = useState(state.inbox?.account ?? '');
-  const [agents, setAgents] = useState(state.inbox?.members ?? ['Jamie']);
-  const [autoAssign, setAutoAssign] = useState(state.inbox?.autoAssign ?? false);
-  const platform = channel && channels[channel];
-
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [ticket, setTicket] = useState(state.ticket ?? '');
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [selected, setSelected] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const pending = useRef<AbortController | null>(null);
   useEffect(() => {
-    const element = dialog.current;
-    if (element && !element.open) element.showModal();
+    dialog.current?.showModal();
+    return () => pending.current?.abort();
   }, []);
+  useEffect(() => {
+    if (!channel || state.inbox) return;
+    const controller = new AbortController();
+    setReady(false);
+    setError('');
+    void connectionRequest(
+      ticket ? 'sessions/' + encodeURIComponent(ticket) + '/assets' : channel + '/availability',
+      undefined,
+      controller.signal,
+    )
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        if (ticket) {
+          if (
+            data.channel !== channel ||
+            !Array.isArray(data.assets) ||
+            !data.assets.every(
+              (a: Asset) =>
+                a &&
+                typeof a.id === 'string' &&
+                a.id &&
+                typeof a.name === 'string' &&
+                typeof a.account === 'string',
+            )
+          )
+            throw new Error('无法读取授权账号。');
+          setAssets(data.assets);
+          setSelected(data.assets[0]?.id ?? '');
+          setName(data.assets[0]?.name ?? '');
+          if (!data.assets.length) throw new Error('此授权下没有可接入的账号。');
+        } else if (data.available !== true) {
+          throw new Error('该渠道尚未配置。');
+        }
+        setReady(true);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e.message || '连接失败。');
+      });
+    return () => controller.abort();
+  }, [channel, ticket, attempt, state.inbox]);
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!channel || !name.trim() || !account.trim()) return;
-    if (step === 1) {
-      setStep(2);
+    if (!channel || busy) return;
+    if (state.inbox) {
+      if (name.trim()) onSave({ ...state.inbox, name: name.trim() });
       return;
     }
-    onSave({
-      id: state.inbox?.id ?? crypto.randomUUID(),
-      channel,
-      name: name.trim(),
-      account: account.trim(),
-      members: agents,
-      autoAssign,
-    });
+    if (!ready) return;
+    const form = event.currentTarget;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      if (ticket) {
+        const result = await connectionRequest(
+          'sessions/' + encodeURIComponent(ticket) + '/bind',
+          { assetId: selected, name: name.trim() },
+          controller.signal,
+        );
+        const inbox = result.inbox;
+        if (
+          !inbox ||
+          inbox.channel !== channel ||
+          ![inbox.id, inbox.name, inbox.account].every((v) => typeof v === 'string' && v.trim())
+        )
+          throw new Error('无法确认账号接入结果。');
+        onSave(inbox);
+      } else if (channel === 'whatsapp') {
+        const fields = Object.fromEntries(new FormData(form));
+        const result = await connectionRequest('whatsapp/verify', fields, controller.signal);
+        if (typeof result.session !== 'string' || !result.session)
+          throw new Error('号码验证失败，请核对凭据。');
+        form.reset();
+        setTicket(result.session);
+      } else {
+        const result = await connectionRequest(
+          channel + '/start',
+          { returnPath: '/social?view=settings' },
+          controller.signal,
+        );
+        const target = new URL(result.authorizationUrl);
+        const allowed = {
+          facebook: ['www.facebook.com'],
+          instagram: ['www.instagram.com'],
+          linkedin: ['www.linkedin.com'],
+          x: ['x.com', 'twitter.com'],
+        };
+        if (
+          target.protocol !== 'https:' ||
+          !allowed[channel].includes(target.hostname) ||
+          target.username ||
+          target.password
+        )
+          throw new Error('平台授权地址无效。');
+        window.location.assign(target.href);
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : '连接失败。');
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
   }
 
   return (
     <dialog
       className="social-dialog"
       ref={dialog}
-      aria-labelledby="social-inbox-dialog-title"
       onClose={onClose}
+      aria-labelledby="social-inbox-dialog-title"
     >
       <header>
-        <div>
-          <h2 id="social-inbox-dialog-title">{state.inbox ? '编辑收件箱' : '添加收件箱'}</h2>
-          <p>
-            {state.inbox ? state.inbox.name : ['选择渠道', '填写演示账号', '添加团队成员'][step]}
-          </p>
-        </div>
+        <h2 id="social-inbox-dialog-title">
+          {state.inbox ? '编辑收件箱' : channel ? '连接 ' + channels[channel].name : '添加收件箱'}
+        </h2>
         <button
           className="social-icon-button"
-          type="button"
           aria-label="关闭"
           onClick={() => dialog.current?.close()}
         >
-          <X size={19} />
+          <X size={18} />
         </button>
       </header>
-      {!state.inbox && (
-        <div className="social-steps">
-          {['渠道', '账号', '成员'].map((label, index) => (
-            <span
-              key={label}
-              className={index === step ? 'active' : ''}
-              aria-current={index === step ? 'step' : undefined}
-            >
-              {index < step ? <Check size={13} /> : index + 1} {label}
-            </span>
-          ))}
-        </div>
-      )}
-      {step === 0 ? (
+      {!channel ? (
         <div className="social-dialog-options">
           {channelIds.map((id) => (
-            <button
-              type="button"
-              key={id}
-              onClick={() => {
-                setChannel(id);
-                setName('');
-                setAccount('');
-                setStep(1);
-              }}
-            >
+            <button key={id} onClick={() => setChannel(id)}>
               <ChannelIcon channel={id} />
               <span>
                 <strong>{channels[id].name}</strong>
                 <small>{channels[id].mode}</small>
               </span>
-              <ChevronRight size={15} />
+              <ChevronRight size={16} />
             </button>
           ))}
         </div>
       ) : (
-        channel &&
-        platform && (
-          <form onSubmit={submit}>
-            <div className="social-dialog-fields" key={step}>
+        <form onSubmit={submit}>
+          <div className="social-dialog-fields">
+            {state.inbox ? (
               <div className="social-setup-channel">
                 <ChannelIcon channel={channel} />
-                <strong>{platform.name}</strong>
-                <span>{platform.mode}</span>
+                <strong>{state.inbox.account}</strong>
               </div>
-              {(step === 1 || state.inbox) && (
-                <>
-                  <label>
-                    收件箱名称
-                    <input
-                      required
-                      maxLength={60}
-                      value={name}
-                      placeholder="例如：国际销售"
-                      onChange={(e) => setName(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    {platform.account}
-                    <input
-                      required
-                      maxLength={80}
-                      value={account}
-                      placeholder={platform.example}
-                      onChange={(e) => setAccount(e.target.value)}
-                    />
-                  </label>
-                </>
-              )}
-              {step === 1 ? (
-                <p className="social-setup-notice">
-                  <CircleHelp size={16} /> 请填写演示账号。此步骤模拟配置，无需平台授权或密钥。
-                </p>
-              ) : (
-                <>
-                  <fieldset>
-                    <legend>收件箱成员</legend>
-                    {members.map((member) => (
-                      <label key={member}>
-                        <input
-                          type="checkbox"
-                          checked={agents.includes(member)}
-                          onChange={(e) => {
-                            setAgents(
-                              e.target.checked
-                                ? [...agents, member]
-                                : agents.filter((person) => person !== member),
-                            );
-                            if (!e.target.checked && agents.length === 1) setAutoAssign(false);
-                          }}
-                        />
-                        {member}
-                      </label>
-                    ))}
-                  </fieldset>
-                  <label className="social-check">
-                    <input
-                      type="checkbox"
-                      disabled={!agents.length}
-                      checked={autoAssign}
-                      onChange={(e) => setAutoAssign(e.target.checked)}
-                    />
-                    自动分配给收件箱成员
-                  </label>
-                </>
-              )}
-            </div>
-            <footer>
-              <button
-                className="social-button"
-                type="button"
-                onClick={() => (state.inbox ? dialog.current?.close() : setStep(step - 1))}
-              >
-                {state.inbox ? '取消' : '上一步'}
-              </button>
-              <button
-                className="social-button social-primary"
-                type="submit"
-                disabled={!name.trim() || !account.trim()}
-              >
-                {step === 1 ? (
+            ) : ticket ? (
+              <label>
+                已授权账号
+                <select
+                  value={selected}
+                  onChange={(e) => {
+                    setSelected(e.target.value);
+                    setName(assets.find((a) => a.id === e.target.value)?.name ?? '');
+                  }}
+                >
+                  {assets.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} · {a.account}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <>
+                <p>{providers[channel].detail}</p>
+                {channel === 'whatsapp' && (
                   <>
-                    下一步 <ArrowRight size={15} />
+                    <label>
+                      WhatsApp Business Account ID
+                      <input
+                        name="businessAccountId"
+                        required
+                        inputMode="numeric"
+                        pattern="[0-9]+"
+                        autoComplete="off"
+                        disabled={!ready || busy}
+                      />
+                    </label>
+                    <label>
+                      电话号码 ID
+                      <input
+                        name="phoneNumberId"
+                        required
+                        inputMode="numeric"
+                        pattern="[0-9]+"
+                        autoComplete="off"
+                        disabled={!ready || busy}
+                      />
+                    </label>
+                    <label>
+                      系统用户访问令牌
+                      <input
+                        name="accessToken"
+                        type="password"
+                        required
+                        autoComplete="off"
+                        disabled={!ready || busy}
+                      />
+                    </label>
                   </>
-                ) : (
-                  '保存演示收件箱'
                 )}
-              </button>
-            </footer>
-          </form>
-        )
+              </>
+            )}
+            {(state.inbox || ticket) && (
+              <label>
+                收件箱名称
+                <input
+                  value={name}
+                  required
+                  maxLength={60}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </label>
+            )}
+            {error && (
+              <div role="status" className="social-connection-status">
+                {error}{' '}
+                {!ready && (
+                  <button
+                    type="button"
+                    className="social-button"
+                    onClick={() => setAttempt((n) => n + 1)}
+                  >
+                    重试
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <footer>
+            <button type="button" className="social-button" onClick={() => dialog.current?.close()}>
+              取消
+            </button>
+            <button
+              className="social-button social-primary"
+              disabled={
+                busy ||
+                (state.inbox ? !name.trim() : !ready || (!!ticket && (!selected || !name.trim())))
+              }
+            >
+              {busy
+                ? '处理中…'
+                : state.inbox
+                  ? '保存'
+                  : ticket
+                    ? '接入账号'
+                    : channel === 'whatsapp'
+                      ? '验证商务号码'
+                      : '前往 ' + providers[channel].label + ' 授权'}
+            </button>
+          </footer>
+        </form>
       )}
     </dialog>
   );
@@ -291,14 +402,17 @@ export default function SocialCommunicationPrototype() {
   const [inboxes, setInboxes] = useState(initialInboxes);
   const [conversations, setConversations] = useState(initialConversations);
   const [scope, setScope] = useState('all');
-  const [queue, setQueue] = useState<Queue>('all');
   const [status, setStatus] = useState<Status | 'all'>('open');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [mobilePane, setMobilePane] = useState<'list' | 'thread' | 'details'>('list');
   const [showDetails, setShowDetails] = useState(true);
   const [dialog, setDialog] = useState<DialogState | null>(() =>
-    params.get('add') === '1' ? {} : null,
+    params.get('session') && channelIds.includes(params.get('channel') as Channel)
+      ? { channel: params.get('channel') as Channel, ticket: params.get('session')! }
+      : params.get('add') === '1'
+        ? {}
+        : null,
   );
   const [feedback, setFeedback] = useState('');
   const [editingMessage, setEditingMessage] = useState<
@@ -327,11 +441,7 @@ export default function SocialCommunicationPrototype() {
           ...item.messages.map((message) => message.text),
         ].some((value) => value.toLowerCase().includes(searchText))),
   );
-  const queueMatches = (item: Conversation, value: Queue) =>
-    value === 'all' || (value === 'mine' ? item.assignee === 'Jamie' : !item.assignee);
-  const visible = filtered
-    .filter((item) => queueMatches(item, queue))
-    .sort((a, b) => b.activity - a.activity);
+  const visible = filtered.sort((a, b) => b.activity - a.activity);
   const selected = visible.find((item) => item.id === selectedId) ?? visible[0];
   const activeId = selected?.id;
   const messageCount = selected?.messages.length;
@@ -345,7 +455,6 @@ export default function SocialCommunicationPrototype() {
 
   function selectScope(value: string) {
     setScope(value);
-    setQueue('all');
     setStatus('open');
     setQuery('');
     setSelectedId(null);
@@ -372,12 +481,18 @@ export default function SocialCommunicationPrototype() {
       activity: Date.now(),
       messages: [
         ...selected.messages,
-        { kind: draft.note ? 'note' : 'reply', author: 'Jamie', text: draft.text.trim(), time },
+        {
+          kind: draft.note ? 'note' : 'reply',
+          author: '我',
+          localOnly: !draft.note,
+          text: draft.text.trim(),
+          time,
+        },
       ],
     });
     setEditingMessage((value) => ({ ...value, [selected.id]: { ...draft, text: '' } }));
     setSelectedId(selected.id);
-    setFeedback(draft.note ? '已添加演示备注' : '已添加演示回复');
+    setFeedback(draft.note ? '备注已添加' : '回复已保存到当前页面');
   }
 
   function changeStatus(item: Conversation, next: Status) {
@@ -389,49 +504,18 @@ export default function SocialCommunicationPrototype() {
 
   function saveInbox(inbox: Inbox) {
     setInboxes((items) =>
-      dialog?.inbox
+      items.some((item) => item.id === inbox.id)
         ? items.map((item) => (item.id === inbox.id ? inbox : item))
         : [...items, inbox],
     );
     setDialog(null);
-    if (params.has('add')) setParams({ view: 'settings' }, { replace: true });
-    setFeedback(dialog?.inbox ? '已保存演示设置' : '已添加演示收件箱');
+    if (params.has('add') || params.has('session'))
+      setParams({ view: 'settings' }, { replace: true });
+    setFeedback(dialog?.inbox ? '已保存设置' : '已添加收件箱');
   }
 
   return (
     <div className="social-page">
-      <header className="social-heading">
-        <div>
-          <div className="social-title-line">
-            <h1>社媒沟通</h1>
-            <span className="social-demo">
-              <span />
-              前端预览
-            </span>
-          </div>
-          <p>集中处理各平台私信，按账号管理收件箱。</p>
-        </div>
-        {settings ? (
-          <button className="social-button" onClick={() => setParams({})}>
-            <ArrowLeft size={16} /> 返回会话
-          </button>
-        ) : (
-          <div className="social-heading-actions">
-            <button className="social-button" onClick={() => setParams({ view: 'settings' })}>
-              <Settings2 size={16} /> 渠道设置
-            </button>
-            <button
-              className="social-button social-primary"
-              onClick={() => {
-                setParams({ view: 'settings' });
-                setDialog({});
-              }}
-            >
-              <Plus size={17} /> 添加收件箱
-            </button>
-          </div>
-        )}
-      </header>
       <div
         className="social-workspace"
         data-settings={settings}
@@ -440,7 +524,7 @@ export default function SocialCommunicationPrototype() {
       >
         <nav className="social-section-nav" aria-label="社媒沟通二级导航">
           <div className="social-nav-top">
-            <div className="social-nav-caption">工作队列</div>
+            <div className="social-nav-caption">会话</div>
             <button
               className={'social-nav-item ' + (!settings && scope === 'all' ? 'active' : '')}
               aria-current={!settings && scope === 'all' ? 'page' : undefined}
@@ -523,7 +607,6 @@ export default function SocialCommunicationPrototype() {
             <header>
               <div>
                 <h2>收件箱管理</h2>
-                <p>一个收件箱对应一个社媒账号。团队成员与分配规则可以按收件箱设置。</p>
               </div>
               <button className="social-button social-primary" onClick={() => setDialog({})}>
                 <Plus size={16} /> 添加收件箱
@@ -555,10 +638,6 @@ export default function SocialCommunicationPrototype() {
                       {channels[inbox.channel].name} · {inbox.account}
                     </small>
                   </div>
-                  <span className="social-settings-members">
-                    <UsersRound size={15} />
-                    {inbox.members.join('、') || '未分配成员'}
-                  </span>
                   <button
                     className="social-button"
                     aria-label={`编辑 ${inbox.name}`}
@@ -577,19 +656,6 @@ export default function SocialCommunicationPrototype() {
                 <h2>{scopeTitle}</h2>
                 <span>{visible.length} 个会话</span>
               </header>
-              <div className="social-queues" aria-label="会话归属">
-                {(Object.keys(queues) as Queue[]).map((value) => (
-                  <button
-                    key={value}
-                    aria-pressed={value === queue}
-                    className={value === queue ? 'active' : ''}
-                    onClick={() => setQueue(value)}
-                  >
-                    {queues[value]}{' '}
-                    <span>{filtered.filter((item) => queueMatches(item, value)).length}</span>
-                  </button>
-                ))}
-              </div>
               <div className="social-filters">
                 <label className="social-search">
                   <Search size={15} />
@@ -734,7 +800,8 @@ export default function SocialCommunicationPrototype() {
                           <small>
                             {message.author && message.author + ' · '}
                             {message.time}
-                            {message.kind === 'reply' && <CheckCheck size={14} />}
+                            {message.kind === 'reply' &&
+                              (message.localOnly ? '未发送' : <CheckCheck size={14} />)}
                           </small>
                         </div>
                       </div>
@@ -773,7 +840,7 @@ export default function SocialCommunicationPrototype() {
                     </div>
                     <textarea
                       aria-label={draft?.note ? '私密备注内容' : '回复内容'}
-                      placeholder={draft?.note ? '记录仅团队可见的备注…' : '输入回复内容…'}
+                      placeholder={draft?.note ? '输入私密备注…' : '输入回复内容…'}
                       value={draft?.text ?? ''}
                       onChange={(e) =>
                         setEditingMessage((value) => ({
@@ -784,9 +851,7 @@ export default function SocialCommunicationPrototype() {
                     />
                     <div className="social-composer-footer">
                       <span>
-                        {draft?.note
-                          ? '仅团队可见'
-                          : `演示回复 · ${channels[activeInbox.channel].name}`}
+                        {draft?.note ? '私密备注' : `回复至 ${channels[activeInbox.channel].name}`}
                       </span>
                       <button
                         className="social-button social-primary"
@@ -858,32 +923,6 @@ export default function SocialCommunicationPrototype() {
                       <ChevronDown size={13} />
                     </span>
                   </label>
-                  <label>
-                    负责人
-                    <span className="social-select">
-                      <select
-                        aria-label="分配负责人"
-                        value={selected.assignee}
-                        onChange={(e) => {
-                          updateConversation(selected.id, { assignee: e.target.value });
-                          setFeedback(
-                            e.target.value ? `会话已分配给 ${e.target.value}` : '已取消分配',
-                          );
-                        }}
-                      >
-                        <option value="">未分配</option>
-                        {[
-                          ...new Set([
-                            ...activeInbox.members,
-                            ...(selected.assignee ? [selected.assignee] : []),
-                          ]),
-                        ].map((person) => (
-                          <option key={person}>{person}</option>
-                        ))}
-                      </select>
-                      <ChevronDown size={13} />
-                    </span>
-                  </label>
                   <div className="social-tags">
                     <span>标签</span>
                     <span>
@@ -902,7 +941,8 @@ export default function SocialCommunicationPrototype() {
           state={dialog}
           onClose={() => {
             setDialog(null);
-            if (params.has('add')) setParams({ view: 'settings' }, { replace: true });
+            if (params.has('add') || params.has('session'))
+              setParams({ view: 'settings' }, { replace: true });
           }}
           onSave={saveInbox}
         />

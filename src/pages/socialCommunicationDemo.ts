@@ -2,36 +2,27 @@ export const channels = {
   whatsapp: {
     name: 'WhatsApp',
     mode: 'WhatsApp Business',
-    account: '商务电话号码',
-    example: '+1 202 555 0148',
   },
   facebook: {
     name: 'Facebook',
     mode: 'Messenger 公共主页',
-    account: '主页名称',
-    example: 'ShadeFlow Global',
   },
   linkedin: {
     name: 'LinkedIn',
-    mode: '自定义渠道',
-    account: '公司主页或账号名称',
-    example: 'ShadeFlow Trade',
+    mode: '合作伙伴消息接入',
   },
-  x: { name: 'X', mode: '自定义渠道', account: '账号名称', example: '@shadeflow_trade' },
+  x: { name: 'X', mode: 'OAuth 2.0 用户授权' },
   instagram: {
     name: 'Instagram',
     mode: 'Instagram 专业账号',
-    account: '账号名称',
-    example: '@shadeflow.studio',
   },
 } as const;
 
 export type Channel = keyof typeof channels;
 export const channelIds = Object.keys(channels) as Channel[];
-export const members = ['Jamie', 'Mia', 'Alex'];
 export const statuses = {
   open: '待处理',
-  pending: '待接管',
+  pending: '待跟进',
   snoozed: '稍后处理',
   resolved: '已解决',
 } as const;
@@ -41,8 +32,6 @@ export type Inbox = {
   channel: Channel;
   name: string;
   account: string;
-  members: string[];
-  autoAssign: boolean;
 };
 
 export const initialInboxes: Inbox[] = [
@@ -51,56 +40,42 @@ export const initialInboxes: Inbox[] = [
     channel: 'whatsapp',
     name: '国际销售',
     account: '+1 202 555 0148',
-    members: ['Jamie', 'Mia'],
-    autoAssign: true,
   },
   {
     id: 'wa-service',
     channel: 'whatsapp',
     name: '售后支持',
     account: '+44 7700 900128',
-    members: ['Alex'],
-    autoAssign: false,
   },
   {
     id: 'fb-global',
     channel: 'facebook',
     name: 'ShadeFlow Global',
     account: 'ShadeFlow Global',
-    members: ['Jamie', 'Alex'],
-    autoAssign: true,
   },
   {
     id: 'li-trade',
     channel: 'linkedin',
     name: 'ShadeFlow Trade',
     account: 'ShadeFlow Trade',
-    members: ['Jamie'],
-    autoAssign: false,
   },
   {
     id: 'x-global',
     channel: 'x',
     name: 'ShadeFlow Updates',
     account: '@shadeflow_trade',
-    members: ['Alex'],
-    autoAssign: false,
   },
   {
     id: 'ig-studio',
     channel: 'instagram',
     name: 'ShadeFlow Studio',
     account: '@shadeflow.studio',
-    members: ['Mia'],
-    autoAssign: true,
   },
   {
     id: 'ig-contract',
     channel: 'instagram',
     name: '工程项目',
     account: '@shadeflow.contract',
-    members: ['Mia'],
-    autoAssign: false,
   },
 ];
 
@@ -109,6 +84,7 @@ export type Message = {
   text: string;
   time: string;
   author?: string;
+  localOnly?: boolean;
 };
 export type Conversation = {
   id: number;
@@ -120,7 +96,6 @@ export type Conversation = {
   tone: 'violet' | 'mint' | 'blue' | 'rose' | 'sand';
   label: string;
   status: Status;
-  assignee: string;
   unread: number;
   activity: number;
   messages: Message[];
@@ -137,7 +112,6 @@ const fixtures = [
     'violet',
     '样品询盘',
     'open',
-    'Jamie',
     2,
     'We’re preparing a showroom refresh for January. Do you offer motorized roller shades for trade partners?',
     '10:42',
@@ -152,7 +126,6 @@ const fixtures = [
     'mint',
     '索取目录',
     'open',
-    '',
     1,
     'Hi! Could you send your latest fabric catalogue?',
     '10:24',
@@ -167,7 +140,6 @@ const fixtures = [
     'blue',
     '报价咨询',
     'open',
-    'Alex',
     1,
     'Thanks, I’d like a quote for three window sizes.',
     '10:08',
@@ -182,7 +154,6 @@ const fixtures = [
     'sand',
     '经销合作',
     'open',
-    'Jamie',
     0,
     'Would you be open to a distribution partnership?',
     '09:56',
@@ -197,7 +168,6 @@ const fixtures = [
     'rose',
     '项目咨询',
     'open',
-    '',
     0,
     'Do you ship samples to Tokyo?',
     '09:31',
@@ -212,7 +182,6 @@ const fixtures = [
     'mint',
     '售后支持',
     'open',
-    'Alex',
     0,
     'We received the replacement remote. How do we pair it?',
     '昨天',
@@ -227,7 +196,6 @@ const fixtures = [
     'blue',
     '索取目录',
     'open',
-    '',
     0,
     'I’m looking for blackout fabrics for a hospitality project.',
     '昨天',
@@ -242,7 +210,6 @@ const fixtures = [
     'sand',
     '报价咨询',
     'pending',
-    '',
     0,
     'Can I request pricing for a 20-unit trial order?',
     '昨天',
@@ -257,7 +224,6 @@ const fixtures = [
     'violet',
     '样品询盘',
     'resolved',
-    'Mia',
     0,
     'The swatches arrived today, thank you!',
     '昨天',
@@ -265,7 +231,7 @@ const fixtures = [
 ] as const;
 
 export const initialConversations: Conversation[] = fixtures.map(
-  ([
+  ([id, inbox, name, company, region, handle, tone, label, status, unread, text, time]) => ({
     id,
     inbox,
     name,
@@ -275,21 +241,6 @@ export const initialConversations: Conversation[] = fixtures.map(
     tone,
     label,
     status,
-    assignee,
-    unread,
-    text,
-    time,
-  ]) => ({
-    id,
-    inbox,
-    name,
-    company,
-    region,
-    handle,
-    tone,
-    label,
-    status,
-    assignee,
     unread,
     activity: id,
     messages:
