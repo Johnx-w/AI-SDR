@@ -6,8 +6,8 @@ import { domainKey } from '../server/website-identity.mjs';
 const legacyReason = '官网所在国家与目标市场不符';
 const recorded = (status) => ['inserted', 'updated', 'duplicate'].includes(status);
 
-// Capture the original two pages before any completed review moves the remaining rows forward.
-export function recheckSample(job) {
+// Freeze row identities before completed reviews change the visible pagination.
+export function recheckSample(job, all = false) {
   const rows = job.rows.map((row, index) => ({ row, index }));
   const review = rows
     .filter(
@@ -16,10 +16,17 @@ export function recheckSample(job) {
         !['dismissed', 'rejected'].includes(row.review_resolution?.status) &&
         !recorded(row.review_resolution?.status),
     )
-    .slice(0, 20);
+    .slice(0, all ? undefined : 20);
   return [
     ...review,
-    ...rows.filter(({ row }) => row.result === 'rejected' && row.reason === legacyReason),
+    ...rows.filter(
+      ({ row }) =>
+        row.result === 'rejected' &&
+        row.reason === legacyReason &&
+        !['dismissed', 'rejected', 'inserted', 'updated', 'duplicate'].includes(
+          row.review_resolution?.status,
+        ),
+    ),
   ].map(({ row, index }) => ({
     index,
     operation: row.operation_id || null,
@@ -29,7 +36,7 @@ export function recheckSample(job) {
   }));
 }
 
-export async function recheckRun(jobId, manifest, apply, request) {
+export async function recheckRun(jobId, manifest, apply, request, onProgress) {
   const path = '/api/v1/acquisition/jobs/' + encodeURIComponent(jobId);
   const job = await request(path);
   if (job.id !== jobId || !Array.isArray(job.rows)) throw Error('无法核对运行记录');
@@ -108,6 +115,7 @@ export async function recheckRun(jobId, manifest, apply, request) {
       }
     } else if (current) ({ status, reason, record_id } = current);
     outcomes.push({ ...item, url, status, reason, record_id });
+    onProgress?.(outcomes.length, manifest.rows.length, status);
   }
   const inserted = new Set(
     outcomes.filter((r) => r.status === 'inserted' && r.record_id).map((r) => r.record_id),
@@ -133,10 +141,11 @@ export async function recheckRun(jobId, manifest, apply, request) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [address, jobId, file, flag] = process.argv.slice(2);
-  if (!address || !jobId || !file || (flag && flag !== '--apply'))
+  const [address, jobId, file, ...flags] = process.argv.slice(2);
+  const all = flags.includes('--all');
+  if (!address || !jobId || !file || flags.some((f) => !['--all', '--apply'].includes(f)))
     throw Error(
-      '用法：node scripts/recheck-acquisition-run.mjs 项目地址 运行编号 清单文件 [--apply]',
+      '用法：node scripts/recheck-acquisition-run.mjs 项目地址 运行编号 清单文件 [--all] [--apply]',
     );
   const origin = new URL(address);
   if (
@@ -167,14 +176,39 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (job.id !== jobId) throw Error('运行编号不一致');
     writeFileSync(
       file,
-      JSON.stringify({ origin: origin.origin, job: job.id, rows: recheckSample(job) }, null, 2),
+      JSON.stringify(
+        {
+          origin: origin.origin,
+          job: job.id,
+          all,
+          totalRows: job.rows.length,
+          dismissedRows: job.rows.filter((row) => row.review_resolution?.status === 'dismissed')
+            .length,
+          rows: recheckSample(job, all),
+        },
+        null,
+        2,
+      ),
       { flag: 'wx' },
     );
   }
   const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  if (Boolean(manifest.all) !== all) throw Error('清单范围与本次回查不一致，请使用对应范围的清单');
   if (manifest.origin !== origin.origin || manifest.job !== jobId)
     throw Error('清单来自其他项目或任务');
   console.log(
-    JSON.stringify(await recheckRun(jobId, manifest, flag === '--apply', request), null, 2),
+    JSON.stringify(
+      await recheckRun(
+        jobId,
+        manifest,
+        flags.includes('--apply'),
+        request,
+        (done, total, status) => {
+          if (done % 10 === 0 || done === total) console.error(done + '/' + total + ' ' + status);
+        },
+      ),
+      null,
+      2,
+    ),
   );
 }

@@ -25,6 +25,10 @@ test('历史回查固定前两页，保留人工删除，同一客户多个来�
     manifest.rows.map((r) => r.index),
     [...Array.from({ length: 20 }, (_, i) => i + 1), 24, 25],
   );
+  assert.deepEqual(
+    recheckSample(job, true).map((r) => r.index),
+    Array.from({ length: 25 }, (_, i) => i + 1),
+  );
   rows[4].review_resolution = { status: 'dismissed' };
   const writes = [];
   const request = async (path, init) => {
