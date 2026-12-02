@@ -149,6 +149,18 @@ END`;
 const executionRecordPageSize = 10;
 const activeJobStatus = "json_extract(data,'$.status') IN ('running','stopping','paused')";
 const runningJobStatus = "json_extract(data,'$.status') IN ('running','stopping')";
+const firstTouchAuthorized = "json_extract(data,'$.input.auto_first_touch')=1";
+const firstTouchProjection = `SELECT id,rowid,json_object(
+  'id',id,'input',json_object('auto_follow_up',data -> '$.input.auto_follow_up'),
+  'autoFirstTouchCancelled',data -> '$.autoFirstTouchCancelled',
+  'autoFirstTouchPaused',data -> '$.autoFirstTouchPaused',
+  'manualPaused',data -> '$.manualPaused','sourcePause',data -> '$.sourcePause',
+  'outreachGeneration',data -> '$.outreachGeneration','scheduleId',data -> '$.scheduleId',
+  'scope',data -> '$.scope','createdAt',data -> '$.createdAt',
+  'customerIds',json((SELECT json_group_array(value ->> '$.record_id')
+    FROM json_each(jobs.data, '$.rows') WHERE value ->> '$.stored'=1
+    AND COALESCE(value ->> '$.record_id','') <> ''))
+) AS data FROM jobs`;
 const interruptedReasons = [
   'interrupted',
   'uncertain',
@@ -281,20 +293,16 @@ export class BatchJobs {
       job.reason = 'source_deleted';
     }
     // Research checkpoints must not overwrite a newer pause from the user.
-    if (job.input.auto_first_touch && !outreachControl) {
-      const current = this.db
-        .prepare(
-          "SELECT json_extract(data,'$.autoFirstTouchPaused') AS paused, json_extract(data,'$.autoFirstTouchCancelled') AS cancelled FROM jobs WHERE id=?",
-        )
-        .get(job.id);
-      if (current) {
-        job.autoFirstTouchPaused = current.paused === 1;
-        job.autoFirstTouchCancelled = current.cancelled === 1;
-      }
+    if (job.input.auto_first_touch && !outreachControl && latest) {
+      job.autoFirstTouchPaused =
+        latest.autoFirstTouchPaused === true || latest.autoFirstTouchPaused === 1;
+      job.autoFirstTouchCancelled =
+        latest.autoFirstTouchCancelled === true || latest.autoFirstTouchCancelled === 1;
     }
     job.updatedAt = new Date(this.now()).toISOString();
     this.db.prepare('UPDATE jobs SET data=? WHERE id=?').run(JSON.stringify(job), job.id);
-    if (latest?.input?.auto_first_touch || job.input.auto_first_touch) this.outreachSnapshot = null;
+    if (latest?.input?.auto_first_touch || job.input.auto_first_touch)
+      this.markOutreachJobChanged(job.id);
     return job;
   }
   get(id) {
@@ -443,23 +451,34 @@ export class BatchJobs {
     const row = this.db.prepare('SELECT data FROM jobs WHERE idem=?').get(key);
     return row ? JSON.parse(row.data) : null;
   }
+  markOutreachJobChanged(id) {
+    this.outreachChanges?.add(id);
+  }
   outreachJobs() {
-    return (this.outreachSnapshot ??= this.db
-      .prepare(
-        `SELECT json_object(
-          'id',id,'input',json_object('auto_follow_up',data -> '$.input.auto_follow_up'),
-          'autoFirstTouchCancelled',data -> '$.autoFirstTouchCancelled',
-          'autoFirstTouchPaused',data -> '$.autoFirstTouchPaused',
-          'manualPaused',data -> '$.manualPaused','sourcePause',data -> '$.sourcePause',
-          'outreachGeneration',data -> '$.outreachGeneration','scheduleId',data -> '$.scheduleId',
-          'scope',data -> '$.scope','createdAt',data -> '$.createdAt',
-          'customerIds',json((SELECT json_group_array(value ->> '$.record_id')
-            FROM json_each(jobs.data, '$.rows') WHERE value ->> '$.stored'=1
-            AND COALESCE(value ->> '$.record_id','') <> ''))
-        ) AS data FROM jobs WHERE json_extract(data,'$.input.auto_first_touch')=1 ORDER BY rowid`,
-      )
-      .all()
-      .map((row) => JSON.parse(row.data)));
+    if (!this.outreachRows) {
+      const read = this.db.prepare(`${firstTouchProjection} WHERE ${firstTouchAuthorized}`);
+      read.setReadBigInts(true);
+      this.outreachRows = new Map(
+        read.all().map(({ id, rowid, data }) => [id, { rowid, job: JSON.parse(data) }]),
+      );
+      this.outreachChanges = new Set();
+    } else {
+      if (!this.outreachChanges.size) return this.outreachSnapshot;
+      const read = this.db.prepare(
+        `${firstTouchProjection} WHERE id=? AND ${firstTouchAuthorized}`,
+      );
+      read.setReadBigInts(true);
+      for (const id of this.outreachChanges) {
+        const row = read.get(id);
+        if (row) this.outreachRows.set(id, { rowid: row.rowid, job: JSON.parse(row.data) });
+        else this.outreachRows.delete(id);
+      }
+      this.outreachChanges.clear();
+    }
+    this.outreachSnapshot = [...this.outreachRows.values()]
+      .sort((a, b) => (a.rowid < b.rowid ? -1 : 1))
+      .map(({ job }) => job);
+    return this.outreachSnapshot;
   }
   controlOutreach(
     id,
@@ -591,7 +610,7 @@ export class BatchJobs {
     };
     if (executionVersion) job.batch = nextBatch(job);
     this.db.prepare('INSERT INTO jobs VALUES(?,?,?,?)').run(job.id, key, hash, JSON.stringify(job));
-    if (input.auto_first_touch) this.outreachSnapshot = null;
+    if (input.auto_first_touch) this.markOutreachJobChanged(job.id);
     this.kick(job.id);
     if (input.auto_first_touch) this.onOutreachChange();
     return job;

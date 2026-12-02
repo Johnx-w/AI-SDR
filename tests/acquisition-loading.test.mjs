@@ -32,6 +32,62 @@ test('自动首发投影以数组读回已确认客户，不携带运行正文',
   assert.equal(summary.rows, undefined);
 });
 
+test('恢复期间只刷新变动的首发来源，保留其他来源和原顺序', (t) => {
+  const manager = new BatchJobs({ schedule: false });
+  t.after(() => manager.close());
+  const original = manager.db.prepare.bind(manager.db);
+  let scans = 0;
+  t.mock.method(manager.db, 'prepare', (sql) => {
+    const statement = original(sql);
+    if (sql.includes('json_group_array')) {
+      const all = statement.all.bind(statement);
+      t.mock.method(statement, 'all', (...args) => {
+        scans++;
+        return all(...args);
+      });
+    }
+    return statement;
+  });
+  const insert = manager.db.prepare('INSERT INTO jobs VALUES(?,?,?,?)');
+  for (const [id, country, enabled] of [
+    ['source-a', 'Canada', true],
+    ['source-b', 'Japan', true],
+    ['control', 'Australia', false],
+  ])
+    insert.run(
+      id,
+      id,
+      'fixture',
+      JSON.stringify({
+        id,
+        input: { country, auto_first_touch: enabled },
+        rows: [{ stored: true, record_id: id }],
+      }),
+    );
+  const read = () => manager.outreachJobs().map(({ id, customerIds }) => [id, customerIds]);
+  assert.deepEqual(read(), [
+    ['source-a', ['source-a']],
+    ['source-b', ['source-b']],
+  ]);
+  const first = manager.get('source-a');
+  first.rows.push({ stored: true, record_id: 'read-back' });
+  manager.save(first);
+  assert.deepEqual(read(), [
+    ['source-a', ['source-a', 'read-back']],
+    ['source-b', ['source-b']],
+  ]);
+  first.input.auto_first_touch = false;
+  manager.save(first, { outreachControl: true });
+  assert.deepEqual(read(), [['source-b', ['source-b']]]);
+  first.input.auto_first_touch = true;
+  manager.save(first, { outreachControl: true });
+  assert.deepEqual(read(), [
+    ['source-a', ['source-a', 'read-back']],
+    ['source-b', ['source-b']],
+  ]);
+  assert.equal(scans, 1);
+});
+
 test('维护与自动恢复筛掉无需读取正文的历史和人工暂停轮次', async (t) => {
   const manager = new BatchJobs({ scope: 'fixture', schedule: false });
   t.after(() => manager.close());

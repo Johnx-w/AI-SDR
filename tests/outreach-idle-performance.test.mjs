@@ -6,6 +6,30 @@ import { saveSequencePolicy } from '../server/outreach-sequence-policy.mjs';
 import { defaultTemplate } from '../src/domain/sequence-email.mjs';
 import { outreachProductScope } from '../server/outreach-content.mjs';
 
+test('同步两个首发来源只读取一次当前发件邮箱和产品', async (t) => {
+  const mailboxes = { list: () => [] };
+  const service = new OutreachService({
+    mailboxes,
+    acquisitionSources: () => [
+      { jobId: 'first', scope: 'local', status: 'active', customerIds: ['north'] },
+      { jobId: 'second', scope: 'local', status: 'paused', customerIds: ['south'] },
+      { jobId: 'control', scope: 'other', status: 'active', customerIds: ['other'] },
+    ],
+  });
+  t.after(() => service.close());
+  const readMailboxes = t.mock.method(mailboxes, 'list');
+  const readProducts = t.mock.method(service, 'salesProducts');
+  service.syncAcquisition();
+  assert.deepEqual(service.campaign('acquisition-first').customerIds, ['north']);
+  assert.deepEqual(service.campaign('acquisition-second').customerIds, ['south']);
+  assert.equal(
+    service.campaigns().some(({ id }) => id === 'acquisition-control'),
+    false,
+  );
+  assert.equal(readMailboxes.mock.callCount(), 1);
+  assert.equal(readProducts.mock.callCount(), 1);
+});
+
 test('idle outreach ticks count history without loading historical message bodies', async () => {
   const service = new OutreachService({ mailboxes: { list: () => [] } });
   const now = new Date().toISOString();

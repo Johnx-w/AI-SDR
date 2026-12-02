@@ -661,11 +661,28 @@ export class OutreachService {
   }
   syncAcquisition() {
     if (this.closed) return;
-    const sources = this.acquisitionSources();
+    const scope = this.getScope();
+    const sources = this.acquisitionSources().filter((source) => source.scope === scope);
     if (!sources.length) return;
     const campaigns = new Map(this.campaigns().map((campaign) => [campaign.id, campaign]));
+    const boxes = this.mailboxes
+      .list()
+      .filter(
+        (box) =>
+          box.configured &&
+          !box.paused &&
+          box.smtpStatus === 'connected' &&
+          box.signature?.trim() &&
+          box.displayName?.trim(),
+      );
+    const products = this.salesProducts().filter(
+      (product) =>
+        product.status === 'approved' && boxes.some((box) => box.productIds?.includes(product.id)),
+    );
+    const mailboxIds = boxes.map((box) => box.id);
+    const productIds = products.map((product) => product.id);
+    const productScopes = products.map(outreachProductScope);
     for (const source of sources) {
-      if (source.scope !== this.getScope()) continue;
       const id = `acquisition-${source.jobId}${source.generation ? `-g${source.generation}` : ''}`;
       const prior = campaigns.get(id);
       if (prior?.deleteRequestedAt) continue;
@@ -690,25 +707,10 @@ export class OutreachService {
         lastError: '',
         sendWindow: null,
       };
-      const boxes = this.mailboxes
-        .list()
-        .filter(
-          (box) =>
-            box.configured &&
-            !box.paused &&
-            box.smtpStatus === 'connected' &&
-            box.signature?.trim() &&
-            box.displayName?.trim(),
-        );
-      const products = this.salesProducts().filter(
-        (product) =>
-          product.status === 'approved' &&
-          boxes.some((box) => box.productIds?.includes(product.id)),
-      );
       const configuration = {
-        mailboxIds: boxes.map((box) => box.id),
-        filters: { ...campaign.filters, products: products.map((product) => product.id) },
-        productScopes: products.map(outreachProductScope),
+        mailboxIds,
+        filters: { ...campaign.filters, products: productIds },
+        productScopes,
       };
       const acquisitionSource = {
         jobId: source.jobId,

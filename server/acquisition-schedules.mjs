@@ -61,8 +61,8 @@ export class AcquisitionSchedules {
           manager.db
             .prepare('UPDATE jobs SET data=? WHERE id=?')
             .run(JSON.stringify(current), job.id);
+          manager.markOutreachJobChanged(job.id);
         }
-        manager.outreachSnapshot = null;
       }
       const stored = this.db.prepare('SELECT data FROM schedules WHERE id=?').get(plan.id);
       const latest = stored && JSON.parse(stored.data);
