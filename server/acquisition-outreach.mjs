@@ -1,3 +1,14 @@
+const firstTouchDate = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+  hour12: false,
+});
+
 // Only read-back-confirmed records belong to automatic first outreach.
 export function acquisitionOutreachSources(jobs, plans) {
   const schedules = new Map(plans.list().map((plan) => [plan.id, plan]));
@@ -10,6 +21,7 @@ export function acquisitionOutreachSources(jobs, plans) {
       (job.manualPaused && (!job.scheduleId || job.sourcePause?.outreachPlanId)) ||
       (plan && (plan.status === 'paused' || !plan.input.auto_first_touch));
     const superseded = plan?.lastJobId && plan.lastJobId !== job.id;
+    const created = new Date(job.createdAt);
     const status = cancelled
       ? 'cancelled'
       : superseded
@@ -23,7 +35,7 @@ export function acquisitionOutreachSources(jobs, plans) {
       followUpEnabled: Boolean((plan?.input || job.input).auto_follow_up),
       scheduleId: job.scheduleId ?? undefined,
       scope: job.scope,
-      name: `${plan?.name || '立即获客'} · ${new Date(job.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} · 自动首发`,
+      name: `${plan?.name || '立即获客'} · ${Number.isNaN(created.getTime()) ? created.toString() : firstTouchDate.format(created)} · 自动首发`,
       status,
       followUpsAllowed: !cancelled && !paused,
       roundId: job.id,

@@ -228,16 +228,30 @@ export class OutreachFollowUps {
       .exec(`CREATE TABLE IF NOT EXISTS outreach_followups(id TEXT PRIMARY KEY,state TEXT NOT NULL,data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS outreach_followups_state ON outreach_followups(state);
       CREATE INDEX IF NOT EXISTS outreach_followups_mailbox ON outreach_followups(state,json_extract(data,'$.mailboxId'));`);
-    for (const item of this.all().filter((r) => r.status === 'sending'))
-      this.put({ ...item, status: 'unknown', reason: '发送时服务中断，需核对原邮箱，不自动重发' }, [
-        'sending',
-      ]);
+    for (const { data } of service.db
+      .prepare("SELECT data FROM outreach_followups WHERE state='sending'")
+      .all()) {
+      const item = JSON.parse(data);
+      if (item.status === 'sending')
+        this.put(
+          { ...item, status: 'unknown', reason: '发送时服务中断，需核对原邮箱，不自动重发' },
+          ['sending'],
+        );
+    }
   }
   all() {
     return this.service.db
       .prepare('SELECT data FROM outreach_followups')
       .all()
       .map((r) => JSON.parse(r.data));
+  }
+  deliveryActivity() {
+    return this.service.db
+      .prepare(
+        `SELECT id, data->>'status' AS status,data->>'mailboxId' AS mailboxId,
+      data->>'sentAt' AS sentAt,data->>'attemptedAt' AS attemptedAt,data->>'createdAt' AS createdAt FROM outreach_followups`,
+      )
+      .all();
   }
   pending() {
     return this.service.db
@@ -491,19 +505,39 @@ export class OutreachFollowUps {
   }
   async tick() {
     const s = this.service;
-    if (s.isMaintaining()) return;
-    // Retry task projection without scanning mail content or resending a completed action.
-    if (this.recordTask)
-      for (const { data } of s.db
-        .prepare(
-          "SELECT data FROM outreach_followups WHERE json_extract(data,'$.mirroredAt') IS NULL",
-        )
-        .all())
-        await this.mirror(JSON.parse(data));
-    for (const [index, queued] of this.pending().entries()) {
+    if (s.closed || s.isMaintaining()) return;
+    // Page source rows so gaps between unmirrored actions still allow requests to run.
+    if (this.recordTask) {
+      const lastRow = s.db
+        .prepare('SELECT max(rowid) AS rowid FROM outreach_followups')
+        .get().rowid;
+      const nextBatch = s.db.prepare(
+        `SELECT rowid,id,json_extract(data,'$.mirroredAt') IS NULL AS needsMirror
+         FROM outreach_followups WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT 16`,
+      );
+      let cursor = 0;
+      while (cursor < lastRow) {
+        if (s.closed || s.isMaintaining()) return;
+        const rows = nextBatch.all(cursor, lastRow);
+        if (!rows.length) break;
+        for (const { id, needsMirror } of rows) {
+          if (s.closed || s.isMaintaining()) return;
+          if (needsMirror) await this.mirror(this.get(id));
+        }
+        cursor = rows.at(-1).rowid;
+        if (cursor < lastRow) await setImmediate();
+      }
+    }
+    if (s.closed || s.isMaintaining()) return;
+    const pending = s.db
+      .prepare(
+        "SELECT id FROM outreach_followups WHERE state='pending' ORDER BY json_extract(data,'$.dueAt')",
+      )
+      .all();
+    for (const [index, { id }] of pending.entries()) {
       if (index && index % 16 === 0) await setImmediate();
       if (s.closed || s.isMaintaining()) return;
-      const item = this.get(queued.id);
+      const item = this.get(id);
       if (item?.status !== 'pending') continue;
       const c = s.campaign(item.campaignId);
       if (!c.followUpEnabled || c.deleteRequestedAt || c.status === 'cancelled') {

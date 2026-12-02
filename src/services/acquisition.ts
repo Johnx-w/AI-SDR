@@ -32,6 +32,7 @@ export type ExecutionRecordsPage = {
   pageSize: number;
   selectedFound: boolean;
 };
+export type ActiveAcquisitionJob = { id: string; country: string };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/v1/acquisition${path}`, {
@@ -179,7 +180,11 @@ export const acquisitionApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sourceControlRevision }),
     }),
-  jobs: () => list<{ jobs: AcquisitionJob[] }>('jobs'),
+  activeJobs: async () => {
+    const data = await request<{ jobs: ActiveAcquisitionJob[] }>('/jobs?view=active');
+    if (!Array.isArray(data?.jobs)) throw new Error('服务返回的列表格式不正确，请重试');
+    return data;
+  },
   executionRecords: async (pages: ExecutionRecordPages, job: string, signal: AbortSignal) => {
     const params = new URLSearchParams({ view: 'records' });
     for (const [group, page] of Object.entries(pages)) params.set(group, String(page));

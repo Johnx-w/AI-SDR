@@ -25,6 +25,26 @@ const lead = (overrides = {}) => ({
   assessment: { evidenceReason: '主营产品：卷帘\nFULL_ASSESSMENT' },
   ...overrides,
 });
+test('按客户编号读取档案时保留库内顺序和归属，缺失编号不返回其他客户', async () => {
+  const library = new LeadLibrary({ scope: 'current' });
+  try {
+    const first = lead({ id: 'north', name: 'North', fields: { source: 'north' } });
+    const second = lead({ id: 'south', name: 'South', fields: { source: 'south' } });
+    library.upsert(first);
+    library.upsert(second);
+    library.db
+      .prepare('INSERT INTO lead_library_customers VALUES(?,?,?,?,?,?)')
+      .run('other', 'outside', 0, '{}', JSON.stringify(lead({ id: 'outside' })), 'old');
+    assert.deepEqual(await library.detailsForIds(['south', 'outside', 'north', 'north']), [
+      first,
+      second,
+    ]);
+    assert.deepEqual(await library.detailsForIds(['missing']), []);
+    assert.deepEqual(await library.detailsForIds([]), []);
+  } finally {
+    library.close();
+  }
+});
 test('summary omits full dossiers while preserving rating and contact indicators', () => {
   const summary = summarizeLead(
     lead({

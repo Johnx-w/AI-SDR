@@ -435,7 +435,7 @@ test('旧scope的pending读超时后不能污染新scope缓存', async () => {
   assert(stale.priority.some((row) => row.customerId === 'current'));
 });
 
-test('新增账本隔离客户表、忽略存量，统计不受最近100条任务限制', () => {
+test('新增账本隔离客户表、忽略存量，总览读取让出请求且不受最近100轮限制', async () => {
   const manager = new BatchJobs({ scope: 'current', schedule: false });
   try {
     for (let n = 0; n < 105; n++)
@@ -489,9 +489,20 @@ test('新增账本隔离客户表、忽略存量，统计不受最近100条任�
         'hash',
         JSON.stringify({ id: 'unknown', status: 'completed' }),
       );
-    const snapshot = manager.overview();
+    let finished = false;
+    const reading = Promise.resolve(manager.overview()).then((snapshot) => {
+      finished = true;
+      return snapshot;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(finished, false);
+    const snapshot = await reading;
     assert.equal(manager.list().length, 100);
     assert.equal(snapshot.jobs.length, 105);
+    assert.deepEqual(
+      snapshot.jobs.slice(0, 2).map(({ id }) => id),
+      ['job-104', 'job-103'],
+    );
     assert.equal(snapshot.captures.length, 1);
     assert.equal(snapshot.captures[0].customerId, 'new-one');
     assert.equal(

@@ -29,15 +29,33 @@ const job = (id, status = 'completed') => ({
   searchStats: [{ query: 'plantation shutters Australia', status: 'completed' }],
 });
 
-test('T7 只读取当前 Base 作用域的全部执行，不受页面最近 100 条限制', () => {
+test('T7 和 T11 逐轮读取当前 Base，保留报表字段并让出请求', async () => {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec('CREATE TABLE jobs(id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     const insert = db.prepare('INSERT INTO jobs VALUES(?,?)');
-    for (let i = 0; i < 102; i++) insert.run(`job-${i}`, JSON.stringify(job(`job-${i}`)));
+    const first = job('job-0');
+    const second = job('job-1', 'partial');
+    insert.run(first.id, JSON.stringify({ ...first, rows: [{ evidence: '历史正文' }] }));
+    insert.run(second.id, JSON.stringify(second));
+    for (let i = 2; i < 102; i++) insert.run(`job-${i}`, JSON.stringify(job(`job-${i}`)));
     insert.run('other', JSON.stringify({ ...job('other'), scope: 'other-base' }));
-    assert.equal(acquisitionJobs(db, 'test').length, 102);
-    assert(!acquisitionJobs(db, 'test').some((item) => item.id === 'other'));
+    let finished = false;
+    const reading = Promise.resolve(acquisitionJobs(db, 'test')).then((jobs) => {
+      finished = true;
+      return jobs;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(finished, false);
+    const jobs = await reading;
+    assert.equal(jobs.length, 102);
+    assert(!jobs.some((item) => item.id === 'other'));
+    assert.doesNotMatch(JSON.stringify(jobs), /历史正文/);
+    assert.deepEqual(
+      jobs.slice(0, 2).map((value) => taskRow(value)),
+      [taskRow(first), taskRow(second)],
+    );
+    assert.deepEqual(jobs.slice(0, 2).map(keywordRow), [keywordRow(first), keywordRow(second)]);
   } finally {
     db.close();
   }

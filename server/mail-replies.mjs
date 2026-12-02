@@ -72,7 +72,14 @@ export class MailReplies {
       CREATE INDEX IF NOT EXISTS mail_reply_operations_conversation
         ON mail_reply_operations(conversation_id);
     `);
-    for (const row of db.prepare('SELECT * FROM mail_reply_operations').all()) {
+    for (const row of db
+      .prepare(
+        `SELECT data FROM mail_reply_operations
+        WHERE json_extract(data,'$.status')='sending'
+        OR json_extract(data,'$.archiveStatus')='saving'
+        OR json_extract(data,'$.recordStatus')='recording'`,
+      )
+      .all()) {
       const operation = JSON.parse(row.data);
       let changed = false;
       if (operation.status === 'sending') {

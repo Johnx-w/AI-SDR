@@ -206,6 +206,24 @@ export class CustomerBusiness {
       customerContexts: this.contexts(),
     };
   }
+  outreachContactFacts() {
+    return {
+      conversations: this.db
+        .prepare(
+          `SELECT data->>'customerId' AS customerId,
+        data->>'ownership' AS ownership,data->>'status' AS status
+        FROM customer_business_entities WHERE scope=? AND kind='conversations'`,
+        )
+        .all(this.scope),
+      messages: this.db
+        .prepare(
+          `SELECT data->>'customerId' AS customerId,data->>'deliveryStatus' AS deliveryStatus
+        FROM customer_business_entities WHERE scope=? AND kind='messages'`,
+        )
+        .all(this.scope),
+      customerContexts: this.contexts(),
+    };
+  }
   development(customerId) {
     const { revision } = this.db
       .prepare("SELECT total_changes() || ':' || data_version AS revision FROM pragma_data_version")

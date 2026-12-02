@@ -112,6 +112,27 @@ test('执行记录按状态独立分页，旧轮次可直达且列表仅读摘�
     assert.equal((await get('&running=-1&paused=2.5&history=99')).groups.history.page, 11);
     assert.equal((await get('&job=missing')).selectedFound, false);
     assert.equal((await (await fetch(url + '/done-1')).json()).rows[0].evidence.length, 16384);
+    const active = await (await fetch(url + '?view=active')).json();
+    assert.equal(active.jobs.length, 24);
+    assert.deepEqual(
+      active.jobs.find(({ country }) => country === 'active-12'),
+      {
+        id: 'active-12',
+        country: 'active-12',
+      },
+    );
+    assert.deepEqual(
+      active.jobs.find(({ country }) => country === 'paused-1'),
+      {
+        id: 'paused-1',
+        country: 'paused-1',
+      },
+    );
+    assert.equal(
+      active.jobs.some(({ country }) => country === 'done-1'),
+      false,
+    );
+    assert.doesNotMatch(JSON.stringify(active), /证据|详情搜索词|"rows"/);
     assert.equal(externalCalls, 0);
   } finally {
     await app.shutdown();

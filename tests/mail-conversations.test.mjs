@@ -310,6 +310,94 @@ test('accepted delivery backfill is incremental across reads, new sends, and res
   assert.equal(writes(), afterBackfill);
 });
 
+test('后台分批导入已接受首封和跟进，仅导入匹配的发件邮箱', async (t) => {
+  let maintaining = false;
+  const recorded = [];
+  const { service, inbox, boxes } = harness(t, {
+    isMaintaining: () => maintaining,
+    recordCommunication: async ({ messages }) =>
+      recorded.push(...messages.filter((message) => message.source === 'outreach')),
+  });
+  const delivery = (id, box, extra = {}) => ({
+    id,
+    campaignId: 'campaign',
+    mailboxId: box.id,
+    from: ' ' + box.email.toUpperCase() + ' ',
+    to: id + '@buyer.example',
+    subject: id,
+    bodyText: 'Original body for ' + id,
+    status: 'accepted',
+    messageId: '<' + id + '@brand.example>',
+    sentAt: at,
+    ...extra,
+  });
+  const expected = Array.from({ length: 33 }, (_, index) => delivery('first-' + index, boxes[0]));
+  expected.push(delivery('second-mailbox', boxes[1]));
+  const followUp = delivery('follow-up', boxes[1]);
+  const rejected = [
+    delivery('retired-mailbox', { id: 'retired', email: 'retired@brand.example' }),
+    delivery('wrong-sender', boxes[0], { from: boxes[1].email }),
+  ];
+  for (const item of [...expected, ...rejected]) service.putDelivery(item);
+  service.db
+    .prepare('INSERT INTO outreach_followups VALUES (?, ?, ?)')
+    .run(followUp.id, followUp.status, JSON.stringify(followUp));
+
+  const importedIds = () =>
+    service.db
+      .prepare('SELECT delivery_id FROM mailbox_imported_deliveries ORDER BY delivery_id')
+      .all()
+      .map((row) => row.delivery_id);
+  let duringImport;
+  const batches = t.mock.method(inbox, 'importDeliveryBatch');
+  const putMessage = inbox.putMessage.bind(inbox);
+  t.mock.method(inbox, 'putMessage', (...args) => {
+    duringImport ??= new Promise((resolve) =>
+      setImmediate(() => {
+        maintaining = true;
+        resolve(importedIds().length);
+      }),
+    );
+    return putMessage(...args);
+  });
+  await inbox.sync();
+  const countAtFirstYield = await duringImport;
+  assert(
+    countAtFirstYield > 0 && countAtFirstYield < expected.length + 1,
+    '后台导入批次之间需要让出事件循环',
+  );
+  assert.equal(importedIds().length, countAtFirstYield);
+  assert.deepEqual(recorded, []);
+  maintaining = false;
+  await inbox.sync();
+  const all = [...expected, followUp];
+  assert.deepEqual(importedIds(), all.map((item) => item.id).sort());
+  assert(batches.mock.calls.every(({ arguments: [items] }) => items.length <= 16));
+  assert.deepEqual(
+    batches.mock.calls.flatMap(({ arguments: [items] }) => items.map((item) => item.id)).sort(),
+    importedIds(),
+  );
+  assert.deepEqual(
+    recorded.map((message) => message.messageId).sort(),
+    all.map((item) => item.messageId).sort(),
+  );
+  for (const box of boxes) {
+    const inboxItems = inbox.list({ mailboxId: box.id, pageSize: 100 }).items;
+    const expectedForBox = all.filter((item) => item.mailboxId === box.id);
+    assert.deepEqual(
+      inboxItems.map((item) => item.subject).sort(),
+      expectedForBox.map((item) => item.subject).sort(),
+    );
+    const body = inbox.detail(inboxItems[0].id).messages[0].bodyText;
+    assert.equal(
+      body,
+      expectedForBox.find((item) => item.subject === inboxItems[0].subject).bodyText,
+    );
+  }
+  await inbox.sync();
+  assert.deepEqual(importedIds(), all.map((item) => item.id).sort());
+});
+
 test('one list reads the customer snapshot once for unmatched conversations', (t) => {
   let reads = 0;
   const h = harness(t, {
