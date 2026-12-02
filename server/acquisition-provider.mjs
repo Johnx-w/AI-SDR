@@ -75,6 +75,7 @@ export function createAcquisitionProvider({
         ...options,
         isMaintaining: () => isMaintaining() || options?.isMaintaining?.() === true,
       }),
+    originalCandidateUrl: (id) => (id && service().store?.get(id)?.input?.item?.source_url) || null,
     reviewEvidence: (id) => {
       const operation = id ? service().store?.get(id) : null;
       const research = operation?.research || {};

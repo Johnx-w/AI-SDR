@@ -86,11 +86,11 @@ test('AI 研究前预筛：与目标产品无关的官网直接排除，不调�
   }
 });
 
-test('AI 研究后审计：国家与目标市场不符时拒绝入库', async () => {
+test('官网明确声明不向目标市场供货时拒绝入库', async () => {
   const evidence = (value, quote) => ({ value, quote, source_url: site });
   const f = fixture({
       pageText:
-        'Ziptrak dealer centre for outdoor zip screens and folding arm awnings in Auckland, New Zealand.',
+        'Ziptrak dealer centre for outdoor zip screens and folding arm awnings in Auckland, New Zealand. We do not ship to Australia.',
       modelData: {
         company_name: evidence('Auckland Screens', 'Ziptrak dealer centre'),
         actual_country: evidence('New Zealand', 'Auckland, New Zealand'),
@@ -103,6 +103,7 @@ test('AI 研究后审计：国家与目标市场不符时拒绝入库', async ()
         profile_tags: [evidence('dealer', 'dealer centre')],
         address: null,
         service_areas: [],
+        excluded_service_areas: [evidence('Australia', 'We do not ship to Australia.')],
       },
     }),
     svc = f.make();
@@ -112,7 +113,7 @@ test('AI 研究后审计：国家与目标市场不符时拒绝入库', async ()
       operation_id: 'relevance-audit-01',
     });
     assert.equal(output.新增, 0);
-    assert.ok(JSON.stringify(output).includes('国家与目标市场不符'));
+    assert.ok(JSON.stringify(output).includes('明确不服务本次目标市场'));
     assert.equal(
       f.calls.some((c) => c.method === 'POST' && c.url.includes('client_token=')),
       false,

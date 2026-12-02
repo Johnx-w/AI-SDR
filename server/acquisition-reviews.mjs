@@ -3,8 +3,52 @@ import { domainKey } from './website-identity.mjs';
 import { websiteScope } from './website-metadata.mjs';
 import { canonicalJson } from './research-reuse.mjs';
 
+import { verificationUrlKey } from './acquisition-subject.mjs';
+import { hasUsableResearchText, humanVerificationPage } from './research-pages.mjs';
+
 const fail = (message) => Object.assign(new Error(message), { status: 409 });
 const invalid = (message) => Object.assign(new Error(message), { status: 400 });
+
+export function challengeUrl(source, attempts = []) {
+  const site = websiteScope(source);
+  if (!site) return null;
+  const blocked = attempts.filter(
+    (a) =>
+      (a.failure_reason === 'human_verification' || a.http_status === 403) &&
+      websiteScope(a.requested_url)?.domain === site.domain,
+  );
+  return (
+    blocked.find((a) => verificationUrlKey(a.requested_url) === verificationUrlKey(source))
+      ?.requested_url ||
+    blocked[0]?.requested_url ||
+    null
+  );
+}
+
+export function reviewBrowserPage(body, row) {
+  if (body.browser_page === undefined) return undefined;
+  const challenged = row.verification_url || challengeUrl(row.source_url, row.collection_attempts);
+  if (!challenged) throw invalid('原记录未遇到网页验证');
+  const { text, url } = body.browser_page || {};
+  const site = websiteScope(row.source_url),
+    final = websiteScope(url);
+  if (
+    !site ||
+    !final ||
+    site.domain !== final.domain ||
+    body.source_url !== row.source_url ||
+    body.decision ||
+    typeof text !== 'string' ||
+    text.length > 50000 ||
+    text.trim().length < 40 ||
+    humanVerificationPage(text) ||
+    !hasUsableResearchText(text)
+  )
+    throw invalid('验证尚未完成或官网正文无法读取，请保留待办后重试');
+  if (verificationUrlKey(challenged) !== verificationUrlKey(final.url))
+    throw invalid('验证后的页面与原候选路径不一致');
+  return { url: final.url, requested_url: challenged, text: text.trim() };
+}
 
 export function acquisitionReviewSubmission(body, website) {
   const actor = typeof body.actor === 'string' ? body.actor.trim() : '';
@@ -120,6 +164,7 @@ export class AcquisitionReviews {
     if (existing) {
       if (
         existing.source_url !== sourceUrl ||
+        (submission.page_hash && existing.page_hash !== submission.page_hash) ||
         (existing.actor !== undefined && existing.actor !== (submission.actor || '未署名')) ||
         canonicalJson(existing.decision || null) !== canonicalJson(submission.decision || null)
       )
@@ -138,6 +183,7 @@ export class AcquisitionReviews {
     const now = new Date().toISOString();
     return this.save(jobId, index, {
       key,
+      ...(submission.page_hash ? { page_hash: submission.page_hash } : {}),
       source_url: sourceUrl,
       original_source_url: originalSourceUrl || null,
       actor: submission.actor || '未署名',
@@ -146,6 +192,30 @@ export class AcquisitionReviews {
       status: 'pending',
       submitted_at: now,
       updated_at: now,
+    });
+  }
+  browserFailure(jobId, index, row, failure) {
+    const reasons = {
+      closed: '验证页已关闭，尚未取得官网正文',
+      timeout: '等待超时，验证仍未完成或正文仍不可读',
+      unreadable: '项目浏览器无法读取官网页面',
+      address: '官网地址未解析到公网',
+      redirect: '官网跳转到了其他地址，尚未核实原候选',
+    };
+    if (
+      !Object.hasOwn(reasons, failure) ||
+      !(row.verification_url || challengeUrl(row.source_url, row.collection_attempts))
+    )
+      throw invalid('网页验证结果无效');
+    const prior = this.get(jobId, index);
+    if (prior && !['review', 'failed'].includes(prior.status)) return prior;
+    return this.save(jobId, index, {
+      source_url: row.source_url,
+      status: 'review',
+      verification_url:
+        row.verification_url || challengeUrl(row.source_url, row.collection_attempts),
+      reason: reasons[failure],
+      updated_at: new Date().toISOString(),
     });
   }
   dismiss(jobId, index, sourceUrl) {
@@ -176,14 +246,19 @@ export class AcquisitionReviews {
           ? 'updated'
           : output?.skipped_existing_count > 0 || output?.outcome === 'no_new_candidates'
             ? 'duplicate'
-            : output?.outcome === 'review' || output?.research?.review_required
-              ? 'review'
-              : 'failed';
+            : output?.outcome === 'rejected'
+              ? 'rejected'
+              : output?.outcome === 'review' || output?.research?.review_required
+                ? 'review'
+                : 'failed';
     const now = new Date().toISOString();
     return this.save(jobId, index, {
       ...prior,
       status,
       record_id: row?.record_id || null,
+      ...(status === 'review' && {
+        verification_url: challengeUrl(prior.source_url, output?.collection_attempts),
+      }),
       reason: output?.reason || '',
       ...(row?.capture?.mode === 'manual' &&
       row.capture.operation_id === prior.operation_id &&

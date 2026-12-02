@@ -2819,7 +2819,7 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
   });
 });
 
-test('到期的全部市场计划收录美国和澳大利亚窗饰商，排除目录外和待核实企业', async (t) => {
+test('到期计划按主营收录跨境窗饰商，保留实际所在地与未知国家', async (t) => {
   t.mock.timers.enable({
     apis: ['Date', 'setInterval'],
     now: Date.parse('2030-01-01T08:59:50+08:00'),
@@ -2870,13 +2870,13 @@ test('到期的全部市场计划收录美国和澳大利亚窗饰商，排除�
     [
       'worldwide',
       'Asia/Shanghai',
-      ['Australia', 'United States'],
+      ['Australia', 'China', 'China', 'France', 'United States', '待核实', '待核实'],
       '"zip screens" supplier United States',
     ],
     [
       'United States',
       'America/New_York',
-      ['United States', '待核实'],
+      ['Australia', 'China', 'China', 'France', 'United States', '待核实', '待核实'],
       '"zip screens" supplier United States',
     ],
   ];
@@ -2975,7 +2975,7 @@ test('到期的全部市场计划收录美国和澳大利亚窗饰商，排除�
           country,
           product: 'zip screens',
           query_mode: 'auto',
-          target_count: country === 'worldwide' ? 203 : 3,
+          target_count: country === 'worldwide' ? 203 : 10,
         },
         timing: { repeat: 'once', startDate: '2030-01-01', times: ['09:00'], timezone },
       });
@@ -3007,7 +3007,7 @@ test('到期的全部市场计划收录美国和澳大利亚窗饰商，排除�
       assert.equal(job.status, 'partial', JSON.stringify(job.rows));
       assert.equal(job.input.country, country);
       assert.equal(job.reason, 'exhausted');
-      assert.equal(job.remainingTarget, country === 'worldwide' ? 201 : 1);
+      assert.equal(job.remainingTarget, (country === 'worldwide' ? 203 : 10) - 7);
       assert.equal(job.admissionVersion, 'website-admission-v1');
       assert.equal(job.inserted, expected.length, JSON.stringify(job.rows));
       assert.equal(job.searchStats[0].query, firstQuery);
@@ -3018,28 +3018,24 @@ test('到期的全部市场计划收录美国和澳大利亚窗饰商，排除�
         for (const region of ['shenzhen', 'lyon', 'unlocated'])
           assert.equal(
             job.rows.find(({ source_url }) => source_url.includes(region)).result,
-            region === 'unlocated' ? 'review' : 'rejected',
+            'inserted',
           );
         assert.ok(queries.every((query) => !/worldwide|所有国家/i.test(query)));
       }
       assert.equal(
         job.rows.find(({ source_url }) => source_url.includes('conflicting')).result,
-        'review',
+        'inserted',
       );
       assert.equal(
         job.rows.find(({ source_url }) => source_url.includes('china-address')).result,
-        'rejected',
+        'inserted',
       );
       const { leads } = await request(archivePath);
       assert.deepEqual(leads.map((lead) => lead.market).sort(), expected);
       assert.deepEqual(
         leads.map(({ name, website }) => [name, website]).sort(),
         [...fixtures]
-          .filter(
-            ([, item]) =>
-              (item.name !== 'conflicting Window Supply' && expected.includes(item.country)) ||
-              (country === 'United States' && item.name === 'unlocated Window Supply'),
-          )
+          .filter(([, item]) => item.name !== 'Coast Tours')
           .map(([url, { name }]) => [name, url])
           .sort(),
       );
@@ -5717,7 +5713,7 @@ test('官网公开存档沿用自动准入和写入，保留未知国家并拦�
     ['North Archive Shades', 'commercial', 'United States', true],
     ['South Archive Shades', 'shipping', null, true],
     ['Household Only Shades', 'residential', null, false],
-    ['Foreign Archive Shades', 'commercial', 'Canada', false],
+    ['Foreign Archive Shades', 'commercial', 'Canada', true],
     ['Stale Archive Shades', 'stale', null, false],
     ['Redirect Archive Shades', 'offsite', null, false],
   ]) {

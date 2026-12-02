@@ -18,6 +18,7 @@ const fixedReasons = new Set([
   '官网主体不是经营企业',
   '官网产品与本次目标不相关',
   '官网所在国家与目标市场不符',
+  '官网明确不服务本次目标市场',
   '官网客户类型与本次筛选不符',
   '官网业务画像与本次筛选不符',
   '官网经营资格与本次目标不符',
@@ -39,7 +40,10 @@ function fixedReason(operation) {
   const research = operation.research || operation.output?.research || {};
   if (research.entity_type === 'individual') return '官网主体不是经营企业';
   if (research.product_match === 'not_matched') return '官网产品与本次目标不相关';
-  if (research.country_match === 'not_matched') return '官网所在国家与目标市场不符';
+  if (research.country_match === 'not_matched')
+    return operation.output?.reason === '官网明确不服务本次目标市场'
+      ? operation.output.reason
+      : '官网所在国家与目标市场不符';
   if (research.customer_type_match === 'not_matched') return '官网客户类型与本次筛选不符';
   if (research.profile_match === 'not_matched') return '官网业务画像与本次筛选不符';
   if (research.eligibility?.status === 'rejected') return '官网经营资格与本次目标不符';

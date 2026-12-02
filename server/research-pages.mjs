@@ -4,6 +4,10 @@ export function researchPageText(content, limit = 16000) {
   let text = String(content || '')
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<(script|style|svg)(?=[\s>])[^>]*(?<!\/)>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/(<a\b[^>]*>)\s*<img\b([^>]*)>\s*(<\/a>)/gi, (tag, open, attrs, close) => {
+      const alt = /\salt\s*=\s*(["'])([^<>]{1,180}?)\1/i.exec(attrs);
+      return alt ? open + alt[2] + close : tag;
+    })
     .replace(/<\/(?:title|noscript|p|div|li|section|h[1-6])>|<br\s*\/?\s*>/gi, '\n')
     .replace(/<[^>]*>/g, ' ')
     .replace(/&nbsp;|&#160;/g, ' ')
@@ -20,6 +24,12 @@ export function researchPageText(content, limit = 16000) {
     .replace(/\n\s*\n/g, '\n')
     .trim();
   return websiteTextExcerpt(text, limit);
+}
+
+export function humanVerificationPage(content) {
+  return /(?:<title[^>]*>\s*(?:just a moment|verify (?:that )?you are human|security verification)[\s.!…]*<\/title>|^\s*(?:verify (?:that )?you are human|checking your browser|performing security verification)\b)/im.test(
+    content,
+  );
 }
 
 // Collection quality is independent of product relevance and page length.

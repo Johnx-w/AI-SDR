@@ -47,6 +47,20 @@ function safeUrl(value?: string | null) {
   }
 }
 type ReviewRow = AcquisitionJob['rows'][number];
+function needsBrowser(row: ReviewRow) {
+  if (row.review_resolution?.verification_url) return row.review_resolution.verification_url;
+  const blocked = row.collection_attempts?.filter(
+    (a) =>
+      a.failure_reason === 'human_verification' ||
+      (a.http_status === 403 &&
+        a.requested_url === row.source_url &&
+        row.review_kind === 'collection_failed'),
+  );
+  return (
+    blocked?.find((a) => a.requested_url === row.source_url)?.requested_url ||
+    blocked?.[0]?.requested_url
+  );
+}
 type ReviewResolution = NonNullable<ReviewRow['review_resolution']>;
 const recordedReview = (resolution?: ReviewResolution) =>
   ['inserted', 'updated', 'duplicate'].includes(resolution?.status || '');
@@ -99,6 +113,7 @@ function HandoffContacts({ contacts = [] }: { contacts?: HandoffContact[] }) {
   );
 }
 const collectionMethods: Record<string, string> = {
+  human_browser: '人工验证后的官网正文',
   node: '官网直读',
   scrapling: '浏览器补抓',
   external: '外部提取',
@@ -118,6 +133,8 @@ const collectionStatuses: Record<string, string> = {
   failed: '读取失败',
 };
 const collectionReasons: Record<string, string> = {
+  manual_verification: '人工完成网页验证',
+  human_verification: '官网要求人机验证',
   off_site_redirect: '跨站跳转',
   non_public_source: '非公网来源',
   missing_page_body: '补正文',
@@ -370,6 +387,51 @@ function ReviewAction({
       setBusy(false);
     }
   }
+  async function verifyInBrowser() {
+    if (busy || recorded || uncertain || !row.source_url) return;
+    const open = (
+      window as Window & {
+        openAcquisitionVerification?: (
+          url: string,
+        ) => Promise<{ url: string; text: string } | { failure: string }>;
+      }
+    ).openAcquisitionVerification;
+    if (!open) {
+      setError('请在项目目录运行 npm run acquisition:browser，在打开的项目窗口进入本条待办。');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const snapshot = await open(needsBrowser(row) || row.source_url).catch(() => ({
+        failure: 'unreadable',
+      }));
+      if ('failure' in snapshot) {
+        const { resolution } = await acquisitionApi.browserFailure(jobId, index, snapshot.failure);
+        setResolution(resolution);
+        onResolved(index, resolution);
+        return;
+      }
+      key.current = crypto.randomUUID();
+      const result = await acquisitionApi.reviewCandidate(
+        jobId,
+        index,
+        row.source_url,
+        key.current,
+        undefined,
+        undefined,
+        snapshot,
+      );
+      setResolution(result.resolution);
+      onResolved(index, result.resolution);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '验证未完成，待办已保留');
+      const latest = await acquisitionApi.reviewEvidence(jobId, index).catch(() => null);
+      if (latest?.resolution) onResolved(index, latest.resolution);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function dismiss() {
     if (busy || uncertain || recorded || !window.confirm('确认无关并删除这条待核实记录？')) return;
     setBusy(true);
@@ -390,9 +452,23 @@ function ReviewAction({
     >
       <summary>
         <ClipboardCheck size={15} aria-hidden="true" />
-        {recorded ? '查看核实结果' : '查看证据与人工复核'}
+        {recorded
+          ? '查看核实结果'
+          : needsBrowser(row)
+            ? '网页验证与核实结果'
+            : '查看证据与人工复核'}
         <ChevronDown size={14} aria-hidden="true" />
       </summary>
+      {needsBrowser(row) && !recorded && !uncertain && (
+        <button
+          type="button"
+          className="btn secondary"
+          onClick={() => void verifyInBrowser()}
+          disabled={busy}
+        >
+          {busy ? '正在等待验证及入库结果' : '打开官网并自动核实'}
+        </button>
+      )}
       {evidence ? (
         <div>
           <small>
@@ -562,7 +638,9 @@ function DetailRows({
               ? '已在客户库'
               : resolution === 'pending' || resolution === 'uncertain'
                 ? '核实结果待确认'
-                : resultNames[row.result] || row.result;
+                : resolution === 'rejected'
+                  ? '复核后排除'
+                  : resultNames[row.result] || row.result;
         return (
           <li key={index}>
             <div className="batch-company-head">
@@ -924,20 +1002,34 @@ function BatchProgressDetail({
       : snapshot;
   const rows = job.rows.map((row, index) => {
     const update = reviewUpdates[index];
+    const resolution =
+      update && update.updated_at >= (row.review_resolution?.updated_at || '')
+        ? update
+        : row.review_resolution;
+    const legacyReview =
+      row.result === 'rejected' && row.reason === '官网所在国家与目标市场不符' && resolution;
     return {
       index,
-      row:
-        update && update.updated_at >= (row.review_resolution?.updated_at || '')
-          ? { ...row, review_resolution: update }
-          : row,
+      row: {
+        ...row,
+        ...(legacyReview && {
+          result: 'review',
+          source_url: row.source_url || resolution.source_url,
+          reason: resolution.reason || row.reason,
+        }),
+        review_resolution: resolution,
+      } as ReviewRow,
     };
   });
   const pendingReviewRows = rows.filter(
     ({ row: { result, review_resolution } }) =>
       result === 'review' &&
       review_resolution?.status !== 'dismissed' &&
+      review_resolution?.status !== 'rejected' &&
       !recordedReview(review_resolution),
   );
+  const browserRows = pendingReviewRows.filter(({ row }) => needsBrowser(row));
+  const evidenceRows = pendingReviewRows.filter(({ row }) => !needsBrowser(row));
   const resolvedReviewRows = rows.filter(
     ({ row }) => row.result === 'review' && recordedReview(row.review_resolution),
   );
@@ -947,7 +1039,10 @@ function BatchProgressDetail({
       void acquisitionApi.job(job.id).then(setReviewedJob, () => {});
   }
   const insertedRows = rows.filter(({ row }) => row.result === 'inserted');
-  const otherRows = rows.filter(({ row }) => !['inserted', 'review'].includes(row.result));
+  const otherRows = rows.filter(
+    ({ row }) =>
+      !['inserted', 'review'].includes(row.result) || row.review_resolution?.status === 'rejected',
+  );
   const searchStats = job.searchStats ?? [];
   const filteredPlatforms = searchStats.flatMap((metric) =>
     (metric.filteredSources || [])
@@ -1192,9 +1287,20 @@ function BatchProgressDetail({
           查看客户库
         </Link>
       </div>
+      {browserRows.length > 0 && (
+        <BatchDetailSection
+          title={`待人工验证（${browserRows.length}）`}
+          items={browserRows}
+          review
+          open
+          pageSize={10}
+        >
+          {(page) => <DetailRows rows={page} jobId={job.id} onResolved={refreshReview} />}
+        </BatchDetailSection>
+      )}
       <BatchDetailSection
-        title={`待核实客户（${pendingReviewRows.length}）`}
-        items={pendingReviewRows}
+        title={`待核实客户（${evidenceRows.length}）`}
+        items={evidenceRows}
         open
         review
         pageSize={10}

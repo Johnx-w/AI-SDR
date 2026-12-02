@@ -32,7 +32,7 @@ import {
 export function companyResearchRequest(page, target = {}) {
   const admissionInstructions =
     page.admission_version === websiteAdmissionVersion
-      ? '\n逐条输出 evidence-backed admission_facts。候选页和本站运营者要分别核对：如果本次候选只出现在参展商、成员或第三方资料中，输出 third_party_profile，不归给官网运营者。只有在判定当前官网主体本身时才使用主办方、交易平台等运营角色。新获客需要完整成品供货证据，仅经营配件或面料的企业不收录。兼营时分别提供成品与配件的原文。主营从网站整体定位、成品系列、询价、交付等实际事实判断；完整成品允许本地制造、专营家用销售、他牌经销及供应安装，含遮阳伞、窗用硬质外卷帘和随自家顶棚配售的完整遮阳系列。综合家居商和综合百货要核自身商业窗饰定制。只安装且供货未知、只有老目录、经营证据冲突或缺失，留空待核。明确仅有某类业务才使用 only 类代码，不能用旧目录或页面没提到另一类业务来证明。采购须为当前企业自身、明确肯定、用途与需求产品一致的采购或寻找供应商；历史、否定、假设、仅办公用品或访客提问均不输出。各代码含义：' +
+      ? '\n逐条输出 evidence-backed admission_facts。候选页和本站运营者要分别核对：如果本次候选只出现在参展商、成员或第三方资料中，输出 third_party_profile，不归给官网运营者。只有在判定当前官网主体本身时才使用主办方、交易平台等运营角色。新获客需要完整成品供货证据，仅经营配件或面料的企业不收录。兼营时分别提供成品与配件的原文。自有目录中多种完整成品和对应产品说明、选购或定制入口可以共同证明 complete_supply。单张图片、关键词、单个案例或其他品牌广告不足。主营从网站整体定位、成品系列、询价、交付等实际事实判断；完整成品允许本地制造、专营家用销售、他牌经销及供应安装，含遮阳伞、窗用硬质外卷帘和随自家顶棚配售的完整遮阳系列。综合家居商和综合百货要核自身商业窗饰定制。只安装且供货未知、只有老目录、经营证据冲突或缺失，留空待核。明确仅有某类业务才使用 only 类代码，不能用旧目录或页面没提到另一类业务来证明。采购须为当前企业自身、明确肯定、用途与需求产品一致的采购或寻找供应商；历史、否定、假设、仅办公用品或访客提问均不输出。各代码含义：' +
         JSON.stringify(admissionFactDescriptions) +
         '\n先提取有证据的主体身份，再判断业务准入。候选页为展会官网且候选是展会本身时，即使应排除，也要从同站 Imprint、Impressum 或法律声明的经营者栏提取完整法人名及连续原文到 legal_company_name。无另一个独立官方名称时，company_name 可使用同一法人名。网站仅介绍参展商或外部商家时，勿把主办方或平台的法人归给该候选。缺证或归属冲突时留空。'
       : '';
@@ -56,7 +56,7 @@ operating_model=local_only（经营事实表明仅本地安装/维修/零售门�
 customer_type 只选一种主要经营角色：manufacturer=工厂，contractor=工程承包商，wholesaler=批发商，service_provider=服务商（含安装维修），distributor=经销商，retailer=零售商，other=有明确证据的其他行业；未知为 unknown。批发与经销需区分，不能为了满足 target.customer_type 修改事实。industry_profile 用中文概括实际行业、主营业务、经营方式和服务对象。profile_tags 可为 trade（品牌/渠道经营）、project（工程项目）、service（安装维保）、manufacturing（生产加工），每项必须有官网原文证据。target.customer_profile 是搜索画像，不是客户事实。
 demand_products 只提取企业自身明确公开的采购、求购、寻找供应商/生产商等需求，附逐字原文和来源。产品目录、销售介绍、面向访客的“looking for blinds?”或询价表单均不是企业采购需求；不得把 products、主营产品或 target.product 复制为 demand_products。没有明确采购依据必须返回空数组。
 main_product_preference 用一两句中文概括网站主营产品/产品线侧重，是分析而非实际采购偏好。必须基于产品介绍证据，禁止采购量、预算、周期、意向、决策人等推测。不得重复搜索目标当成主营产品。区分 zip screens、Venetian blinds、plantation shutters、roller shutters。如最新可见正文明确说不经营某产品，应剔除该产品；不可沿用旧记录或旧 JSON-LD 的过时产品。
-address 只能是企业实际办公/门店/工厂地址；服务城市不可冒充公司所在地。可将明确邮政地址标准化，如 TX 75006 对应美国；不能仅凭城市名或电话区号推国家。service_areas 只包括明确服务覆盖地区。不得输出邮箱/电话/社媒，由独立提取器负责。不得自行生成用户评级。` +
+address 只能是企业实际办公/门店/工厂地址；服务城市不可冒充公司所在地。可将明确邮政地址标准化，如 TX 75006 对应美国；不能仅凭城市名或电话区号推国家。service_areas 只包括明确服务覆盖地区。excluded_service_areas 仅记录原文明确不服务或不配送的国家，exclusive_service_areas 仅在原文明确只服务所列国家时列出全部国家。使用国家英文全名，各自引用完整范围声明，办公室、门店地址和未提到的市场不构成排除证据。不得输出邮箱/电话/社媒，由独立提取器负责。不得自行生成用户评级。` +
           '\n逐项判断 products、manufactured_products、demand_products 的 window_use：window_covering（官网原文证明是建筑窗饰、遮阳或其专用件），other（有明确其他用途），unknown（无法辨明）。保留完整品名并引用能区分用途的原文；不能用搜索词、公司名或另一条产品线证明用途。' +
           assessmentInstructions +
           '\n' +
@@ -128,6 +128,8 @@ export function parseCompanyResearch(
       'demand_products',
       'profile_tags',
       'service_areas',
+      'excluded_service_areas',
+      'exclusive_service_areas',
       'admission_facts',
     ].some(
       (key) =>
@@ -157,6 +159,8 @@ export function parseCompanyResearch(
       'address',
       'products',
       'service_areas',
+      'excluded_service_areas',
+      'exclusive_service_areas',
       'admission_facts',
     ]) {
       const nested = raw[key];
@@ -219,6 +223,8 @@ export function parseCompanyResearch(
           'legal_company_name',
           'trading_names',
           'admission_facts',
+          'excluded_service_areas',
+          'exclusive_service_areas',
         ].includes(f.field)
       )
         for (const line of f.quote
@@ -536,7 +542,7 @@ export function parseCompanyResearch(
     : 'unknown';
   const products = list('products');
   // Relevance audits: the researched company must actually sell products related
-  // to the search target, and be located in the target market when evidence exists.
+  // to the search target. Headquarters and sales coverage are independent facts.
   // Explicit, source-verified procurement can establish component demand even
   // when a finished-goods factory does not sell those components itself.
   const catalogFacts = facts.filter(
@@ -562,18 +568,59 @@ export function parseCompanyResearch(
   const conflictingMarket =
     (allMarkets || target.market_countries?.length > 0) &&
     addresses.some(({ code }) => code !== evidenceMarket.code);
-  const actual_country = allMarkets
-    ? (statedMarket?.name ?? null)
-    : reportedCountry || evidenceMarket?.name || null;
-  const candidateMarket = countryMatches(
-    evidenceMarket?.name || actual_country,
-    allMarkets ? acquisitionCountryNames : target.market_countries,
+  const actual_country = conflictingMarket ? null : evidenceMarket?.name || reportedCountry || null;
+  const markets = allMarkets ? acquisitionCountryNames : target.market_countries || [];
+  // A model field backed only by a location quote cannot exclude a market.
+  function namesCountry(fact) {
+    const country = countryFor(fact.value);
+    if (!country) return false;
+    const words = fact.quote.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    return (
+      fact.quote.includes(country.zh) ||
+      fact.quote.toLowerCase().includes(country.name.toLowerCase()) ||
+      [country.code, country.iso3, ...(country.code === 'GB' ? ['UK'] : [])].some((name) =>
+        words.includes(name.toLowerCase()),
+      )
+    );
+  }
+  const coverageCountries = (field, qualifier) =>
+    facts
+      .filter(
+        (f) =>
+          f.field === field &&
+          typeof f.value === 'string' &&
+          namesCountry(f) &&
+          qualifier.test(f.quote) &&
+          /\b(?:ship\w*|deliver\w*|serv(?:e|es|ice|ing)\w*|sell\w*|suppl\w*|export\w*)\b|配送|服务|销售|发货|供货/i.test(
+            f.quote,
+          ),
+      )
+      .map((f) => f.value);
+  const excluded = coverageCountries(
+    'excluded_service_areas',
+    /\b(?:not|never|except|excluding|exclude|outside|unavailable|cannot)\b|n['’]t\b|不提供|不向|不配送|不发货|不服务|除外/i,
   );
-  const country_match =
-    conflictingMarket || (allMarkets && !statedMarket && candidateMarket !== 'not_matched')
-      ? 'unknown'
-      : candidateMarket;
-  const marketUnverified = allMarkets && country_match === 'unknown';
+  const exclusive = coverageCountries(
+    'exclusive_service_areas',
+    /\b(?:only|exclusively|solely|limited to|restricted to)\b|仅限|只向|只在|仅在/i,
+  );
+  const covers = [...list('service_areas'), ...exclusive].some(
+    (area) => countryMatches(area, markets) === 'matched',
+  );
+  const excludes =
+    markets.length > 0 &&
+    (markets.every((market) =>
+      excluded.some((area) => countryMatches(area, [market]) === 'matched'),
+    ) ||
+      (exclusive.length > 0 &&
+        exclusive.every((area) => countryMatches(area, markets) === 'not_matched')));
+  const country_match = !markets.length
+    ? 'unrestricted'
+    : covers && !excludes
+      ? 'matched'
+      : excludes && !covers
+        ? 'not_matched'
+        : 'unknown';
   const entity_type = scalar('entity_type', 'unknown');
   const production_model = scalar('production_model', 'unknown');
   const operating_model = scalar('operating_model', 'unknown');
@@ -621,26 +668,22 @@ export function parseCompanyResearch(
     product_match === 'not_matched'
       ? '官网产品与本次搜索目标不相关'
       : country_match === 'not_matched'
-        ? '官网所在国家与目标市场不符'
-        : conflictingMarket
-          ? '官网的经营国家与地址证据不一致'
-          : marketUnverified
-            ? '官网未核实企业位于获客筛选栏支持的国家'
-            : customer_type_match === 'not_matched'
-              ? '官网客户类型与本次筛选不符'
-              : profile_match === 'not_matched'
-                ? '官网业务画像与本次筛选不符'
-                : eligibility.status === 'rejected'
-                  ? eligibility.reason
-                  : company_identity.status === 'identity_conflict'
-                    ? '官网存在多个经营主体名称，主体身份待核实'
-                    : product_match === 'unknown'
-                      ? '官网未能核实与目标产品相关的产品线'
-                      : customer_type_match === 'unknown'
-                        ? '官网未能核实本次指定的客户类型'
-                        : profile_match === 'unknown'
-                          ? '官网未能核实本次指定的客户画像'
-                          : eligibility.reason;
+        ? '官网明确不服务本次目标市场'
+        : customer_type_match === 'not_matched'
+          ? '官网客户类型与本次筛选不符'
+          : profile_match === 'not_matched'
+            ? '官网业务画像与本次筛选不符'
+            : eligibility.status === 'rejected'
+              ? eligibility.reason
+              : company_identity.status === 'identity_conflict'
+                ? '官网存在多个经营主体名称，主体身份待核实'
+                : product_match === 'unknown'
+                  ? '官网未能核实与目标产品相关的产品线'
+                  : customer_type_match === 'unknown'
+                    ? '官网未能核实本次指定的客户类型'
+                    : profile_match === 'unknown'
+                      ? '官网未能核实本次指定的客户画像'
+                      : eligibility.reason;
   return {
     ok: !reason,
     stage: 'done',
@@ -657,13 +700,14 @@ export function parseCompanyResearch(
       ![product_match, country_match, customer_type_match, profile_match].includes('not_matched') &&
       (!company_identity.name ||
         company_identity.status === 'identity_conflict' ||
-        conflictingMarket ||
-        marketUnverified ||
         customer_type_match === 'unknown' ||
         product_match === 'unknown' ||
         eligibility.status === 'insufficient_evidence'),
     customer_type_match,
     country_match,
+    ...(target.country
+      ? { target_market: { country: target.country, status: country_match } }
+      : {}),
     ...(conflictingMarket ? { market_conflict: true } : {}),
     product_match,
     product_relation,
@@ -758,6 +802,8 @@ export const companyResearchSchema = {
     },
     products: { type: 'array', items: productEvidenceSchema },
     service_areas: { type: 'array', items: evidenceSchema({ type: 'string' }) },
+    excluded_service_areas: { type: 'array', items: evidenceSchema({ type: 'string' }) },
+    exclusive_service_areas: { type: 'array', items: evidenceSchema({ type: 'string' }) },
     address: scalarSchema({
       type: 'object',
       properties: {
@@ -790,6 +836,8 @@ export const companyResearchSchema = {
     'profile_tags',
     'products',
     'service_areas',
+    'excluded_service_areas',
+    'exclusive_service_areas',
     'address',
   ],
   additionalProperties: false,
@@ -869,7 +917,7 @@ export function researchFields(research, evidence, existing = {}, researchPages 
     fields['服务客群'] = { B: 'B端', C: 'C端', BC: 'B+C' }[research.audience];
   const address = research.address || evidence.addresses?.[0];
   if (address) {
-    if (address.country) fields['国家'] = address.country;
+    if (address.country && !research.market_conflict) fields['国家'] = address.country;
     const location = [address.region, address.city].filter(Boolean);
     if (location.length) fields['州 / 城市'] = [...new Set(location)].join(' · ');
     if (address.street)

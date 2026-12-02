@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,7 +17,7 @@ const evidenceText = ({ name }) =>
   name +
   ' imports and distributes made-to-measure roller blinds for building windows across the United States.';
 
-function isolation(t, search) {
+function isolation(t, search, intake = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'us-acquisition-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = {
@@ -68,20 +68,27 @@ function isolation(t, search) {
     if (sources)
       result = { result: 'relevant', sources: sources.map((s) => s.i), reason: '官网经营证据' };
     else {
-      const site = sites.find((s) => new URL(s.url).host === new URL(pages[0].source_url).host);
+      const site = (intake.sites || sites).find(
+        (s) => new URL(s.url).host === new URL(pages[0].source_url).host,
+      );
       assert.ok(site);
       const evidence = (value) => ({
         value,
-        quote: evidenceText(site),
+        quote: intake.text?.(site) || evidenceText(site),
         source_url: pages[0].source_url,
       });
       result = {
         company_name: evidence(site.name),
         entity_type: evidence('business'),
-        actual_country: evidence('United States'),
+        actual_country: intake.country
+          ? intake.country(site)
+            ? evidence(intake.country(site))
+            : null
+          : evidence('United States'),
         customer_type: evidence('distributor'),
         admission_facts: [evidence('complete_supply')],
         products: [{ ...evidence('roller blinds'), window_use: 'window_covering' }],
+        ...intake.fields?.(site, evidence),
       };
     }
     return Response.json({
@@ -96,8 +103,12 @@ function isolation(t, search) {
       fetchImpl,
       readPage: async (url) => {
         reads.push(url.href);
-        const site = sites.find((s) => new URL(s.url).host === url.host);
-        return site ? { html: '<p>' + evidenceText(site) + '</p>' } : { html: '' };
+        if (intake.blocked?.(url))
+          return { html: '', http_status: 403, verification_required: true };
+        const site = (intake.sites || sites).find((s) => new URL(s.url).host === url.host);
+        return site
+          ? { html: '<p>' + (intake.text?.(site) || evidenceText(site)) + '</p>' }
+          : { html: '' };
       },
       readScraplingPage: async () => ({ status: 'unavailable' }),
     });
@@ -135,6 +146,127 @@ async function settled(api, id) {
   }
   assert.fail('isolated job did not finish');
 }
+test('遇验证后继续队列，原行接收验证正文、读回入库且重试不重复', async (t) => {
+  const h = isolation(t, () => ({ items: [pine, elm].map(direct) }), {
+    blocked: (url) => url.host === new URL(pine.url).host,
+  });
+  await h.open(async (api) => {
+    const id = await start(api, 3, 2, 'human-read');
+    const job = await settled(api, id);
+    assert.deepEqual(
+      job.rows.map((r) => r.result),
+      ['review', 'inserted'],
+    );
+    assert.ok(
+      job.rows[0].collection_attempts.some((a) => a.failure_reason === 'human_verification'),
+    );
+    const path = api + '/acquisition/jobs/' + id + '/reviews/0';
+    const submit = (page) =>
+      fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'browser-page-retry' },
+        body: JSON.stringify({ source_url: pine.url, browser_page: page }),
+      });
+    for (const page of [
+      { url: elm.url, text: evidenceText(pine) },
+      { url: pine.url, text: 'Verify you are human' },
+      { url: pine.url + 'other', text: evidenceText(pine) },
+    ])
+      assert.equal((await submit(page)).status, 400);
+    const captured = { url: pine.url, text: evidenceText(pine) };
+    const first = await submit(captured);
+    assert.equal(first.status, 200);
+    const { resolution } = await first.json();
+    assert.equal(resolution.status, 'inserted', resolution.reason);
+    assert.equal(
+      (await (await submit(captured)).json()).resolution.record_id,
+      resolution.record_id,
+    );
+    const detail = await (await fetch(path)).json();
+    assert.ok(
+      detail.evidence.collection_attempts.some(
+        (a) => a.method === 'human_browser' && a.status === 'ok',
+      ),
+    );
+    assert.deepEqual(
+      (await (await fetch(api + '/leads/real/list')).json()).leads.map((l) => l.name).sort(),
+      [elm.name, pine.name].sort(),
+    );
+  });
+});
+
+test(
+  '项目浏览器完成模拟验证后从执行记录自动补录',
+  { skip: !process.env.MAIL_BROWSER_PATH || !existsSync('dist/index.html') },
+  async (t) => {
+    const { chromium } = await import('playwright-core');
+    const { connectReviewBrowser } = await import('../scripts/acquisition-review-browser.mjs');
+    const browser = await chromium.launch({ executablePath: process.env.MAIL_BROWSER_PATH });
+    t.after(() => browser.close());
+    const h = isolation(t, () => ({ items: [pine, elm].map(direct) }), {
+      blocked: (url) => url.host === new URL(pine.url).host,
+    });
+    await h.open(async (api) => {
+      const id = await start(api, 3, 2, 'human-browser');
+      const job = await settled(api, id);
+      assert.deepEqual(
+        job.rows.map((r) => r.result),
+        ['review', 'inserted'],
+      );
+      const origin = new URL(api).origin;
+      h.env.PORT = new URL(api).port;
+      const project = await browser.newPage();
+      const candidatePages = [];
+      const fixtures = {
+        newContext: async (options) => {
+          const context = await browser.newContext(options);
+          await context.route(pine.url, (route) =>
+            route.fulfill({
+              contentType: 'text/html; charset=utf-8',
+              body:
+                '<meta charset="utf-8"><title>Verify you are human</title><button>Complete fixture check</button><script>document.querySelector("button").onclick=()=>{ document.title="Pine Blinds";document.body.textContent=' +
+                JSON.stringify(evidenceText(pine)) +
+                ' }</script>',
+            }),
+          );
+          context.once('page', (page) => candidatePages.push(page));
+          return context;
+        },
+      };
+      await connectReviewBrowser(fixtures, project, origin, async () => [
+        { address: '93.184.216.34' },
+      ]);
+      await project.goto(origin + '/automation?tab=runs&job=' + id);
+      const openCandidate = async () => {
+        await project.getByRole('button', { name: '打开官网并自动核实' }).click();
+        const until = Date.now() + 10000;
+        while (!candidatePages.length && Date.now() < until) await delay(20);
+        assert.ok(candidatePages.length, '项目应打开候选官网');
+        return candidatePages.shift();
+      };
+      await project.getByText('网页验证与核实结果', { exact: true }).click();
+      const first = await openCandidate();
+      await first.getByRole('button', { name: 'Complete fixture check' }).waitFor();
+      await first.close();
+      await project
+        .getByText('验证页已关闭，尚未取得官网正文', { exact: true })
+        .first()
+        .waitFor({ state: 'attached' });
+      await project.reload();
+      await project.getByText('网页验证与核实结果', { exact: true }).click();
+      const candidate = await openCandidate();
+      await candidate.getByRole('button', { name: 'Complete fixture check' }).click();
+      await project
+        .getByText('核实后已入库', { exact: true })
+        .first()
+        .waitFor({ state: 'attached', timeout: 10000 });
+      const result = await (await fetch(api + '/acquisition/jobs/' + id + '/reviews/0')).json();
+      assert.equal(result.resolution.status, 'inserted');
+      assert.equal((await (await fetch(api + '/leads/real/list')).json()).leads.length, 2);
+    });
+  },
+);
+
 const profile = (i, title, snippet) => ({
   url: 'https://profiles.example.org/company/' + i,
   title,
@@ -244,6 +376,55 @@ test('档案指向名称不同的官网时保留官网核验记录并等待人�
   });
 });
 
+test('从两家官网成品目录和一家航空公司的公开内容核对企业入库', async (t) => {
+  const sample = [
+    {
+      name: 'NZ Blinds',
+      url: 'https://nzblinds.co.nz/roller-blinds/',
+      text: 'NZ Blinds is the leading supplier of roller blinds in New Zealand and the Pacific Islands.',
+      product: 'roller blinds',
+    },
+    {
+      name: 'Luxaflex',
+      url: 'https://luxaflex.co.nz/',
+      text: 'Luxaflex®\nThe international standard for window coverings\nRoller Blinds\nVertical Blinds\nFind a Store\nOrder a Sample',
+      product: 'Roller Blinds',
+    },
+    {
+      name: 'Air New Zealand',
+      url: 'https://www.airnewzealand.com/en-nz',
+      text: 'Air New Zealand\nFlights\nFind flights\nGet the latest Air New Zealand flight status and arrival or departure updates.',
+      product: 'Flights',
+    },
+  ];
+  const tracked = { ...sample[0], url: sample[0].url + '?srsltid=sample' };
+  const candidates = [...sample, tracked];
+  const h = isolation(t, () => ({ items: candidates.map(direct) }), {
+    sites: sample,
+    text: (s) => s.text,
+    country: () => null,
+    fields: (s, e) => ({
+      admission_facts: s === sample[2] ? [] : [e('complete_supply')],
+      products: [{ ...e(s.product), window_use: s === sample[2] ? 'other' : 'window_covering' }],
+    }),
+  });
+  await h.open(async (api) => {
+    const job = await settled(api, await start(api, 5, 4, 'official-sample', 'New Zealand'));
+    assert.deepEqual(
+      job.rows.slice(0, 3).map((r) => [r.source_url, r.result]),
+      sample.map((s, i) => [s.url, i === 2 ? 'rejected' : 'inserted']),
+    );
+    const { leads } = await (await fetch(api + '/leads/real/list')).json();
+    assert.deepEqual(leads.map((l) => l.name).sort(), ['Luxaflex', 'NZ Blinds']);
+    const nz = leads.find((l) => l.name === 'NZ Blinds');
+    const { lead } = await (await fetch(api + '/leads/real/' + nz.id)).json();
+    const sources = lead.acquisitionSources.map((s) => s.source_url);
+    assert.ok(
+      sources.includes(sample[0].url) && sources.includes(tracked.url),
+      JSON.stringify(sources),
+    );
+  });
+});
 const direct = ({ name, url }) => ({ title: name, url });
 
 test('无官网声明的外部发布者介绍页留待核实，企业自己的介绍页仍可独立取证', async (t) => {
@@ -563,5 +744,50 @@ test('原 AnySearch 请求迟到的 402 对账回执不再向已耗尽的 DeepSe
     const [receipt] = done.searchStats[0].paid_requests;
     assert.deepEqual([receipt.http_status, receipt.upstream_request_id], [402, 'delayed-receipt']);
     assert.equal(h.calls.length, 3);
+  });
+});
+
+test('跨境主营、所在地未知和同站不同产品页从任务入口保存到正确档案', async (t) => {
+  const other = { ...pine, url: pine.url + 'roller-blinds/?srsltid=sample' };
+  const h = isolation(t, () => ({ items: [pine, elm, other, fir].map(direct) }), {
+    country: (site) => (site === pine ? 'Australia' : null),
+    fields: (site, evidence) =>
+      site === fir ? { excluded_service_areas: [evidence('New Zealand')] } : {},
+    text: (site) =>
+      site.name +
+      ' supplies made-to-measure roller blinds for building windows.' +
+      (site === pine
+        ? ' Our head office is in Australia.'
+        : site === fir
+          ? ' We do not ship to New Zealand.'
+          : ''),
+  });
+  await h.open(async (api) => {
+    const run = async (key) => settled(api, await start(api, 10, 4, key, 'New Zealand'));
+    const check = async () => {
+      const { leads } = await (await fetch(api + '/leads/real/list')).json();
+      assert.deepEqual(leads.map((l) => [l.name, l.market]).sort(), [
+        [elm.name, '待核实'],
+        [pine.name, 'Australia'],
+      ]);
+      const p = leads.find((l) => l.name === pine.name);
+      const { lead } = await (await fetch(api + '/leads/real/' + p.id)).json();
+      assert.ok(lead.acquisitionSources.some((s) => s.source_url === other.url));
+      assert.ok(lead.acquisitionSources.some((s) => s.source_url === pine.url));
+      assert.ok(
+        lead.acquisitionSources.every(
+          (s) => s.target_market?.country === 'New Zealand' && s.target_market.status === 'unknown',
+        ),
+      );
+    };
+    const job = await run('intake-first');
+    assert.equal(job.inserted, 2, JSON.stringify(job.rows.map((r) => [r.result, r.reason])));
+    assert.deepEqual(
+      job.rows.filter((r) => r.result === 'rejected').map((r) => [r.source_url, r.reason]),
+      [[fir.url, '官网明确不服务本次目标市场']],
+    );
+    await check();
+    assert.equal((await run('intake-repeat')).inserted, 0);
+    await check();
   });
 });
