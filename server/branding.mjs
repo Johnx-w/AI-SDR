@@ -408,6 +408,14 @@ export async function requestPublicWebsite(
             .then(resolve, reject);
           return;
         }
+        if (response.headers?.['cf-mitigated'] === 'challenge') {
+          response.resume();
+          return resolve({
+            html: '',
+            http_status: response.statusCode,
+            verification_required: true,
+          });
+        }
         if (response.statusCode !== 200 || !response.headers['content-type']?.includes('html')) {
           response.resume();
           return resolve({ html: '', http_status: response.statusCode });

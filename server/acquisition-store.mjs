@@ -161,7 +161,7 @@ export class AcquisitionStore {
   pageSnapshots(requestedUrl, { now = Date.now() } = {}) {
     const rows = this.db
       .prepare(
-        `SELECT id,data FROM acquisition_page_snapshots WHERE scope=? AND requested_url=? AND status='ok'
+        `SELECT id,data FROM acquisition_page_snapshots WHERE scope=? AND requested_url=? AND status='ok' AND json_extract(data,'$.method') <> 'human_browser'
       AND acquired_at BETWEEN ? AND ? ORDER BY acquired_at DESC, rowid DESC LIMIT 3`,
       )
       .all(
@@ -498,7 +498,7 @@ export class AcquisitionStore {
       ? this.db
           .prepare(
             `SELECT reason,operation_id,excluded_at,summary
-      FROM acquisition_exclusions WHERE scope=? AND conditions_key=? AND domain=?`,
+      FROM acquisition_exclusions WHERE scope=? AND conditions_key=? AND domain=? AND reason <> '官网所在国家与目标市场不符'`,
           )
           .get(this.scope, key, domain) || null
       : null;

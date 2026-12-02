@@ -437,8 +437,11 @@ test('已有客户跨名录与关键词保留原档案，跨国条目归属独�
     keywordSites: [],
     target: 2,
   });
-  assert.deepEqual(local.leads.map((l) => l.website).sort(), expectedWebsites.Australia.toSorted());
-  assert.equal(local.job.inserted, 1);
+  assert.deepEqual(
+    local.leads.map((l) => l.website).sort(),
+    [harbour.website, coast.website, north.website].sort(),
+  );
+  assert.equal(local.job.inserted, 2);
   const global = await run(t, 'worldwide', config, { keywordSites: [], target: 3 });
   assert.equal(global.job.inserted, 3);
   assert.equal(global.details.find((l) => l.website === north.website).market, 'United Kingdom');

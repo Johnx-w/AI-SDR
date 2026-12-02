@@ -24,7 +24,11 @@ import {
   validateAutoFirstTouch,
 } from './batch-jobs.mjs';
 import { acquisitionOutreachSources } from './acquisition-outreach.mjs';
-import { AcquisitionReviews, acquisitionReviewSubmission } from './acquisition-reviews.mjs';
+import {
+  AcquisitionReviews,
+  acquisitionReviewSubmission,
+  reviewBrowserPage,
+} from './acquisition-reviews.mjs';
 import { createAcquisitionProvider } from './acquisition-provider.mjs';
 import { ApiConnections } from './api-connections.mjs';
 import { AcquisitionSchedules } from './acquisition-schedules.mjs';
@@ -1200,14 +1204,33 @@ export function createApp({
             if (!Number.isSafeInteger(index) || index < 0 || String(index) !== suffix[2])
               throw new ApiError(400, '待核实行号无效');
             const row = job.rows[index];
-            if (!row || row.result !== 'review') throw new ApiError(404, '待核实企业不存在');
+            const geographicRecheck =
+              row?.result === 'rejected' && row.reason === '官网所在国家与目标市场不符';
+            const originalSource =
+              row?.source_url ||
+              (geographicRecheck && provider.originalCandidateUrl(row.operation_id)) ||
+              null;
+            if (!row || (row.result !== 'review' && !geographicRecheck))
+              throw new ApiError(404, '待核实企业不存在');
             if (request.method === 'GET') {
               const resolution = reviews().get(job.id, index);
               return json(response, 200, {
                 resolution,
+                original_source_url: originalSource,
                 attempts: reviews().attempts(job.id, index),
                 evidence:
                   provider.reviewEvidence?.(resolution?.operation_id || row.operation_id) || null,
+              });
+            }
+            const verificationRow = {
+              ...row,
+              source_url: originalSource,
+              verification_url: reviews().get(job.id, index)?.verification_url,
+            };
+            if (request.method === 'PATCH') {
+              const { failure } = await readJson(request);
+              return json(response, 200, {
+                resolution: reviews().browserFailure(job.id, index, verificationRow, failure),
               });
             }
             if (request.method === 'DELETE')
@@ -1215,7 +1238,10 @@ export function createApp({
                 resolution: reviews().dismiss(job.id, index, row.source_url),
               });
             if (request.method !== 'POST') throw new ApiError(405, '不支持的核实操作');
-            const body = await readJson(request);
+            const body = await readJson(request, 256 * 1024);
+            const verifiedPage = reviewBrowserPage(body, verificationRow);
+            if (geographicRecheck && (!originalSource || body.source_url !== originalSource))
+              throw new ApiError(400, '历史排除复查仅限原官网');
             if (!provider.info.configured)
               throw new ApiError(503, '待核实企业需要已配置的直连获客引擎');
             const source = websiteScope(body?.source_url);
@@ -1224,6 +1250,10 @@ export function createApp({
             if (typeof key !== 'string' || !/^[\w-]{8,80}$/.test(key))
               throw new ApiError(400, '核实操作需要有效 Idempotency-Key');
             const submission = acquisitionReviewSubmission(body, source);
+            if (verifiedPage)
+              submission.page_hash = createHash('sha256')
+                .update(JSON.stringify(verifiedPage))
+                .digest('hex');
             if (job.scope !== acquisitionScope())
               throw new ApiError(409, '执行记录所属客户库已变化');
             if (isMaintaining()) throw new ApiError(503, '系统正在发布维护，请稍后重试');
@@ -1238,7 +1268,7 @@ export function createApp({
               key,
               source.url,
               submission,
-              row.source_url,
+              originalSource,
             );
             const review = provider.identityVersion && {
               ...(attempt.decision ? { decision: attempt.decision } : {}),
@@ -1282,6 +1312,7 @@ export function createApp({
                   },
                   {
                     bypassExclusion: true,
+                    ...(verifiedPage ? { verifiedPage } : {}),
                     admissionVersion: websiteAdmissionVersion,
                     ...(job.executionVersion
                       ? { executionVersion: job.executionVersion, isMaintaining }

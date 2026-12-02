@@ -11,7 +11,11 @@ import {
 import type { ManualConfirmation, SupplementContext } from '../services/leadSupplements';
 import './CustomerProfile.css';
 
+import type { Prospect } from '../services/leadLibrary';
+import { countryFor } from '../domain/country-catalog';
+
 interface ProfileLead {
+  acquisitionSources?: Prospect['acquisitionSources'];
   id?: string;
   name: string;
   grade: string;
@@ -135,7 +139,22 @@ export function CustomerProfile({
       ),
     ),
   ].filter((value) => identityKey(value) !== identityKey(lead.name));
+  const markets = new Map<string, string>();
+  const sourceLinks = new Set<string>();
+  for (const source of lead.acquisitionSources || []) {
+    const market = source.target_market;
+    if (market && (market.status !== 'unknown' || !markets.has(market.country)))
+      markets.set(market.country, market.status);
+    for (const url of [source.source_url, ...(source.facts || []).map((f) => f.source_url)]) {
+      const link = evidenceUrl(url);
+      if (link) sourceLinks.add(link);
+    }
+  }
   const extra = [
+    ...Array.from(markets, ([market, status]) => [
+      '是否服务' + (market === 'worldwide' ? '所选出口市场' : countryFor(market)?.zh || market),
+      status === 'matched' ? '官网已确认' : status === 'not_matched' ? '官网明确不服务' : '待核实',
+    ]),
     ...(description !== fullDescription ? [['完整企业概况', fullDescription]] : []),
     ...(aliases.length ? [['官网名称／别名', aliases.join('、')]] : []),
     ...(lead.companyIdentity?.legal_name
@@ -330,6 +349,20 @@ export function CustomerProfile({
       <details className="profile-more-details">
         <summary>更多企业资料</summary>
         <dl className="profile-extra-fields">
+          {sourceLinks.size > 0 && (
+            <div>
+              <dt>获客证据页</dt>
+              <dd>
+                {Array.from(sourceLinks, (link) => (
+                  <div key={link}>
+                    <a href={link} target="_blank" rel="noopener noreferrer">
+                      {link}
+                    </a>
+                  </div>
+                ))}
+              </dd>
+            </div>
+          )}
           {extra.map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>

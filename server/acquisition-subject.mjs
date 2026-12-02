@@ -16,6 +16,17 @@ export function acquisitionUrl(value) {
   }
 }
 
+// Remove tracking only for comparing two captures of the same candidate; keep tenant/product selectors.
+export function verificationUrlKey(value) {
+  const canonical = acquisitionUrl(value);
+  if (!canonical) return '';
+  const url = new URL(canonical);
+  for (const key of [...url.searchParams.keys()])
+    if (/^(?:utm_.+|srsltid|fbclid|gclid|__cf_chl_.+)$/i.test(key)) url.searchParams.delete(key);
+  url.searchParams.sort();
+  return url.href;
+}
+
 // A directory claim and a direct hit at the same URL need separate ownership checks.
 export function discoveryUrlKey(url, profile) {
   const destination = acquisitionUrl(url);

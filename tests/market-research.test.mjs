@@ -117,7 +117,30 @@ test('购物地区选择器引用不能作为企业国家证据，独立官网�
       target,
     );
     assert.equal(verified.actual_country, 'United States');
-    assert.equal(verified.country_match, 'matched');
+    assert.equal(verified.country_match, 'unknown');
+  }
+});
+test('配送范围须有对应国家的原文，单独所在地和错误引用不构成市场排除', () => {
+  const source_url = 'https://business.example.org/';
+  for (const [field, value, quote, expected] of [
+    ['excluded_service_areas', 'New Zealand', 'Our head office is in Australia.', 'unknown'],
+    ['excluded_service_areas', 'New Zealand', 'We do not deliver to Australia.', 'unknown'],
+    ['excluded_service_areas', 'New Zealand', 'We do not ship to NZ.', 'not_matched'],
+    ['exclusive_service_areas', 'New Zealand', 'We only ship to New Zealand.', 'matched'],
+    ['exclusive_service_areas', 'Australia', 'We only ship to Australia.', 'not_matched'],
+  ]) {
+    const response = {
+      status: 'completed',
+      output: [
+        { content: [{ type: 'output_text', text: { [field]: [{ value, quote, source_url }] } }] },
+      ],
+    };
+    const result = parseCompanyResearch(
+      response,
+      { source_url, research_pages: [{ source_url, text: quote }] },
+      { country: 'New Zealand', market_countries: ['New Zealand'] },
+    );
+    assert.equal(result.country_match, expected, quote);
   }
 });
 test('电话尾行不会拼入邮政地址；仅收集支持的企业社媒账号链接', () => {

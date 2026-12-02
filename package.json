@@ -17,6 +17,7 @@
     "schema:prepare": "node --env-file-if-exists=.env scripts/migrate-business-schema.mjs prepare",
     "schema:finalize": "node --env-file-if-exists=.env scripts/migrate-business-schema.mjs finalize",
     "business:provision": "node --env-file-if-exists=.env scripts/provision-customer-business.mjs",
+    "acquisition:browser": "node scripts/acquisition-review-browser.mjs",
     "test": "node --test tests/*.test.mjs",
     "preflight:native": "node --env-file-if-exists=.env scripts/native-preflight.mjs",
     "verify:native:live": "node --env-file-if-exists=.env scripts/verify-native-live.mjs",

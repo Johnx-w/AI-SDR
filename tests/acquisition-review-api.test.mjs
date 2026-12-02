@@ -8,6 +8,50 @@ import { DatabaseSync } from 'node:sqlite';
 import { BatchJobs } from '../server/batch-jobs.mjs';
 import { createApp } from '../server/app.mjs';
 
+import { recheckSample, recheckRun } from '../scripts/recheck-acquisition-run.mjs';
+test('历史回查固定前两页，保留人工删除，同一客户多个来源只计一次', async () => {
+  const rows = Array.from({ length: 26 }, (_, index) => ({
+    source_url: 'https://company-' + index + '.example.org/',
+    result: 'review',
+    operation_id: 'op-' + index,
+  }));
+  rows[0].review_resolution = { status: 'dismissed' };
+  rows[5].source_url = rows[0].source_url + 'product';
+  rows[24] = { result: 'rejected', reason: '官网所在国家与目标市场不符', operation_id: 'old-24' };
+  rows[25] = { ...rows[24], source_url: rows[2].source_url, operation_id: 'old-25' };
+  const job = { id: 'job', rows };
+  const manifest = { rows: recheckSample(job) };
+  assert.deepEqual(
+    manifest.rows.map((r) => r.index),
+    [...Array.from({ length: 20 }, (_, i) => i + 1), 24, 25],
+  );
+  assert.deepEqual(
+    recheckSample(job, true).map((r) => r.index),
+    Array.from({ length: 25 }, (_, i) => i + 1),
+  );
+  rows[4].review_resolution = { status: 'dismissed' };
+  const writes = [];
+  const request = async (path, init) => {
+    if (path.endsWith('/job')) return job;
+    if (path.includes('/leads/real/'))
+      return { lead: { id: path.split('/').at(-1).split('?')[0] } };
+    if (!init && path.endsWith('/reviews/24')) return { original_source_url: rows[3].source_url };
+    assert.equal(init.method, 'POST');
+    const index = Number(path.split('/').at(-1));
+    writes.push(index);
+    return {
+      resolution: {
+        record_id: index === 24 ? 'id-3' : index === 25 ? 'id-2' : 'id-' + index,
+        status: index >= 24 ? 'duplicate' : 'inserted',
+      },
+    };
+  };
+  const report = await recheckRun(job.id, manifest, true, request);
+  assert.equal(report.rows, 22);
+  assert.deepEqual(report.rowCounts, { inserted: 18, dismissed: 1, review: 1, duplicate: 2 });
+  assert.deepEqual([report.insertedCompanies, report.updatedCompanies], [18, 0]);
+  assert.ok(!writes.includes(4) && !writes.includes(5) && writes.includes(24));
+});
 const input = {
   country: 'United States',
   product_scope: 'all',

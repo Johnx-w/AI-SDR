@@ -237,13 +237,23 @@ export const acquisitionApi = {
     key: string,
     actor?: string,
     decision?: AcquisitionReviewDecision,
+    browser_page?: { url: string; text: string },
   ) =>
     request<{ resolution: NonNullable<AcquisitionJob['rows'][number]['review_resolution']> }>(
       `/jobs/${encodeURIComponent(jobId)}/reviews/${index}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-        body: JSON.stringify({ source_url: sourceUrl, actor, decision }),
+        body: JSON.stringify({ source_url: sourceUrl, actor, decision, browser_page }),
+      },
+    ),
+  browserFailure: (jobId: string, index: number, failure: string) =>
+    request<{ resolution: NonNullable<AcquisitionJob['rows'][number]['review_resolution']> }>(
+      `/jobs/${encodeURIComponent(jobId)}/reviews/${index}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ failure }),
       },
     ),
   dismissCandidate: (jobId: string, index: number) =>

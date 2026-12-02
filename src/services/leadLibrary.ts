@@ -4,6 +4,11 @@ import type { ManualConfirmation } from './leadSupplements';
 export interface Prospect {
   id: string;
   name: string;
+  acquisitionSources?: {
+    source_url: string;
+    target_market?: { country: string; status: string };
+    facts?: { field: string; quote: string; source_url: string }[];
+  }[];
   companyIdentity?: {
     legal_name: string | null;
     website_name: string | null;

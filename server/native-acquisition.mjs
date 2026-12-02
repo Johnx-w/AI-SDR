@@ -58,7 +58,11 @@ import {
   websiteRegionPath,
   websiteScope,
 } from './website-metadata.mjs';
-import { researchPageText, hasUsableResearchText } from './research-pages.mjs';
+import {
+  researchPageText,
+  hasUsableResearchText,
+  humanVerificationPage,
+} from './research-pages.mjs';
 import { collectScraplingPage } from './scrapling-collector.mjs';
 import { createAnySearchEvidenceReader } from './anysearch-evidence.mjs';
 import {
@@ -80,7 +84,7 @@ import {
   websiteAdmissionResearchSchema,
 } from './company-research.mjs';
 import { websiteAdmissionVersion } from './customer-eligibility.mjs';
-import { countryMatches, pageRelevance } from './relevance.mjs';
+import { pageRelevance } from './relevance.mjs';
 import { validateTarget } from './search-target.mjs';
 import {
   acquisitionMarkets,
@@ -902,6 +906,7 @@ export class NativeAcquisition {
       onAttempt,
       onCollectionQueue,
       evidenceUrl,
+      verifiedPage,
       target,
       allowFallback = false,
       op,
@@ -1132,6 +1137,21 @@ export class NativeAcquisition {
       retain(snapshot);
       return snapshot.status;
     };
+    if (verifiedPage) {
+      const text = verifiedPage.text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;');
+      const status = record({
+        requested_url: verifiedPage.requested_url,
+        final_url: verifiedPage.url,
+        method: 'human_browser',
+        reason: 'manual_verification',
+        status: 'ok',
+        content: '<p>' + text.replaceAll('\n', '</p><p>') + '</p>',
+      });
+      if (status === 'ok') visited.add(verifiedPage.requested_url);
+    }
     // Discover contact/about/service links from complete HTML before limiting AI input.
     const readPlanned = async () => {
       while (queue.length && visited.size < 5) {
@@ -1202,7 +1222,9 @@ export class NativeAcquisition {
               url = next;
             } else {
               httpStatus = response.http_status;
-              if (unified && [401, 403].includes(httpStatus)) {
+              const verification =
+                response.verification_required || humanVerificationPage(response.html || '');
+              if (unified && (verification || [401, 403].includes(httpStatus))) {
                 if (httpStatus === 403 && url.href === original) fallbackEligible.add(original);
                 status = 'blocked';
                 blocked.add(original);
@@ -1213,7 +1235,7 @@ export class NativeAcquisition {
                   method: 'node',
                   status,
                   reason: 'initial_read',
-                  failure_reason: 'origin_access_denied',
+                  failure_reason: verification ? 'human_verification' : 'origin_access_denied',
                   http_status: httpStatus,
                 });
                 enqueue(url.href, '');
@@ -1563,11 +1585,18 @@ export class NativeAcquisition {
     }
     check();
     if (!researchPages.size)
-      throw Object.assign(new Error('官网页面均未取得有效正文，采集未完成，未调用模型或写入'), {
-        web_usage: op?.web_usage || webUsage.snapshot(),
-        collection_attempts,
-        incomplete_urls: [...failures],
-      });
+      throw Object.assign(
+        new Error(
+          collection_attempts.some((a) => a.failure_reason === 'human_verification')
+            ? '官网要求人机验证，等待人工打开验证网页'
+            : '官网页面均未取得有效正文，采集未完成，未调用模型或写入',
+        ),
+        {
+          web_usage: op?.web_usage || webUsage.snapshot(),
+          collection_attempts,
+          incomplete_urls: [...failures],
+        },
+      );
     const result = () => {
       const captured = [...researchPages.values()];
       const originalChars = captured.reduce((sum, page) => sum + page.text.length, 0);
@@ -1737,7 +1766,14 @@ export class NativeAcquisition {
     if (operation.admission_version === websiteAdmissionVersion) {
       minimal.research.company_name = research.company_name;
       minimal.research.facts = research.facts?.filter((fact) =>
-        ['company_name', 'legal_company_name', 'admission_facts', 'products'].includes(fact.field),
+        [
+          'company_name',
+          'legal_company_name',
+          'admission_facts',
+          'products',
+          'excluded_service_areas',
+          'exclusive_service_areas',
+        ].includes(fact.field),
       );
     }
     const output = this.output(minimal, {
@@ -1778,6 +1814,7 @@ export class NativeAcquisition {
       onCollectionQueue,
       isMaintaining,
       signal,
+      verifiedPage,
       review,
     } = {},
   ) {
@@ -1898,6 +1935,7 @@ export class NativeAcquisition {
         ...(resumable ? { op } : {}),
         refresh: bypassExclusion,
         evidenceUrl: review?.decision?.source_url,
+        verifiedPage,
         allowFallback: !review && !item.target_record_id,
         onCollectionQueue,
         ...(resumable && existing
@@ -2165,19 +2203,18 @@ export class NativeAcquisition {
       }
       if (
         item.directory_id &&
-        (!research.actual_country ||
-          ![
-            research.company_identity?.name,
-            research.company_identity?.website_name,
-            ...(research.company_identity?.aliases || []),
-          ].some((name) => name && subjectName(name) === subjectName(item.directory_name)))
+        ![
+          research.company_identity?.name,
+          research.company_identity?.website_name,
+          ...(research.company_identity?.aliases || []),
+        ].some((name) => name && subjectName(name) === subjectName(item.directory_name))
       ) {
         return this.store.complete(
           op,
           this.output(op, {
             research,
             outcome: 'review',
-            reason: '独立官网尚未核实该名录经营主体或实际经营国家',
+            reason: '独立官网尚未核实该名录经营主体',
           }),
         ).output;
       }
@@ -2203,8 +2240,6 @@ export class NativeAcquisition {
         Boolean(research.company_name) &&
         Boolean(identityVerified) &&
         research.product_match === 'matched' &&
-        !research.market_conflict &&
-        (input.country !== WORLDWIDE_COUNTRY || research.country_match === 'matched') &&
         !hardMismatch &&
         (!unified || research.eligibility?.status === 'eligible');
       if (
@@ -2228,7 +2263,7 @@ export class NativeAcquisition {
               : research.product_match === 'not_matched'
                 ? '官网产品与本次目标不相关'
                 : research.country_match === 'not_matched'
-                  ? '官网所在国家与目标市场不符'
+                  ? '官网明确不服务本次目标市场'
                   : research.customer_type_match === 'not_matched'
                     ? '官网客户类型与本次筛选不符'
                     : research.profile_match === 'not_matched'
@@ -2297,6 +2332,8 @@ export class NativeAcquisition {
           ...(op.verified_post ? { social_post: op.verified_post } : {}),
           ...(item.social_profile_url ? { social_profile_url: item.social_profile_url } : {}),
           name: research.company_identity.name,
+          legal_name: research.company_identity.legal_name,
+          aliases: research.company_identity.aliases,
           registration,
           ...(op.content_key && registration ? { content_key: op.content_key } : {}),
           mode: review ? 'manual' : 'automatic',
@@ -2364,12 +2401,18 @@ export class NativeAcquisition {
           if (typeof corrections[key]?.value === 'string') raw[name] = corrections[key].value;
       } else
         Object.assign(raw, {
-          customer_id: 'web_' + (op.acquisition?.registration?.key || domain),
+          customer_id:
+            'web_' +
+            (op.acquisition?.registration?.key ||
+              (op.acquisition?.legal_name
+                ? domain +
+                  '_' +
+                  createHash('sha256').update(op.acquisition.legal_name).digest('hex').slice(0, 16)
+                : domain)),
           首次发现时间: Date.now(),
           开发状态: '待开发',
         });
-      if (!old && !item.target_record_id && input.country === WORLDWIDE_COUNTRY)
-        raw['国家'] = research.actual_country;
+      if (!old && research.market_conflict) delete raw['国家'];
       if (item.phone_only) {
         if (!old) throw new Error('仅更新电话需要明确的已有记录');
         raw = raw['电话'] ? { 电话: raw['电话'] } : {};
@@ -2999,30 +3042,18 @@ export class NativeAcquisition {
     return this.writePreparedAssessment(op);
   }
   async writePreparedAssessment(op) {
-    // An old paused operation may contain both a researched and a different prepared country.
+    if (op.action === 'insert' && op.research?.target_market?.status === 'not_matched')
+      return this.rejectNewCandidate(op, '官网明确不服务本次目标市场');
     if (op.action === 'insert') {
-      const country = op.input?.input?.country;
-      const allMarkets = country === WORLDWIDE_COUNTRY;
-      const markets = allMarkets ? acquisitionCountryNames : [country];
-      const preparedCountry = canonicalCustomerFields(op.fields)['国家'];
-      const storedMarket = countryFor(typeof preparedCountry === 'string' ? preparedCountry : null);
-      const researchMarket = countryFor(op.research?.actual_country);
-      const conflict = storedMarket && researchMarket && storedMarket.code !== researchMarket.code;
-      const market = countryMatches((storedMarket || researchMarket)?.name, markets);
-      if (!conflict && market === 'not_matched')
-        return this.rejectNewCandidate(op, '官网所在国家与目标市场不符');
-      if (conflict || op.research?.market_conflict || (allMarkets && !storedMarket))
-        return this.store.complete(
-          op,
-          this.output(op, {
-            research: op.research,
-            outcome: 'review',
-            reason:
-              conflict || op.research?.market_conflict
-                ? '官网的经营国家与地址证据不一致'
-                : '官网未核实企业位于获客筛选栏支持的国家',
-          }),
-        ).output;
+      const countryField = canonicalCustomerFields(op.fields)['国家'];
+      const storedCountry = countryFor(typeof countryField === 'string' ? countryField : null);
+      const researchedCountry = countryFor(op.research?.actual_country);
+      if (
+        op.research?.market_conflict ||
+        (storedCountry && researchedCountry && storedCountry.code !== researchedCountry.code)
+      ) {
+        delete op.fields['国家'];
+      }
     }
     if (
       op.action === 'insert' &&
@@ -3139,17 +3170,35 @@ export class NativeAcquisition {
     );
   }
   recordAcquisitionSource(op, recordId) {
-    this.feishu.observeAcquisition(recordId, op.id, {
-      ...op.acquisition,
-      ...(op.discovery_sources?.length || op.input.item.discovery_sources?.length
-        ? { discovery_sources: op.discovery_sources || op.input.item.discovery_sources }
-        : {}),
-      research_trace: op.research_trace,
-      eligibility: op.research?.eligibility,
-      activity: op.research?.activity_verification,
-      opportunities: op.research?.assessment_opportunities,
-      checked_at: new Date().toISOString(),
-    });
+    this.feishu.observeAcquisition(
+      recordId,
+      op.id,
+      {
+        ...op.acquisition,
+        ...(op.discovery_sources?.length || op.input.item.discovery_sources?.length
+          ? { discovery_sources: op.discovery_sources || op.input.item.discovery_sources }
+          : {}),
+        research_trace: op.research_trace,
+        target_market: op.research?.target_market,
+        facts: op.research?.facts?.filter((f) =>
+          [
+            'products',
+            'actual_country',
+            'legal_company_name',
+            'company_name',
+            'admission_facts',
+            'service_areas',
+            'exclusive_service_areas',
+            'excluded_service_areas',
+          ].includes(f.field),
+        ),
+        eligibility: op.research?.eligibility,
+        activity: op.research?.activity_verification,
+        opportunities: op.research?.assessment_opportunities,
+        checked_at: new Date().toISOString(),
+      },
+      op.research?.products ? researchFields(op.research, op.evidence || {}, {}, []) : {},
+    );
   }
   previouslyVerifiedSubject(page, item, op, target) {
     const successful = page.collection_attempts.filter(({ status }) => status === 'ok');

@@ -10,7 +10,7 @@ T12 自动同步随本次版本交付，使用运行环境有效飞书连接和�
 
 [社媒沟通与账号接入](social-inboxes.md)包含五个渠道的连接方式、页面状态和浏览器验收范围。
 
-获客计划、官网准入、跨批累计新增和 Scrapling 排队补抓已有本地实现。「所有国家」覆盖筛选栏中的 25 个出口市场，新任务及重跑默认仅获客。官网读取失败时可启用 AnySearch 正文和 Common Crawl 近期存档取证。仅生产或经销配件、面料的企业排除，兼营企业按成品供货证据判定。生产获客由用户启动。见[现行获客规则](acquisition.md)、[实施规格](unified-acquisition/spec.md)、[实施任务](unified-acquisition/tasks.md)及[统一验收与发布报告](unified-acquisition/release-acceptance.md)。
+获客计划、官网准入、跨批累计新增和 Scrapling 排队补抓已有本地实现。「所有国家」覆盖筛选栏中的 25 个出口市场，新任务及重跑默认仅获客。官网读取失败时可启用 AnySearch 正文和 Common Crawl 近期存档取证。仅生产或经销配件、面料的企业排除，兼营企业按成品供货证据判定。生产获客由用户启动。人工验证接续和历史漏收回查的本地入口见[获客复核](acquisition.md#人工网页验证与历史漏收回查)。见[现行获客规则](acquisition.md)、[实施规格](unified-acquisition/spec.md)、[实施任务](unified-acquisition/tasks.md)及[统一验收与发布报告](unified-acquisition/release-acceptance.md)。
 
 陌生供应商的 PDF、Excel、Word 和 Markdown 报价表接入、人工校对及按邮箱起草见[图文报价清单](mail-automation/README.md#图文报价清单)。
 

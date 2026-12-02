@@ -211,6 +211,7 @@ export interface AcquisitionJob {
       }[];
     };
     review_resolution?: {
+      verification_url?: string | null;
       key?: string;
       source_url: string;
       status:
@@ -221,6 +222,7 @@ export interface AcquisitionJob {
         | 'duplicate'
         | 'review'
         | 'failed'
+        | 'rejected'
         | 'dismissed';
       operation_id?: string;
       record_id?: string | null;
