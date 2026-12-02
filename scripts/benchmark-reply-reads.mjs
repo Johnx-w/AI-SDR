@@ -120,7 +120,7 @@ try {
     ],
     [
       '待办末页',
-      'overview?positivePage=6',
+      'overview?view=positive-replies&positivePage=6',
       (r) =>
         r.positiveReplyPage === 6 &&
         r.positiveReplies.length === 12 &&

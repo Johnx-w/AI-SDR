@@ -262,7 +262,9 @@ export function Dashboard() {
   );
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [positivePage, setPositivePage] = useState(1);
+  const [pageError, setPageError] = useState('');
+  const positivePage = useRef(1);
+  const turnPage = useRef<(page: number) => void>(() => {});
   const [revision, setRevision] = useState(0);
   const cache = useRef<Partial<Record<OverviewPeriod, OverviewData>>>({});
   const data = dataByPeriod[period];
@@ -272,29 +274,57 @@ export function Dashboard() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
     setError('');
-    const load = async () => {
-      if (!alive || pending || !isVisible()) return;
-      if (timer) clearTimeout(timer);
+    setPageError('');
+    let refreshDue = false;
+    const load = async (page?: number) => {
+      if (!alive || !isVisible()) return;
+      if (pending) {
+        if (page === undefined) refreshDue = true;
+        return;
+      }
+      if (page === undefined && timer) clearTimeout(timer);
       pending = true;
       controller = new AbortController();
       setRefreshing(true);
       try {
-        const result = await overviewApi.get(
-          period,
-          AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
-          undefined,
-          positivePage,
-        );
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+        const previous = cache.current[period];
+        if (page !== undefined && previous) {
+          const replies = await overviewApi.positiveReplies(page, previous.scope, signal);
+          if (!alive || controller.signal.aborted) return;
+          positivePage.current = replies.positiveReplyPage;
+          const result = { ...previous, ...replies };
+          cache.current[period] = result;
+          setDataByPeriod((current) => ({ ...current, [period]: result }));
+          setPageError('');
+          return;
+        }
+        const result = await overviewApi.get(period, signal, undefined, positivePage.current);
         if (!alive || controller.signal.aborted) return;
         if (result.range.period !== period) throw new Error('返回的统计期间不一致，请重新读取');
-        if (result.sources.business.state === 'ready' && result.positiveReplyPage !== positivePage)
-          setPositivePage(result.positiveReplyPage);
-        cache.current[period] = result;
-        setDataByPeriod((current) => ({ ...current, [period]: result }));
+        if (result.sources.business.state === 'ready')
+          positivePage.current = result.positiveReplyPage;
+        const keepPage =
+          result.sources.business.state !== 'ready' &&
+          previous?.scope === result.scope &&
+          previous.positiveReplyPage === positivePage.current &&
+          previous.positiveReplyPageSize !== null;
+        const updated = keepPage
+          ? {
+              ...result,
+              positiveReplies: previous.positiveReplies,
+              positiveReplyTotal: previous.positiveReplyTotal,
+              positiveReplyPage: previous.positiveReplyPage,
+              positiveReplyPageSize: previous.positiveReplyPageSize,
+            }
+          : result;
+        cache.current[period] = updated;
+        setDataByPeriod((current) => ({ ...current, [period]: updated }));
         setError('');
+        setPageError(keepPage ? '积极回复暂时无法更新' : '');
       } catch (cause) {
         if (alive && !controller.signal.aborted)
-          setError(
+          (page === undefined ? setError : setPageError)(
             cause instanceof DOMException && cause.name === 'TimeoutError'
               ? '读取超时，请稍后重试'
               : cause instanceof TypeError
@@ -307,7 +337,10 @@ export function Dashboard() {
         pending = false;
         if (alive) {
           setRefreshing(false);
-          if (isVisible()) {
+          if (refreshDue) {
+            refreshDue = false;
+            void load();
+          } else if (page === undefined && isVisible()) {
             const running = cache.current[period]?.jobs.some((job) =>
               ['running', 'stopping'].includes(job.status),
             );
@@ -320,6 +353,7 @@ export function Dashboard() {
       if (timer) clearTimeout(timer);
       if (isVisible()) void load();
     };
+    turnPage.current = load;
     void load();
     document.addEventListener('visibilitychange', visible);
     return () => {
@@ -328,7 +362,7 @@ export function Dashboard() {
       if (timer) clearTimeout(timer);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [period, revision, positivePage]);
+  }, [period, revision]);
 
   const header = (
     <PageHeading
@@ -498,13 +532,18 @@ export function Dashboard() {
             detail="新的索价、索目录或约见会在这里形成待办。"
           />
         ) : null}
+        {pageError && (
+          <p className="ov-error" role="alert">
+            {pageError}。保留当前页，可重试翻页。
+          </p>
+        )}
         {data.positiveReplyPageSize && data.positiveReplyTotal > data.positiveReplyPageSize && (
           <nav className="ov-reply-pages" aria-label="积极回复待办分页">
             <button
               type="button"
               className="btn secondary small"
               disabled={refreshing || data.positiveReplyPage <= 1}
-              onClick={() => setPositivePage(data.positiveReplyPage - 1)}
+              onClick={() => turnPage.current(data.positiveReplyPage - 1)}
             >
               上一页
             </button>
@@ -519,7 +558,7 @@ export function Dashboard() {
                 refreshing ||
                 data.positiveReplyPage * data.positiveReplyPageSize >= data.positiveReplyTotal
               }
-              onClick={() => setPositivePage(data.positiveReplyPage + 1)}
+              onClick={() => turnPage.current(data.positiveReplyPage + 1)}
             >
               下一页
             </button>

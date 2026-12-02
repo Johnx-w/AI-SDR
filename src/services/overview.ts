@@ -15,6 +15,7 @@ export interface OverviewCapture {
   available: boolean | null;
 }
 export interface OverviewData {
+  scope: string;
   asOf: string;
   timeZone: 'Asia/Shanghai';
   range: OverviewRange;
@@ -76,6 +77,26 @@ export interface OverviewData {
 }
 
 export const overviewApi = {
+  async positiveReplies(
+    page: number,
+    scope: string,
+    signal: AbortSignal,
+  ): Promise<
+    Pick<
+      OverviewData,
+      'positiveReplies' | 'positiveReplyTotal' | 'positiveReplyPage' | 'positiveReplyPageSize'
+    >
+  > {
+    const params = new URLSearchParams({
+      view: 'positive-replies',
+      positivePage: String(page),
+      scope,
+    });
+    const response = await fetch('/api/v1/overview?' + params, { signal });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body?.error || '积极回复读取失败，请重试');
+    return body;
+  },
   async reminderCount(signal: AbortSignal): Promise<number> {
     const response = await fetch('/api/v1/overview?summary=reminders', { signal });
     if (!response.ok) throw new Error('提醒计数读取失败');
