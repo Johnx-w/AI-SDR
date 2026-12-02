@@ -1,3 +1,13 @@
+.sequence-header-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(9rem, 13rem);
+  gap: 12px;
+}
+@media (max-width: 600px) {
+  .sequence-header-fields {
+    grid-template-columns: 1fr;
+  }
+}
 .sequence-policy {
   padding: 20px;
 }

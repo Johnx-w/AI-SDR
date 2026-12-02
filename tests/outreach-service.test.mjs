@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { previewOutreachTemplate } from '../server/outreach-template-preview.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
-import { eligibleOutreachFacts } from '../server/outreach-content.mjs';
+import { createOutreachGenerator, eligibleOutreachFacts } from '../server/outreach-content.mjs';
 import { saveSequencePolicy } from '../server/outreach-sequence-policy.mjs';
 import { defaultTemplate } from '../src/domain/sequence-email.mjs';
 
@@ -144,6 +144,102 @@ async function prepare(h, overrides = {}) {
   await h.service.preparing.get(campaign.id);
   return h.service.campaign(campaign.id);
 }
+
+test('模拟投递由序列统一判断法国、德国和加拿大客户的首封与跟进语言', async (t) => {
+  const h = harness();
+  t.after(() => h.service.close());
+  const people = [
+    ['France', 'French', 'Bonjour,'],
+    ['Germany', 'German', 'Guten Tag,'],
+    ['Canada', 'English', 'Hi Company client-2 team,'],
+  ];
+  h.state.leads = people.map(([market], i) => ({ ...buyer('client-' + i), market }));
+  const mailbox = h.boxes[0];
+  const firstBodyInstruction = 'Start from the published product range.';
+  const followInstruction = 'Ask one sourcing question.';
+  saveSequencePolicy(h.service, {
+    mailboxId: mailbox.id,
+    revision: h.service.followUps.policy().revision,
+    name: '语言验证',
+    languageMode: 'country',
+    firstBodyInstruction,
+    firstTemplate: defaultTemplate(true),
+    steps: [{ day: 3, instruction: followInstruction, template: defaultTemplate(false) }],
+  });
+  const env = {
+    RESEARCH_MODEL_PROVIDER: 'openai_compatible',
+    RESEARCH_MODEL_BASE_URL: 'https://test.invalid/v1',
+    RESEARCH_MODEL_API_KEY: 'fixture',
+    RESEARCH_MODEL_MODEL: 'fixture',
+  };
+  h.service.getEnv = () => env;
+  h.service.mailboxes.readMailbox = async () => ({
+    folders: [],
+    hasMore: false,
+    folderCoverage: { sent: true, inbox: true },
+  });
+  const capture = h.service.mailboxes.send;
+  h.service.mailboxes.send = async (id, mail, options) => {
+    await options?.beforeSend?.();
+    return capture(id, mail);
+  };
+  const seen = [];
+  h.service.fetchImpl = async (_url, request) => {
+    const payload = JSON.parse(JSON.parse(request.body).messages[1].content);
+    seen.push(payload);
+    if (payload.review)
+      return Response.json({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: JSON.stringify({ approved: true, feedback: '' }) },
+          },
+        ],
+      });
+    const draft = payload.customer
+      ? {
+          subject: 'Product note',
+          body_text: payload.output_language + ' first.',
+          source_ids: [payload.customer.evidence[0].id],
+        }
+      : { body_text: payload.output_language + ' follow.' };
+    return Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(draft) } }],
+    });
+  };
+  h.service.generator = createOutreachGenerator({ env, fetchImpl: h.service.fetchImpl });
+  const campaign = await prepare(h, {
+    mailboxIds: [mailbox.id],
+    targetCount: 3,
+    followUpEnabled: true,
+    filters: { markets: people.map((p) => p[0]), products: ['pvc'] },
+  });
+  h.service.activate(campaign.id, campaign.revision);
+  for (let i = 0; i < 3; i++) {
+    await h.service.tick();
+    h.state.clock += 31000;
+  }
+  h.state.clock += 3 * 86400000;
+  for (let i = 0; i < 3; i++) {
+    await h.service.tick();
+    h.state.clock += 31000;
+  }
+  for (const [i, [, language, greeting]] of people.entries()) {
+    const lead = h.state.leads[i];
+    const messages = h.deliveries.filter((m) => m.to === lead.email);
+    assert.equal(
+      messages.length,
+      2,
+      JSON.stringify(h.service.followUps.all().map((t) => [t.customerId, t.status, t.reason])),
+    );
+    assert.ok(messages[0].text.includes(greeting + '\n\n' + language + ' first.'));
+    assert.ok(messages[1].text.includes(greeting + '\n\n' + language + ' follow.'));
+    const initial = seen.find((p) => p.customer?.name === lead.name);
+    const follow = seen.find((p) => p.company === lead.name);
+    assert.equal(initial.body_instruction, firstBodyInstruction);
+    assert.equal(follow.writingInstruction, followInstruction);
+  }
+});
 
 test('真实预览没有合格样本时拒绝生成，不得回退到虚构卷帘客户', async (t) => {
   const h = harness();

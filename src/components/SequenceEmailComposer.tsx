@@ -13,16 +13,25 @@ import {
 } from 'lucide-react';
 import { outreachApi } from '../outreachApi';
 import {
-  expandTemplate,
   normalizeTemplate,
   variableLabels,
   type EmailTemplate,
   type CustomVariable,
 } from '../domain/sequence-email.mjs';
 
+import { sequenceLanguage } from '../domain/sequence-language';
+type Suggestion = {
+  subject: string;
+  text: string;
+  variables: CustomVariable[];
+  exampleSubject: string;
+  exampleText: string;
+  reason: string;
+};
 type Mode = 'email' | 'opener' | 'ps' | 'subject' | 'rewrite';
 type Sample = {
   demo?: boolean;
+  market?: string;
   id: string;
   name: string;
   category: string;
@@ -32,6 +41,7 @@ type Sample = {
   productId: string;
   reason: string;
   selection: string;
+  productEvidence?: { quote: string; sourceUrl: string }[];
   roleEvidence: { quote: string; sourceUrl: string }[];
 };
 type Options = {
@@ -100,6 +110,10 @@ export function SequenceEmailComposer({
     [signals, setSignals] = useState(['customer', 'product']);
   useEffect(() => {
     setPanel('menu');
+    setTone('default');
+    setGuidelines('');
+    setSignals(['customer', 'product']);
+    setSelection({ start: 0, end: 0 });
   }, [stepKey]);
   const [variableName, setVariableName] = useState(''),
     [variableGuide, setVariableGuide] = useState(''),
@@ -125,7 +139,7 @@ export function SequenceEmailComposer({
     el.focus();
     el.setSelectionRange(pending.position, pending.position);
   }, [stepKey, template]);
-  const [result, setResult] = useState<{ key: string; subject: string; text: string } | null>(null);
+  const [result, setResult] = useState<(Suggestion & { key: string }) | null>(null);
   const [working, setWorking] = useState(false),
     [aiError, setAiError] = useState('');
   const [preview, setPreview] = useState<{ key: string; value: Preview } | null>(null),
@@ -145,6 +159,7 @@ export function SequenceEmailComposer({
       scopeKey,
       sample.id,
       sample.productId,
+      previewInput.languageMode,
       previewInput.firstTemplate,
       previewInput.firstInstruction,
       previewInput.firstBodyInstruction,
@@ -261,6 +276,7 @@ export function SequenceEmailComposer({
   const selected = template.body.slice(selection.start, selection.end);
   const requestKey = JSON.stringify([
     stepKey,
+    previewKey,
     first,
     panel,
     template,
@@ -278,14 +294,6 @@ export function SequenceEmailComposer({
     setResult(null);
   }, [requestKey]);
   const suggestion = result?.key === requestKey ? result : null;
-  function previewSuggestion(text: string) {
-    if (!sample?.variables) return text;
-    try {
-      return expandTemplate(text, sample.variables);
-    } catch {
-      return text;
-    }
-  }
   function open(next: typeof panel) {
     setPanel(next);
     setAiError('');
@@ -296,9 +304,14 @@ export function SequenceEmailComposer({
     setWorking(true);
     setAiError('');
     try {
-      const v = await outreachApi<{ subject: string; text: string }>('/sequence-policy/assist', {
+      const v = await outreachApi<Suggestion>('/sequence-policy/assist', {
         method: 'POST',
         body: JSON.stringify({
+          ...previewInput,
+          category: customer,
+          mailboxId,
+          productId: representative?.productId,
+          sampleId: representative?.id,
           mode: panel,
           first,
           template,
@@ -363,7 +376,7 @@ export function SequenceEmailComposer({
       setAiError('此名称已存在，请从变量列表中选择或更换名称');
       return;
     }
-    const v = { key, label, instruction };
+    const v = { key, label, instruction, source: available.get(key)?.source };
     if (editKey && (template.subject + template.body).includes('{{' + key + '}}'))
       onChange({
         ...template,
@@ -374,14 +387,26 @@ export function SequenceEmailComposer({
   }
   function apply() {
     if (!suggestion) return;
-    if (panel === 'email')
-      onChange({ ...template, subject: suggestion.subject, body: suggestion.text });
-    else if (panel === 'subject') onChange({ ...template, subject: suggestion.subject });
-    else if (panel === 'rewrite') insert('body', selection.start, selection.end, suggestion.text);
-    else if (panel === 'opener')
-      onChange({ ...template, body: suggestion.text + '\n\n' + template.body });
-    else if (panel === 'ps')
-      onChange({ ...template, body: template.body + '\n\n' + suggestion.text });
+    let { subject, body } = template;
+    if (panel === 'email' || panel === 'subject') subject = suggestion.subject;
+    if (panel === 'email') body = suggestion.text;
+    if (panel === 'rewrite')
+      body = body.slice(0, selection.start) + suggestion.text + body.slice(selection.end);
+    if (panel === 'opener') body = (suggestion.text + '\n\n' + body).trim();
+    if (panel === 'ps') body = (body + '\n\n' + suggestion.text).trim();
+    const variables = [...(template.variables ?? []), ...suggestion.variables].filter((v) =>
+      (subject + body).includes('{{' + v.key + '}}'),
+    );
+    try {
+      normalizeTemplate(
+        { subject: subject || '{{ai_subject}}', body: body || '{{ai_body}}', variables },
+        first,
+      );
+    } catch (e) {
+      setAiError(errorText(e));
+      return;
+    }
+    onChange({ subject, body, variables });
     open('menu');
   }
   const action = (name: string, click: () => void, icon: ReactNode, desc?: string) => (
@@ -457,7 +482,7 @@ export function SequenceEmailComposer({
         </div>
         <footer>称呼和邮箱签名自动添加</footer>
       </section>
-      <section className="compose-preview" aria-label="英文样信">
+      <section className="compose-preview" aria-label="客户样信">
         <header>
           <h3>按客户类别预览</h3>
           {!panel && (
@@ -516,6 +541,9 @@ export function SequenceEmailComposer({
           <section aria-label="代表客户">
             <small>{representative.demo ? '演示样本（非真实客户）' : '真实客户样本'}</small>
             <strong>{representative.name}</strong>
+            <small>
+              生成语言 · {sequenceLanguage(previewInput.languageMode, representative.market).notice}
+            </small>
             <p>
               {representative.category} · {representative.brand} · {representative.product}
             </p>
@@ -528,6 +556,18 @@ export function SequenceEmailComposer({
                 </a>
               </p>
             ))}
+            {representative.productEvidence?.[0] && (
+              <p>
+                {representative.productEvidence[0].quote}{' '}
+                <a
+                  href={representative.productEvidence[0].sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  产品匹配依据
+                </a>
+              </p>
+            )}
             <small>{representative.selection}</small>
             <button
               type="button"
@@ -654,7 +694,7 @@ export function SequenceEmailComposer({
                 '个性化设置',
                 () => open('settings'),
                 <WandSparkles size={17} />,
-                '调整每位客户的生成规则',
+                '只调整当前这封邮件的生成规则',
               )}
             </>
           ) : panel === 'settings' ? (
@@ -817,8 +857,12 @@ export function SequenceEmailComposer({
               {suggestion && (
                 <div className="suggestion" aria-live="polite">
                   <strong>建议稿</strong>
-                  {suggestion.subject && <b>{previewSuggestion(suggestion.subject)}</b>}
-                  <p>{previewSuggestion(suggestion.text)}</p>
+                  {suggestion.exampleSubject && <b>{suggestion.exampleSubject}</b>}
+                  <p>{suggestion.exampleText}</p>
+                  <p>
+                    <strong>采用理由</strong>　{suggestion.reason}
+                  </p>
+                  <small>采用后按每位客户的资料生成。</small>
                   <button type="button" className="assist-primary" onClick={apply}>
                     采用建议
                   </button>
@@ -828,6 +872,8 @@ export function SequenceEmailComposer({
                 type="button"
                 className="assist-primary"
                 disabled={
+                  !representative ||
+                  sampling ||
                   working ||
                   (mode === 'rewrite' && !selected) ||
                   (tone === 'custom' && !guidelines.trim())

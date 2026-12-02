@@ -69,7 +69,12 @@ export function normalizeTemplate(value, first) {
   const defaults = defaultTemplate(first);
   const used = variables
     .filter((v) => (subject + body).includes('{{' + v.key + '}}'))
-    .map((v) => ({ key: v.key, label: v.label.trim(), instruction: v.instruction.trim() }));
+    .map((v) => ({
+      key: v.key,
+      label: v.label.trim(),
+      instruction: v.instruction.trim(),
+      ...(v.source === 'assistant' && { source: 'assistant' }),
+    }));
   return body === defaults.body && subject === defaults.subject
     ? undefined
     : { subject, body, ...(used.length > 0 && { variables: used }) };
@@ -77,7 +82,7 @@ export function normalizeTemplate(value, first) {
 
 export function mailVariables({ company, product, brand, subject, body }) {
   const paragraphs = body.trim().split(/\n\s*\n/u);
-  const sentences = body.trim().match(/[^.!?\n]+[.!?](?=\s|$)/gu) || [];
+  const sentences = body.trim().match(/[^.!?。！？\n]+(?:[.!?](?=\s|$)|[。！？])/gu) || [];
   return {
     company,
     product,
@@ -85,7 +90,7 @@ export function mailVariables({ company, product, brand, subject, body }) {
     ai_subject: subject,
     ai_body: body,
     ai_opener: paragraphs.length > 1 ? paragraphs[0] : sentences[0]?.trim() || body,
-    ai_question: sentences.findLast((s) => s.endsWith('?'))?.trim() || '',
+    ai_question: sentences.findLast((s) => /[?？]$/u.test(s))?.trim() || '',
   };
 }
 

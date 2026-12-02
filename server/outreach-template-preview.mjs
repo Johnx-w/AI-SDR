@@ -1,3 +1,4 @@
+import { sequenceLanguage } from '../src/domain/sequence-language.ts';
 import { personalizationPolicy, templateModelFields } from './sequence-personalization.mjs';
 import { setImmediate } from 'node:timers/promises';
 import { readFileSync } from 'node:fs';
@@ -152,6 +153,7 @@ function sampleDetails({ candidate, mailbox, product, roles }, category) {
   return {
     id: candidate.customerId,
     name: candidate.companyName,
+    market: candidate.leadSnapshot?.market,
     category: categories.find((c) => c.value === category)?.label,
     mailboxId: mailbox.id,
     from: mailbox.email,
@@ -159,6 +161,7 @@ function sampleDetails({ candidate, mailbox, product, roles }, category) {
     product: product.name,
     productId: product.id,
     reason: candidate.matchReason,
+    productEvidence: candidate.evidence.map(({ quote, sourceUrl }) => ({ quote, sourceUrl })),
     roleEvidence: roles.map(({ quote, sourceUrl }) => ({ quote, sourceUrl })),
     selection:
       '按客户编号遍历完整类别，选取通过正式产品匹配校验的首个样本；更换时从当前样本之后继续，末尾循环',
@@ -203,7 +206,9 @@ export async function previewOutreachTemplate(service, input) {
     input.instruction ?? (firstTouch ? policy.firstInstruction : saved?.instruction) ?? '',
   );
   const signature = renderMailboxSignature(mailbox).text;
-  const greeting = 'Hi ' + candidate.companyName + ' team,';
+  const languageMode = input.languageMode === undefined ? policy.languageMode : input.languageMode;
+  const language = sequenceLanguage(languageMode, candidate.leadSnapshot?.market);
+  const greeting = language.greeting.replace('{company}', () => candidate.companyName);
   const requirements = firstWritingRequirements(
     writingInstruction(input.firstBodyInstruction ?? policy.firstBodyInstruction),
     firstTouch
@@ -256,6 +261,7 @@ export async function previewOutreachTemplate(service, input) {
       campaign,
       template,
       includeVariables: true,
+      languageMode,
       now: new Date(service.now()),
       ...requirements,
     });
@@ -323,6 +329,7 @@ export async function previewOutreachTemplate(service, input) {
       campaign,
       template,
       previewOnly: true,
+      languageMode,
       history,
       now: service.now(),
     });

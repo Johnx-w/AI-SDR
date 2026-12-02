@@ -6,6 +6,7 @@ import './sequence-policy.css';
 
 import { SequenceEmailComposer } from './SequenceEmailComposer';
 import { normalizeTemplate, type EmailTemplate } from '../domain/sequence-email.mjs';
+import type { SequenceLanguageMode } from '../domain/sequence-language';
 import choices from '../domain/mail-writing-options.json';
 type Writing = Partial<Record<keyof typeof choices, string>>;
 interface Policy {
@@ -15,6 +16,7 @@ interface Policy {
   ready: boolean;
   firstTemplate?: EmailTemplate;
   firstWriting?: Writing;
+  languageMode?: SequenceLanguageMode;
   name: string;
   revision: number;
   firstInstruction: string;
@@ -52,6 +54,9 @@ function PolicyEditor({
   const [revision, setRevision] = useState(policy.revision);
   const [firstBodyInstruction, setFirstBodyInstruction] = useState(policy.firstBodyInstruction);
   const [firstInstruction, setFirstInstruction] = useState(policy.firstInstruction);
+  const [languageMode, setLanguageMode] = useState<SequenceLanguageMode>(
+    policy.languageMode ?? 'english',
+  );
   const [name, setName] = useState(policy.name);
   const draftRows = (steps: Policy['steps']): DraftStep[] =>
     steps.map((step) => ({
@@ -80,6 +85,7 @@ function PolicyEditor({
       setFirstTemplate(current.firstTemplate ?? emptyTemplate);
       setFirstWriting(current.firstWriting ?? {});
       setName(current.name);
+      setLanguageMode(current.languageMode ?? 'english');
       setFirstInstruction(current.firstInstruction);
       setFirstBodyInstruction(current.firstBodyInstruction);
       setRows(draftRows(current.steps));
@@ -136,6 +142,7 @@ function PolicyEditor({
         method: 'PUT',
         body: JSON.stringify({
           name: name.trim(),
+          languageMode,
           expectedMailboxEmail: policy.mailboxEmail,
           revision,
           firstInstruction,
@@ -174,16 +181,28 @@ function PolicyEditor({
     >
       <form className="sequence-form" onSubmit={save}>
         <div className="modal-body sequence-form-body">
-          <p>发件邮箱 {mailbox.email}。序列名称和跟进天数由各邮箱共用。</p>
-          <label>
-            序列名称
-            <input
-              required
-              maxLength={100}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
+          <p>发件邮箱 {mailbox.email}。序列名称、生成语言和跟进天数由各邮箱共用。</p>
+          <div className="sequence-header-fields">
+            <label>
+              序列名称
+              <input
+                required
+                maxLength={100}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            <label>
+              序列生成语言
+              <select
+                value={languageMode}
+                onChange={(e) => setLanguageMode(e.target.value as SequenceLanguageMode)}
+              >
+                <option value="english">英文（默认）</option>
+                <option value="country">按客户国家生成</option>
+              </select>
+            </label>
+          </div>
           <nav className="sequence-picker" aria-label="选择邮件">
             <button type="button" aria-pressed={!row} onClick={() => setActive('first')}>
               <Mail size={15} />
@@ -241,10 +260,11 @@ function PolicyEditor({
             library={[
               ...(firstTemplate.variables ?? []),
               ...rows.flatMap((r) => r.template?.variables ?? []),
-            ]}
+            ].filter((v) => v.source !== 'assistant')}
             customer={customer}
             onCustomer={setCustomer}
             previewInput={{
+              languageMode,
               expectedMailboxEmail: policy.mailboxEmail,
               step: row ? chronologicalSteps.indexOf(row) + 1 : 0,
               day: row ? Number(row.day) : undefined,
