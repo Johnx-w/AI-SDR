@@ -2,6 +2,12 @@ import { overviewRange, taskBucket, activeDemand } from '../src/domain/overview-
 
 import { isDevelopmentCustomer } from './customer-eligibility.mjs';
 
+export function positiveReplyPageNumber(value) {
+  const page = Number(value);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000000)
+    throw Object.assign(new Error('积极回复待办页码无效'), { status: 400 });
+  return page;
+}
 const dayMs = 86400000;
 const sourceNames = {
   customers: '客户库',
@@ -78,7 +84,7 @@ export class OverviewService {
               ]
             : key === 'products'
               ? data
-              : [...data.jobs, ...data.captures, ...data.schedules];
+              : [{ updatedAt: data.jobsUpdatedAt }, ...data.captures, ...data.schedules];
       const updatedAt = key === 'customers' ? data.syncedAt || null : latest(records, asOf);
       const stale = key === 'customers' && (data.sync?.stale || data.sync?.error);
       const status = {
@@ -114,9 +120,7 @@ export class OverviewService {
     }
   }
   async read({ period = '7d', asOf, positivePage = 1 } = {}) {
-    positivePage = Number(positivePage);
-    if (!Number.isSafeInteger(positivePage) || positivePage < 1 || positivePage > 1000000)
-      throw Object.assign(new Error('积极回复待办页码无效'), { status: 400 });
+    positivePage = positiveReplyPageNumber(positivePage);
     const range = overviewRange(period, asOf || this.now());
     const scope = this.scope();
     if (scope !== this.currentScope) {
@@ -259,37 +263,28 @@ export class OverviewService {
           : null,
       });
     }
-    const jobOrder = { running: 0, stopping: 1, paused: 2, partial: 3, completed: 4 };
-    const jobs = (acquisition?.jobs || [])
-      .filter((job) => job.countPolicy === 'broad-business-v1')
-      .sort(
-        (a, b) =>
-          (jobOrder[a.status] ?? 5) - (jobOrder[b.status] ?? 5) ||
-          (b.createdAt || '').localeCompare(a.createdAt || ''),
-      )
-      .slice(0, 6)
-      .map((job) => ({
-        id: job.id,
-        title: [
-          job.input?.country,
-          job.input?.region,
-          job.input?.products?.map((product) => product.label).join('、') ||
-            job.input?.product ||
-            (job.input?.product_scope === 'all' ? '全部窗饰产品' : ''),
-        ]
-          .filter(Boolean)
-          .join(' · '),
-        status: job.status,
-        inserted: job.inserted || 0,
-        target: job.target || 0,
-        updated: job.updated || 0,
-        pending: job.pending || 0,
-        reason: job.message || job.reason || '',
-        createdAt: job.createdAt,
-        updatedAt: job.updatedAt,
-        to: link('/automation', { tab: 'runs', job: job.id }),
-      }));
-    const jobIds = new Set(acquisition?.jobs.map((job) => job.id));
+    const jobs = (acquisition?.jobs || []).map((job) => ({
+      id: job.id,
+      title: [
+        job.input?.country,
+        job.input?.region,
+        job.input?.products?.map((product) => product.label).join('、') ||
+          job.input?.product ||
+          (job.input?.product_scope === 'all' ? '全部窗饰产品' : ''),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      status: job.status,
+      inserted: job.inserted || 0,
+      target: job.target || 0,
+      updated: job.updated || 0,
+      pending: job.pending || 0,
+      reason: job.message || job.reason || '',
+      createdAt: job.createdAt,
+      updatedAt: job.updatedAt,
+      to: link('/automation', { tab: 'runs', job: job.id }),
+    }));
+    const jobIds = new Set(acquisition?.legacyJobIds);
     const schedules = (acquisition?.schedules || [])
       .filter(
         (plan) =>
@@ -307,6 +302,7 @@ export class OverviewService {
       }));
     const taskLink = (bucket) => businessLink('tasks', { bucket, asOf: range.asOf });
     return {
+      scope,
       asOf: range.asOf,
       timeZone: 'Asia/Shanghai',
       range,

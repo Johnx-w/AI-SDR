@@ -57,7 +57,7 @@ import { recordMailConversation } from './mail-conversation-business.mjs';
 import { validateContactEdit } from './lead-contacts.mjs';
 import { LeadLibrary } from './lead-library.mjs';
 import { LeadPerformance } from './lead-performance.mjs';
-import { OverviewService } from './overview.mjs';
+import { OverviewService, positiveReplyPageNumber } from './overview.mjs';
 import { overviewRange } from '../src/domain/overview-rules.mjs';
 import { websiteScope } from './website-metadata.mjs';
 import { acquisitionJobs, syncOperationalFeishu } from './operational-feishu.mjs';
@@ -425,7 +425,7 @@ export function createApp({
       ...business.state().store.overview(),
       ...outreach().conversations.positiveReplyPage(page),
     }),
-    acquisition: async () => ({ ...(await jobs().overview()), schedules: plans().list() }),
+    acquisition: () => jobs().overview(plans().list()),
     products: () => knowledge().list(),
     scope: () =>
       createHash('sha256')
@@ -588,6 +588,13 @@ export function createApp({
         }
         if (url.pathname === '/api/v1/overview') {
           if (request.method !== 'GET') throw new ApiError(405, '总览仅支持读取');
+          if (url.searchParams.get('view') === 'positive-replies') {
+            const page = positiveReplyPageNumber(url.searchParams.get('positivePage') ?? 1);
+            const expected = url.searchParams.get('scope');
+            if (expected !== null && expected !== overview.scope())
+              throw new ApiError(409, '客户表已切换，请刷新总览');
+            return await pageJson(response, 200, outreach().conversations.positiveReplyPage(page));
+          }
           if (url.searchParams.get('summary') === 'reminders') {
             const store = business.state().store;
             const due = store.db

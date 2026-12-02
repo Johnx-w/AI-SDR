@@ -1,6 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { BatchJobs } from '../server/batch-jobs.mjs';
+import { AcquisitionSchedules } from '../server/acquisition-schedules.mjs';
 import { seedCustomers } from './helpers/customer-library.mjs';
 import { withFeishuAuth } from './helpers/feishu.mjs';
 import test from 'node:test';
@@ -161,6 +164,14 @@ test('总览分页稳定，提醒只统计总数，越界页收敛且非法页�
       ['Re: Product 25', 'Re: Product 26', 'Re: Product 27'],
     );
     assert.equal((await fetch(root + '/api/v1/overview?positivePage=-1')).status, 400);
+    assert.equal(
+      (await fetch(root + '/api/v1/overview?view=positive-replies&positivePage=-1')).status,
+      400,
+    );
+    assert.equal(
+      (await fetch(root + '/api/v1/overview?view=positive-replies&scope=obsolete')).status,
+      409,
+    );
     service.conversations.positiveReplyTasks = assert.fail;
     service.conversations.customerLookup = assert.fail;
     assert.equal(overview.positiveReplies[0].requestType, 'quote');
@@ -169,4 +180,101 @@ test('总览分页稳定，提醒只统计总数，越界页收敛且非法页�
       28,
     );
   });
+});
+
+test('获客总览按业务范围核对前六条、旧计划归属、历史更新时间和新增台账', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'overview-scopes-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = {
+    BATCH_DB_PATH: join(dir, 'jobs.sqlite'),
+    SCHEDULE_DB_PATH: join(dir, 'plans.sqlite'),
+  };
+  const manager = new BatchJobs({ path: env.BATCH_DB_PATH, schedule: false });
+  const schedules = new AcquisitionSchedules({ path: env.SCHEDULE_DB_PATH });
+  const asOf = '2026-10-25T02:00:00.000Z';
+  const stamp = '2026-10-24T01:00:00.000Z';
+  const newest = '2026-10-25T00:30:01.123Z';
+  try {
+    for (const name of ['one', 'two']) {
+      const scope = createHash('sha256')
+        .update(JSON.stringify(['', name]))
+        .digest('hex');
+      const insert = manager.db.prepare('INSERT INTO jobs VALUES(?,?,?,?)');
+      for (let n = 0; n < 10; n++) {
+        const id = name + '-' + n;
+        insert.run(
+          id,
+          id,
+          'fixture',
+          JSON.stringify({
+            id,
+            scope,
+            countPolicy: n === 0 ? 'legacy' : 'broad-business-v1',
+            status: n === 1 ? 'partial' : 'completed',
+            createdAt: stamp,
+            updatedAt: n === 0 ? newest : stamp,
+            input: { country: id },
+          }),
+        );
+      }
+      for (const [planId, lastJobId, nextRunAt] of [
+        ['plan-' + name, name + '-0', '2026-12-01'],
+        ['seventh-' + name, name + '-4', '2026-12-02'],
+      ]) {
+        schedules.db
+          .prepare('INSERT INTO schedules VALUES(?,?,?,?)')
+          .run(
+            planId,
+            planId,
+            'fixture',
+            JSON.stringify({ id: planId, name: planId, status: 'paused', lastJobId, nextRunAt }),
+          );
+      }
+      for (let n = 0; n < (name === 'one' ? 2 : 1); n++) {
+        const id = name + '-customer-' + n;
+        manager.db.prepare('INSERT INTO handoff_entities VALUES(?,?,?,?)').run(
+          scope,
+          id,
+          id + '.example',
+          JSON.stringify({
+            count_policy: 'broad-business-v1',
+            captured_at: stamp,
+            created_job: name + '-0',
+          }),
+        );
+      }
+    }
+  } finally {
+    manager.close();
+    schedules.close();
+  }
+  for (const [name, count] of [
+    ['one', 2],
+    ['two', 1],
+    ['empty', 0],
+  ]) {
+    await withApp(
+      { env: { ...env, FEISHU_TABLE_ID: name }, fetchImpl: assert.fail },
+      async (root) => {
+        const r = await fetch(root + '/api/v1/overview?asOf=' + asOf);
+        assert.equal(r.status, 200);
+        const data = await r.json();
+        assert.equal(data.sources.acquisition.state, 'ready');
+        assert.equal(data.sources.acquisition.updatedAt, count ? newest : asOf);
+        assert.deepEqual(
+          data.jobs.map((j) => j.id),
+          count ? [1, 9, 8, 7, 6, 5].map((n) => name + '-' + n) : [],
+        );
+        assert.deepEqual(
+          data.schedules.map((p) => p.id),
+          count ? ['plan-' + name, 'seventh-' + name] : [],
+        );
+        assert.equal(data.metrics.newCompanies, count);
+        assert.deepEqual(
+          data.captures.map((c) => c.customerId).sort(),
+          Array.from({ length: count }, (_, i) => name + '-customer-' + i),
+        );
+      },
+    );
+  }
 });

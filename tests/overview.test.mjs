@@ -435,8 +435,15 @@ test('旧scope的pending读超时后不能污染新scope缓存', async () => {
   assert(stale.priority.some((row) => row.customerId === 'current'));
 });
 
-test('新增账本隔离客户表、忽略存量，总览读取让出请求且不受最近100轮限制', async () => {
-  const manager = new BatchJobs({ scope: 'current', schedule: false });
+test('新增账本隔离客户表、忽略存量，最新六轮走排序索引且旧收录不受最近100轮限制', async (t) => {
+  const manager = new BatchJobs({
+    scope: 'current',
+    schedule: false,
+    readAcquisitionCaptures: () => [
+      { customerId: 'new-one', domain: 'duplicate.example', capturedAt: asOf, jobId: 'duplicate' },
+      { customerId: 'manual-two', domain: 'manual.example', capturedAt: asOf, jobId: 'manual' },
+    ],
+  });
   try {
     for (let n = 0; n < 105; n++)
       manager.db.prepare('INSERT INTO jobs VALUES(?,?,?,?)').run(
@@ -445,6 +452,7 @@ test('新增账本隔离客户表、忽略存量，总览读取让出请求且�
         'hash',
         JSON.stringify({
           id: 'job-' + n,
+          countPolicy: 'broad-business-v1',
           scope: 'current',
           status: 'completed',
           input: {},
@@ -489,22 +497,40 @@ test('新增账本隔离客户表、忽略存量，总览读取让出请求且�
         'hash',
         JSON.stringify({ id: 'unknown', status: 'completed' }),
       );
-    let finished = false;
-    const reading = Promise.resolve(manager.overview()).then((snapshot) => {
-      finished = true;
-      return snapshot;
-    });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(finished, false);
-    const snapshot = await reading;
+    const prepare = t.mock.method(manager.db, 'prepare');
+    const snapshot = await manager.overview([{ lastJobId: 'job-0' }, { lastJobId: 'foreign' }]);
+    const statements = prepare.mock.calls.map((call) => call.arguments[0]);
+    prepare.mock.restore();
+    for (const [pattern, expected, params] of [
+      [/LIMIT 6/, 'jobs_overview_rank', ['current']],
+      [/SELECT max/i, 'jobs_overview_updated', ['current']],
+      [/json_each/, 'jobs_overview_card', ['["job-0"]', 'current']],
+    ]) {
+      const sql = statements.find((s) => pattern.test(s));
+      assert.ok(sql, String(pattern));
+      const plan = manager.db
+        .prepare('EXPLAIN QUERY PLAN ' + sql)
+        .all(...params)
+        .map((r) => r.detail)
+        .join(' | ');
+      t.diagnostic(plan);
+      assert.ok(plan.includes(expected), plan);
+      assert.doesNotMatch(plan, /SCAN (?:jobs|ranked)|TEMP B-TREE/i);
+    }
+    assert.deepEqual(snapshot.legacyJobIds, ['job-0']);
     assert.equal(manager.list().length, 100);
-    assert.equal(snapshot.jobs.length, 105);
+    assert.equal(snapshot.jobs.length, 6);
     assert.deepEqual(
       snapshot.jobs.slice(0, 2).map(({ id }) => id),
       ['job-104', 'job-103'],
     );
-    assert.equal(snapshot.captures.length, 1);
-    assert.equal(snapshot.captures[0].customerId, 'new-one');
+    assert.deepEqual(
+      snapshot.captures.map((row) => [row.customerId, row.jobId]),
+      [
+        ['new-one', 'job-0'],
+        ['manual-two', 'manual'],
+      ],
+    );
     assert.equal(
       snapshot.jobs.some((row) => ['foreign', 'unknown'].includes(row.id)),
       false,
@@ -519,15 +545,8 @@ test('旧交接目标不冒充新收录进度，当前口径执行与计划保�
     acquisition: () => ({
       scope: 'current',
       captures: [],
+      legacyJobIds: ['legacy'],
       jobs: [
-        {
-          id: 'legacy',
-          status: 'completed',
-          inserted: 100,
-          target: 5,
-          input: { country: '英国' },
-          createdAt: asOf,
-        },
         {
           id: 'current-job',
           countPolicy: 'broad-business-v1',

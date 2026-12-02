@@ -146,6 +146,21 @@ const executionRecordGroup = `CASE
   WHEN json_extract(data,'$.status') = 'paused' THEN 'paused'
   ELSE 'history'
 END`;
+const overviewScope = "json_extract(data,'$.scope')";
+const overviewPolicy = "json_extract(data,'$.countPolicy')='broad-business-v1'";
+const overviewPriority =
+  "CASE json_extract(data,'$.status') WHEN 'running' THEN 5 WHEN 'stopping' THEN 4 WHEN 'paused' THEN 3 WHEN 'partial' THEN 2 WHEN 'completed' THEN 1 ELSE 0 END";
+const overviewCreated = "COALESCE(json_extract(data,'$.createdAt'),'')";
+const jobTimestamp =
+  "COALESCE(NULLIF(json_extract(data,'$.updatedAt'),''), json_extract(data,'$.createdAt'))";
+const overviewUpdated = `CASE WHEN ${jobTimestamp} GLOB '[0-9]*' THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${jobTimestamp}) END`;
+const overviewCard = `json_object(
+        'id',id,'input',json_object('country',data -> '$.input.country','region',data -> '$.input.region',
+          'product',data -> '$.input.product','products',data -> '$.input.products','product_scope',data -> '$.input.product_scope'),
+        'status',data -> '$.status','inserted',data -> '$.inserted',
+        'target',data -> '$.target','updated',data -> '$.updated','pending',data -> '$.pending',
+        'reason',data -> '$.reason','createdAt',data -> '$.createdAt','updatedAt',data -> '$.updatedAt'
+      )`;
 const executionRecordPageSize = 10;
 const activeJobStatus = "json_extract(data,'$.status') IN ('running','stopping','paused')";
 const runningJobStatus = "json_extract(data,'$.status') IN ('running','stopping')";
@@ -199,6 +214,11 @@ export class BatchJobs {
     this.db.exec(
       `CREATE INDEX IF NOT EXISTS jobs_by_execution_group ON jobs(${executionRecordGroup})`,
     );
+    // A reverse index walk preserves the existing newest-row tie break.
+    this.db
+      .exec(`CREATE INDEX IF NOT EXISTS jobs_overview_rank ON jobs(${overviewScope},${overviewPriority},${overviewCreated}) WHERE ${overviewPolicy};
+      CREATE INDEX IF NOT EXISTS jobs_overview_updated ON jobs(${overviewScope},${overviewUpdated});
+      CREATE INDEX IF NOT EXISTS jobs_overview_card ON jobs(id,${overviewScope},${overviewCard})`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS handoff_entities (
       scope TEXT NOT NULL, record_id TEXT NOT NULL, domain TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(scope,record_id), UNIQUE(scope,domain)
@@ -366,32 +386,43 @@ export class BatchJobs {
     }
     return { groups, pageSize: executionRecordPageSize, selectedFound: Boolean(selected) };
   }
-  async overview() {
+  async overview(schedules = []) {
+    await yieldToRequests();
     // The persisted identity ledger is the source of confirmed new companies.
     // Neither the last 100 jobs nor a customer's last research time can replace it.
     const entities = this.db
       .prepare('SELECT record_id,domain,data FROM handoff_entities WHERE scope=?')
       .all(this.scope)
       .map((row) => ({ ...row, data: JSON.parse(row.data) }));
-    const jobs = [];
-    const ids = this.db.prepare('SELECT rowid FROM jobs ORDER BY rowid DESC');
-    ids.setReadBigInts(true);
-    const read = this.db.prepare(`SELECT
-      CASE WHEN json_extract(data,'$.scope')=? THEN json_object(
-        'id',data -> '$.id','input',data -> '$.input','status',data -> '$.status',
-        'countPolicy',data -> '$.countPolicy','inserted',data -> '$.inserted',
-        'target',data -> '$.target','updated',data -> '$.updated','pending',data -> '$.pending',
-        'reason',data -> '$.reason','createdAt',data -> '$.createdAt','updatedAt',data -> '$.updatedAt'
-      ) END AS summary FROM jobs WHERE rowid=?`);
-    // Historical rounds can hold megabytes of research evidence. Yield after each source row.
-    for (const { rowid } of ids.all()) {
-      const row = read.get(this.scope, rowid);
-      if (row?.summary) {
-        const job = JSON.parse(row.summary);
-        jobs.push({ ...job, message: labels[job.reason] || '' });
-      }
-      await yieldToRequests();
-    }
+    const jobs = this.db
+      .prepare(
+        `SELECT (SELECT ${overviewCard} FROM jobs INDEXED BY jobs_overview_card WHERE id=ranked.id) AS summary
+      FROM jobs AS ranked WHERE ${overviewScope}=? AND ${overviewPolicy}
+      ORDER BY ${overviewPriority} DESC, ${overviewCreated} DESC, rowid DESC LIMIT 6`,
+      )
+      .all(this.scope)
+      .map(({ summary }) => {
+        const job = JSON.parse(summary);
+        return { ...job, message: labels[job.reason] || '' };
+      });
+    const jobsUpdatedAt = this.db
+      .prepare(
+        `SELECT max(${overviewUpdated}) AS stamp
+      FROM jobs WHERE ${overviewScope}=?`,
+      )
+      .get(this.scope).stamp;
+    const legacyIds = schedules
+      .filter((plan) => !plan.scope && plan.lastJobId)
+      .map((plan) => plan.lastJobId);
+    const legacyJobIds = legacyIds.length
+      ? this.db
+          .prepare(
+            `SELECT jobs.id FROM json_each(?) AS refs
+      CROSS JOIN jobs INDEXED BY jobs_overview_card ON jobs.id=refs.value WHERE ${overviewScope}=?`,
+          )
+          .all(JSON.stringify(legacyIds), this.scope)
+          .map((row) => row.id)
+      : [];
     const captures = entities
       .filter(
         (row) =>
@@ -407,7 +438,14 @@ export class BatchJobs {
     const uniqueCaptures = new Map(captures.map((capture) => [capture.customerId, capture]));
     for (const capture of this.readAcquisitionCaptures())
       if (!uniqueCaptures.has(capture.customerId)) uniqueCaptures.set(capture.customerId, capture);
-    return { jobs, captures: [...uniqueCaptures.values()], scope: this.scope };
+    return {
+      jobs,
+      jobsUpdatedAt,
+      schedules,
+      legacyJobIds,
+      captures: [...uniqueCaptures.values()],
+      scope: this.scope,
+    };
   }
   get busy() {
     return this.working.size > 0 || this.resuming.size > 0;
