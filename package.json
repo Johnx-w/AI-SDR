@@ -28,6 +28,7 @@
     "format": "prettier --write src server scripts tests docs README.md *.json *.ts",
     "format:check": "prettier --check src server scripts tests docs README.md *.json *.ts",
     "import:price-catalog": "node --env-file-if-exists=.env scripts/import-price-catalog.mjs",
+    "prototype:sources": "vite --mode local-sources --host 127.0.0.1 --port 5287 --strictPort",
     "prototype:directories": "vite --mode acquisition-channel-prototype --host 127.0.0.1 --port 5186 --strictPort",
     "prototype:sequence-scroll": "npm run build && node scripts/prototype-sequence-scroll.mjs"
   },

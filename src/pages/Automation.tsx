@@ -1,7 +1,7 @@
 import { SectionWorkspace } from '../components/SectionWorkspace';
 import { lazy, useEffect, useRef, useState } from 'react';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   CalendarDays,
@@ -60,6 +60,14 @@ import { formatBeijingTime } from '../domain/date-time.mjs';
 import { ScheduledAcquisition } from './ScheduledAcquisition';
 import { ExecutionRecords } from './ExecutionRecords';
 
+import { defaultConfig, labels, type Source } from '../demo/sourceModel';
+const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources';
+const SourceOptions = localDemo
+  ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceOptions })))
+  : null;
+const SourceResults = localDemo
+  ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceResults })))
+  : null;
 type Submission = {
   key: string;
   input: WorkflowInput;
@@ -131,15 +139,25 @@ export function Automation() {
     (DirectoryPrototype && requestedTab === 'directories')
       ? requestedTab
       : 'new';
+  const location = useLocation();
+  const draft = localDemo
+    ? (location.state?.sourceDraft as
+        | { config: typeof defaultConfig; input: WorkflowInput; targetCount: number }
+        | undefined)
+    : undefined;
+  const [config, setConfig] = useState(draft?.config || defaultConfig);
+  const [customsConnected, setCustomsConnected] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<Partial<Record<Source, boolean>>>({});
   const [restored] = useState(readSubmission);
   const [input, setInput] = useState<WorkflowInput>({
     ...initialInput,
+    ...draft?.input,
     ...(restored ? editableInput(restored.input) : {}),
   });
   const [runMode, setRunMode] = useState(
     restored?.mode || (params.get('mode') === 'scheduled' ? 'scheduled' : 'now'),
   );
-  const [targetCount, setTargetCount] = useState(restored?.target || 20);
+  const [targetCount, setTargetCount] = useState(draft?.targetCount || restored?.target || 20);
   const [name, setName] = useState<string | null>(restored?.name ?? null);
   const [timing, setTiming] = useState<ScheduleTiming>(
     restored?.timing || {
@@ -369,7 +387,26 @@ export function Automation() {
     }
   }
   const weeklyRuns = (timing.weekdays?.length ?? 0) * timing.times.length;
+  const sourceError = !localDemo
+    ? ''
+    : config.sources.includes('customs') && !customsConnected
+      ? '请先配置海关数据并测试连接'
+      : !config.sources.length
+        ? '至少选择一种获客来源'
+        : config.sources.some((s) => unconfirmed[s])
+          ? '请确认或取消正在预览的名录'
+          : config.sources.some((s) => (s === 'fair' || s === 'directory') && !config[s].length)
+            ? '请为选中的名录上传文件并确认导入'
+            : config.sources.includes('customs') &&
+                (!config.query.term.trim() ||
+                  (config.query.start && config.query.end && config.query.start > config.query.end))
+              ? '请检查海关查询词和日期'
+              : '';
+  const productFilters = allProductScope
+    ? []
+    : selected.flatMap((p) => [p.value, p.label, ...(p.aliases || [])]);
   const canSubmit =
+    !sourceError &&
     status?.configured &&
     !statusError &&
     !previewError &&
@@ -385,6 +422,30 @@ export function Automation() {
     (!rerunId || !editError);
   async function submit(retry = false, confirmedSending = false) {
     if (submissionRef.current || (!retry && (!canSubmit || locked))) return;
+    if (localDemo) {
+      submissionRef.current = true;
+      setSubmitting(true);
+      setError('');
+      try {
+        const { readStore, runTask, saveStore } = await import('../demo/sourceModel');
+        const state = await runTask(
+          readStore(),
+          config,
+          input.country,
+          productFilters,
+          scheduleName,
+          targetCount,
+        );
+        saveStore(state);
+        setParams({ tab: 'runs', job: state.runs[0].id });
+      } catch (e) {
+        setError('任务未保存：' + (e as Error).message);
+      } finally {
+        submissionRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
     const request = retry
       ? pending
       : {
@@ -542,7 +603,8 @@ export function Automation() {
         </p>
         {runMode === 'now' ? (
           <p>
-            立即执行一轮<small>离开页面后，服务端继续运行</small>
+            立即执行一轮
+            {!localDemo && <small>离开页面后，服务端继续运行</small>}
           </p>
         ) : (
           <>
@@ -592,6 +654,13 @@ export function Automation() {
           )}
         </p>
       </div>
+      {localDemo && (
+        <div className="acq-summary-block">
+          <h3>获客来源</h3>
+          <p>{config.sources.map((s) => labels[s]).join('、') || '尚未选择'}</p>
+          {sourceError && <small>{sourceError}</small>}
+        </div>
+      )}
       <button
         className="btn primary acq-submit"
         form="acquisition-create"
@@ -677,7 +746,11 @@ export function Automation() {
         {tab === 'schedules' ? (
           <ScheduledAcquisition />
         ) : tab === 'runs' ? (
-          <ExecutionRecords selectedId={params.get('job') || undefined} />
+          SourceResults ? (
+            <SourceResults />
+          ) : (
+            <ExecutionRecords selectedId={params.get('job') || undefined} />
+          )
         ) : tab === 'directories' && DirectoryPrototype ? (
           <DirectoryPrototype />
         ) : tab === 'platforms' ? (
@@ -737,6 +810,23 @@ export function Automation() {
                 }}
               >
                 <fieldset className="acq-form-fields" disabled={locked}>
+                  {SourceOptions && (
+                    <SourceOptions
+                      config={config}
+                      update={setConfig}
+                      onCustomsConnectionChange={setCustomsConnected}
+                      settingsState={{
+                        sourceTask: {
+                          pathname: '/automation',
+                          search: location.search,
+                          state: { sourceDraft: { config, input, targetCount } },
+                        },
+                      }}
+                      country={input.country}
+                      products={productFilters}
+                      pending={(s, b) => setUnconfirmed((v) => ({ ...v, [s]: b }))}
+                    />
+                  )}
                   <section className="panel acq-config-section">
                     <header>
                       <span className="acq-step-number">01</span>
@@ -956,6 +1046,7 @@ export function Automation() {
                               type="radio"
                               name="run-mode"
                               value={value}
+                              disabled={localDemo && value === 'scheduled'}
                               checked={runMode === value}
                               onChange={() => setRunMode(value)}
                             />
@@ -1169,6 +1260,7 @@ export function Automation() {
                         <input
                           type="radio"
                           name="acquisition-followup"
+                          disabled={localDemo}
                           checked={input.auto_first_touch === true}
                           onChange={() => patch({ auto_first_touch: true })}
                         />

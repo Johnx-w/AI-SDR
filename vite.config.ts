@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     {
@@ -105,6 +105,9 @@ export default defineConfig({
     host: '127.0.0.1',
     port: Number(process.env.VITE_PORT || 5174),
     strictPort: true,
-    proxy: { '/api': `http://127.0.0.1:${process.env.VITE_API_PORT || 4311}` },
+    proxy:
+      mode === 'local-sources'
+        ? {}
+        : { '/api': `http://127.0.0.1:${process.env.VITE_API_PORT || 4311}` },
   },
-});
+}));
