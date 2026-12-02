@@ -231,6 +231,7 @@ export class BatchJobs {
     this.workPromises = new Map();
     this.collecting = new Map();
     this.resuming = new Set();
+    this.recoveringJobs = new Set();
     this.closed = false;
     for (const { id } of this.db
       .prepare(
@@ -436,6 +437,34 @@ export class BatchJobs {
   }
   active() {
     return this.activeJobs()[0];
+  }
+  connectionBlocker({ includePaused }) {
+    const recovering = this.recoveringJobs.values().next().value;
+    const resuming = this.resuming.values().next().value;
+    const working = this.working.values().next().value ?? this.workPromises.keys().next().value;
+    const runningId = recovering ?? resuming ?? working;
+    const projection = `SELECT id, json_extract(data,'$.input.country') AS country,
+      json_extract(data,'$.status') AS status FROM jobs`;
+    const job = runningId
+      ? this.db.prepare(projection + ' WHERE id=?').get(runningId)
+      : this.db
+          .prepare(
+            projection +
+              ' INDEXED BY one_active_job_per_country WHERE ' +
+              activeJobStatus +
+              (includePaused ? '' : ' AND ' + runningJobStatus) +
+              ' ORDER BY rowid DESC LIMIT 1',
+          )
+          .get();
+    if (!job) return;
+    const state = recovering
+      ? '正在核对中断请求'
+      : resuming
+        ? '正在恢复'
+        : working && !['running', 'stopping'].includes(job.status)
+          ? '仍有请求或收尾工作在途'
+          : { running: '运行中', stopping: '停止中', paused: '已暂停' }[job.status];
+    return `获客轮次${job.country ? ' ' + job.country : ''}（${job.id}）${state}`;
   }
   blockingJob(country) {
     const row = this.db
@@ -938,7 +967,7 @@ export class BatchJobs {
       ['running', 'completed', 'partial'].includes(current.status)
     )
       return current;
-    if (this.working.has(id) || this.resuming.has(id) || (this.recovering && !automatic))
+    if (this.working.has(id) || this.resuming.has(id) || (this.recoveringJobs.size && !automatic))
       throw fail(409, '当前企业仍在处理中');
     this.resuming.add(id);
     try {
@@ -1039,10 +1068,12 @@ export class BatchJobs {
     for (const { id } of candidates) {
       if (this.closed || this.isMaintaining()) break;
       if (this.working.has(id) || this.resuming.has(id)) continue;
+      this.recoveringJobs.add(id);
       work.push(
         Promise.resolve()
           .then(() => this.resumeJob(this.get(id)))
-          .catch(() => {}),
+          .catch(() => {})
+          .finally(() => this.recoveringJobs.delete(id)),
       );
       await yieldToRequests();
     }
