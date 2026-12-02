@@ -1,4 +1,5 @@
 import { defaultTemplate, normalizeTemplate } from '../src/domain/sequence-email.mjs';
+import { sequenceLanguageMode } from '../src/domain/sequence-language.ts';
 import { mailboxAccountKey } from './mail-conversations.mjs';
 import { normalizeWritingOptions } from './mail-writing-options.mjs';
 const defaults = {
@@ -170,6 +171,7 @@ export function mailboxSequencePolicy(service, mailboxId, policy = sequencePolic
     mailboxEmail: mailbox.email,
     revision: policy.revision,
     name: policy.name,
+    languageMode: sequenceLanguageMode(policy.languageMode),
     ready: sequenceReady({ ...policy, activeDays }, mailbox),
     activeDays,
     firstInstruction: template?.firstInstruction ?? '',
@@ -214,7 +216,12 @@ function freezeMailbox(db, policy, mailbox) {
   const steps = (mailboxTemplate(policy, mailbox)?.steps ?? []).filter(
     (step) => policy.activeDays.includes(step.day) && step.template,
   );
-  const snapshot = { name: policy.name, mailboxPolicyRevision: policy.revision, steps };
+  const snapshot = {
+    name: policy.name,
+    languageMode: sequenceLanguageMode(policy.languageMode),
+    mailboxPolicyRevision: policy.revision,
+    steps,
+  };
   const data = JSON.stringify(snapshot);
   const existing = db
     .prepare('SELECT revision FROM outreach_sequence_policies WHERE revision < 0 AND data=?')
@@ -268,6 +275,9 @@ export function saveSequencePolicy(service, input, mailboxId = input?.mailboxId)
     const previous = mailboxSequencePolicy(service, mailboxId, current);
     checkSequenceMailbox(previous.mailboxEmail, input.expectedMailboxEmail);
     const key = mailboxAccountKey({ id: mailboxId, email: previous.mailboxEmail });
+    const languageMode = sequenceLanguageMode(
+      input.languageMode === undefined ? previous.languageMode : input.languageMode,
+    );
     const sourceDays = new Map();
     const steps = input.steps
       .map((item) => {
@@ -313,6 +323,7 @@ export function saveSequencePolicy(service, input, mailboxId = input?.mailboxId)
         ([day, from]) => day !== from && current.steps.some((s) => s.day === from),
       ) &&
       name === current.name &&
+      languageMode === previous.languageMode &&
       JSON.stringify(steps) === JSON.stringify(previous.steps)
     )
       return previous;
@@ -350,6 +361,7 @@ export function saveSequencePolicy(service, input, mailboxId = input?.mailboxId)
       template.readyOnce ||= hasMailForDays(template, days);
     const policy = {
       name,
+      languageMode,
       steps: days.map((day) => ({ day })),
       baseDays: days.filter((day) => sourceDays.get(day) === day && current.baseDays.includes(day)),
       mailboxes,

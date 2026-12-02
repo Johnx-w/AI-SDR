@@ -1,4 +1,9 @@
-export type CustomVariable = { key: string; label: string; instruction: string };
+export type CustomVariable = {
+  key: string;
+  label: string;
+  instruction: string;
+  source?: 'assistant';
+};
 export type EmailTemplate = { subject: string; body: string; variables?: CustomVariable[] };
 export const variableLabels: Record<string, string>;
 export function defaultTemplate(first: boolean): EmailTemplate;

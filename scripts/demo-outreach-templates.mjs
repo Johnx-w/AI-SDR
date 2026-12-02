@@ -1,4 +1,4 @@
-// Run from the repository after npm run build. No .env, credentials, network model or SMTP.
+// Local simulated mailbox. Optional --writing-assistant uses the configured writing model.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -30,12 +30,21 @@ async function model(url, request) {
   assert.equal(String(url), 'https://offline.invalid/v1/chat/completions');
   const { messages, response_format } = JSON.parse(request.body);
   const data = JSON.parse(messages[1].content);
+  if (data.review === 'sequence_copy')
+    return Response.json({
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: { content: JSON.stringify({ approved: true, feedback: '' }) },
+        },
+      ],
+    });
   if (data.mode) {
     const text =
       {
-        email: '{{ai_opener}}\n\nAt {{brand}}, we supply {{product}}.\n\n{{ai_question}}',
-        opener: '{{ai_opener}}',
-        ps: 'P.S. {{ai_question}}',
+        email: 'Open with the verified product range and ask one sourcing question.',
+        opener: 'Use one concrete detail from the verified product quote in a single opening line.',
+        ps: 'Write a one-line postscript asking about the matching product.',
         rewrite: data.selection.includes('{{') ? data.selection : 'Would a brief overview help?',
       }[data.mode] || '';
     return Response.json({
@@ -44,10 +53,10 @@ async function model(url, request) {
           finish_reason: 'stop',
           message: {
             content: JSON.stringify({
-              subject: ['email', 'subject'].includes(data.mode)
-                ? '{{product}} for {{company}}'
-                : '',
-              text,
+              ...(['email', 'subject'].includes(data.mode) && {
+                subject: 'Name the product and its business context in a short subject.',
+              }),
+              ...(data.mode !== 'subject' && { text }),
             }),
           },
         },
@@ -99,10 +108,14 @@ async function model(url, request) {
       };
   for (const rule of data.personalization_rules || []) {
     draft[rule.key] =
-      data.customer?.business === 'manufacturer'
-        ? 'Your workshop assembles roller blinds.'
-        : 'Your range includes roller blinds.';
+      rule.label === '邮件主题'
+        ? 'Roller blinds sourcing'
+        : data.customer?.business === 'manufacturer'
+          ? 'Your workshop assembles roller blinds.'
+          : 'Your range includes roller blinds.';
   }
+  if ('adoption_reason' in response_format.json_schema.schema.properties)
+    draft.adoption_reason = '从客户已公开的卷帘业务切入，让对方可以直接回应本步的产品问题。';
   const properties = response_format.json_schema.schema.properties;
   const fields = Object.fromEntries(Object.entries(draft).filter(([key]) => key in properties));
   return Response.json({
@@ -343,6 +356,44 @@ console.log(
 // Leave the editor on the workspace schedule after seeding the completed comparisons.
 revision(initialPolicy.firstInstruction, initialPolicy.steps);
 
+for (const [id, name, market, detail] of [
+  [
+    'aa-lumiere',
+    'Atelier Lumière',
+    'France',
+    'We distribute finished roller blinds for hotel refurbishments.',
+  ],
+  [
+    'ab-nord',
+    'Nordlicht Objekt',
+    'Germany',
+    'We distribute finished roller blinds for office fit-outs.',
+  ],
+  [
+    'ac-maple',
+    'Maple Window Studio',
+    'Canada',
+    'We distribute finished roller blinds through our showroom.',
+  ],
+]) {
+  const lead = dealer(id);
+  Object.assign(lead, { name, market });
+  lead.facts.find((f) => f.field === 'products').quote = detail;
+}
+if (process.argv.includes('--writing-assistant')) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) =>
+        key.startsWith('RESEARCH_MODEL_') || ['DEEPSEEK_MODEL', 'DEEPSEEK_API_KEY'].includes(key),
+    ),
+  );
+  const generator = createOutreachGenerator({ env, fetchImpl: fetch });
+  assert.ok(generator.configured, '请为写作助手验收提供已配置的研究模型');
+  service.getEnv = () => env;
+  service.fetchImpl = fetch;
+  service.generator = generator;
+}
+
 if (process.env.SEQUENCE_SCROLL_PROTOTYPE) {
   saveSequencePolicy(service, {
     ...mailboxSequencePolicy(service, box.id),
@@ -436,9 +487,9 @@ let serial = 0,
 function report() {
   return html(
     '开发信对照演示',
-    '<p>本机合成企业 · 模拟时钟 · 离线写作与发信通道</p><p><a href="' +
+    '<p>本机合成企业 · 模拟时钟 · 本地发信通道</p><p><a href="' +
       templates +
-      '">打开沟通中心 → 跟进序列</a>　<a href="/demo/card">查看演示产品卡</a></p><p>保存模板后可在这里用一家新企业重演。离线模型支持以英文陈述句试写首段、以英文问句试写结尾和跟进，例如 <em>May I send the roller blinds product card?</em>。正式模型可读取自然语言写作要求。</p><form method="post" action="/demo/run"><button>用已保存模板生成并模拟发送</button></form><p>重演先生成首封，再按已保存的步骤推进模拟日期。展开企业可看生成正文及实际跟进结果。</p>' +
+      '">打开沟通中心 → 跟进序列</a>　<a href="/demo/card">查看演示产品卡</a></p><p>保存模板后可在这里用一家新企业重演，模拟邮箱会记录首封和后续邮件。</p><form method="post" action="/demo/run"><button>用已保存模板生成并模拟发送</button></form><p>重演先生成首封，再按已保存的步骤推进模拟日期。展开企业可看生成正文及实际跟进结果。</p>' +
       plans.toReversed().map(summary).join(''),
   );
 }

@@ -62,6 +62,15 @@ try {
   const preview = () => page.getByRole('button', { name: /^(生成预览|刷新预览)$/ }).click();
   const settings = () => page.getByRole('button', { name: /个性化设置/ }).click();
   const article = dialogEditor.locator('article');
+  const language = page.getByLabel('序列生成语言');
+  assert.equal(await language.inputValue(), 'english');
+  await language.selectOption('country');
+  await dialogEditor.getByText('生成语言 · 法国 · 法语').waitFor();
+  await button('更换同类样本').click();
+  await dialogEditor.getByText('生成语言 · 德国 · 德语').waitFor();
+  await button('更换同类样本').click();
+  await dialogEditor.getByText(/加拿大.*已使用英文/).waitFor();
+  await language.selectOption('english');
   await preview();
   await article.getByText(/Would a brief product overview/).waitFor();
   const recipient = page.getByLabel('预览客户大类');
@@ -90,9 +99,10 @@ try {
   await button('整封邮件').click();
   await button('生成建议').click();
   await button('采用建议').waitFor();
+  await dialogEditor.getByText('采用理由', { exact: true }).waitFor();
   assert.equal(await emailBody.inputValue(), '{{ai_body}}');
   await button('采用建议').click();
-  assert.ok((await emailBody.inputValue()).includes('{{brand}}'));
+  assert.match(await emailBody.inputValue(), /\{\{custom_邮件正文_/u);
   await emailBody.fill('Can I send the short overview?');
   await emailBody.focus();
   await emailBody.press('Control+a');
@@ -100,18 +110,19 @@ try {
   await button('缩短').click();
   await button('生成建议').click();
   await button('采用建议').click();
-  assert.equal(await emailBody.inputValue(), 'Would a brief overview help?');
+  const rewritten = await emailBody.inputValue();
+  assert.match(rewritten, /\{\{custom_改写选区_/u);
   await page.getByRole('button', { name: /邮件主题.*单独起草/ }).click();
   await button('生成建议').click();
   await button('采用建议').click();
-  assert.equal(
+  assert.match(
     await page.getByLabel('邮件主题模板', { exact: true }).inputValue(),
-    '{{product}} for {{company}}',
+    /\{\{custom_邮件主题_/u,
   );
-  assert.equal(await emailBody.inputValue(), 'Would a brief overview help?');
+  assert.equal(await emailBody.inputValue(), rewritten);
   for (const [action, expected] of [
-    ['开场白', '{{ai_opener}}'],
-    ['附言（P.S.）', 'P.S. {{ai_question}}'],
+    ['开场白', '{{custom_开场白_'],
+    ['附言（P.S.）', '{{custom_附言_'],
   ]) {
     await button(action).click();
     await button('生成建议').click();

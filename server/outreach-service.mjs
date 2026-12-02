@@ -1438,6 +1438,7 @@ export class OutreachService {
         try {
           const generated = await this.generatorClient().generate({
             template: template.firstTemplate,
+            languageMode: policy.languageMode,
             ...firstWritingRequirements(
               template.firstBodyInstruction,
               template.firstInstruction,

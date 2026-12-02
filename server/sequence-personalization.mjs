@@ -1,5 +1,5 @@
 export const personalizationPolicy =
-  '\nFor each personalization_rules entry, write its plain English email fragment in the additional JSON field named by its key. Use only the provided recipient evidence or thread history and approved sender facts. Never infer a buyer need or invent facts. If evidence is insufficient, return an empty string for that fragment. No placeholders, greeting, signature or new commercial claims.';
+  '\nFor each personalization_rules entry, follow that field’s instruction and output format first. The current step gives context, not a requirement to squeeze the entire email into a subject, opener, P.S. or rewrite. For a rewrite preserve the selected content and only perform the requested edit. Write customer-facing copy in output_language in the additional JSON field named by its key. Use only the provided recipient evidence or thread history and approved sender facts. Never infer a buyer need or invent facts. Public website evidence is not correspondence. Omit prices, discounts, lead times, stock levels and unsupported specifications, even when phrased as a question. When evidence is thin, use the rule’s fact-free alternative if possible. Return an empty string only when its required content cannot be truthfully supplied. No placeholders, greeting, signature or new commercial claims.';
 
 export function templateModelFields(template, first = false) {
   const text = template ? template.subject + '\n' + template.body : '';
@@ -25,9 +25,9 @@ export function templateModelFields(template, first = false) {
 }
 
 export function addPersonalizedFields(schema, rules) {
-  for (const { key } of rules) {
+  for (const { key, label, instruction } of rules) {
     schema.required.push(key);
-    schema.properties[key] = { type: 'string' };
+    schema.properties[key] = { type: 'string', description: label + ': ' + instruction };
   }
 }
 

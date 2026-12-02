@@ -1,4 +1,8 @@
-import { outreachProductScope, selectOutreachCandidates } from '../server/outreach-content.mjs';
+import {
+  generateSequenceResponse,
+  outreachProductScope,
+  selectOutreachCandidates,
+} from '../server/outreach-content.mjs';
 import { generateFollowUp } from '../server/outreach-follow-ups.mjs';
 import { renderMailboxSignature } from '../src/domain/mail-signature.mjs';
 import test from 'node:test';
@@ -18,6 +22,124 @@ function api(h, path, method = 'GET', body) {
     readJson: async () => body,
   });
 }
+test('文案语言或产品依据不符时重新起草，重复失败不返回原稿', async () => {
+  const request = {
+    schema: { properties: { body_text: { type: 'string' } }, required: ['body_text'] },
+    messages: [
+      { role: 'system', content: 'write' },
+      {
+        role: 'user',
+        content: JSON.stringify({ output_language: 'French', facts: ['We supply roller blinds.'] }),
+      },
+    ],
+  };
+  const wrap = (data) => ({
+    choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(data) } }],
+  });
+  for (const repaired of [true, false]) {
+    let drafts = 0,
+      reviews = 0;
+    const model = {
+      research: async ({ schema, messages }) => {
+        if (schema.properties.approved) {
+          reviews++;
+          return wrap({
+            approved: repaired && reviews === 2,
+            feedback: 'Remove the unsupported motor option and use French.',
+          });
+        }
+        drafts++;
+        if (drafts === 2) assert.match(messages.at(-1).content, /unsupported motor/);
+        return wrap({
+          body_text:
+            drafts === 1 ? '我们供应电动卷帘。' : 'Nous fournissons des stores enrouleurs.',
+        });
+      },
+    };
+    const outcome = generateSequenceResponse(model, request, 'country', []);
+    if (repaired) assert.match((await outcome).choices[0].message.content, /Nous fournissons/);
+    else await assert.rejects(outcome, { code: 'outreach_copy_review' });
+    assert.equal(reviews, 2);
+    assert.equal(drafts, 2);
+  }
+});
+
+test('助手用本步指引、样本与序列语言生成，采用后对另一位客户重新取材', async (t) => {
+  const h = categoryPreviewFixture(0, (input, draft) => {
+    if (input.review) return { approved: true, feedback: '' };
+    if (input.mode)
+      return { text: 'Open with one grounded observation and ask one sourcing question.' };
+    const company = input.customer?.name || input.company;
+    for (const rule of input.personalization_rules ?? [])
+      draft[rule.key] = input.output_language + ' ' + company;
+    return { ...draft, adoption_reason: '从客户已有的卷帘产品切入，便于对方回应采购问题。' };
+  });
+  t.after(h.close);
+  const people = h.leads.filter((l) => l.id.startsWith('z0-distributor-') || l.id === 'z-multi');
+  ['France', 'Germany', 'Canada'].forEach((market, i) => (people[i].market = market));
+  h.service.previewLeads = (_category, _after, id) =>
+    people.filter((l) => l.id === id).map((lead) => ({ id: lead.id, lead }));
+  const path = '/sequence-policy?mailboxId=box-0';
+  const policy = await api(h, path);
+  assert.equal(policy.languageMode, 'english');
+  const saved = await api(h, path, 'PUT', {
+    ...policy,
+    languageMode: 'country',
+    firstBodyInstruction: 'Introduce the verified range.',
+    steps: policy.steps.map((step, i) => ({
+      ...step,
+      instruction: i ? 'Close politely.' : 'Ask one sourcing question.',
+    })),
+  });
+  assert.equal((await api(h, '/sequence-policy?mailboxId=box-1')).languageMode, 'country');
+  await assert.rejects(api(h, path, 'PUT', { ...saved, languageMode: 'invalid' }), { status: 400 });
+  const input = {
+    mode: 'opener',
+    first: false,
+    step: 1,
+    day: 3,
+    mailboxId: 'box-0',
+    category: 'distributor',
+    sampleId: people[0].id,
+    template: { subject: '', body: '{{ai_body}}' },
+  };
+  const advice = await api(h, '/sequence-policy/assist', 'POST', input);
+  assert.match(advice.reason, /采购问题/);
+  assert.equal(advice.exampleText, 'French ' + people[0].name);
+  assert.equal(h.requests[1].writingInstruction, 'Ask one sourcing question.');
+  assert.ok(h.requests[1].customer_evidence.some((e) => e.sourceUrl.startsWith(people[0].website)));
+  const template = { subject: '', body: advice.text, variables: advice.variables };
+  assert.ok(!JSON.stringify(template).includes(people[0].name));
+  for (const [i, language] of [
+    [1, 'German'],
+    [2, 'English'],
+    [0, 'French'],
+  ]) {
+    const next = await api(h, '/sequence-policy/preview', 'POST', {
+      ...input,
+      step: 2,
+      day: 7,
+      sampleId: people[i].id,
+      template,
+    });
+    assert.equal(next.variables[advice.variables[0].key], language + ' ' + people[i].name);
+    assert.equal(h.requests.findLast((r) => !r.review).writingInstruction, 'Close politely.');
+    assert.ok(!next.body.includes(advice.reason));
+  }
+  const legacy = await api(h, '/sequence-policy/preview', 'POST', {
+    ...input,
+    step: 0,
+    languageMode: 'english',
+    template: { ...template, subject: 'Product note' },
+  });
+  assert.equal(legacy.variables[advice.variables[0].key], 'English ' + people[0].name);
+  assert.equal(
+    h.requests.findLast((r) => !r.review).body_instruction,
+    'Introduce the verified range.',
+  );
+  assert.equal(h.sends, 0);
+});
+
 test('按发件邮箱保存并预览各自话术，共用天数，新邮箱没有共享话术', async (t) => {
   const h = categoryPreviewFixture(0);
   t.after(h.close);
