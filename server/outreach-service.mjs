@@ -1059,7 +1059,15 @@ export class OutreachService {
     }
   }
   async candidates(c, ignoreDelivery) {
-    const loaded = await this.loadLeads();
+    const limited = c.baselineCustomerIds !== null;
+    const existing = ignoreDelivery ? this.delivery(ignoreDelivery) : null;
+    const ids =
+      limited && existing
+        ? [existing.customerId]
+        : limited && (c.acquisitionSource || c.customerIds?.length)
+          ? (c.customerIds ?? [])
+          : undefined;
+    const loaded = await this.loadLeads(ids);
     const leads = Array.isArray(loaded) ? loaded : loaded.leads;
     if (!Array.isArray(leads)) throw fail(503, '客户库暂时不可读取');
     if (c.scope !== this.getScope()) throw fail(409, '客户数据来源已改变，请重新建立计划');
@@ -1070,6 +1078,7 @@ export class OutreachService {
       c.baselineCustomerIds = latest.baselineCustomerIds || leads.map((l) => l.id);
       this.putCampaign({ ...latest, baselineCustomerIds: c.baselineCustomerIds });
     }
+    if (!leads.length) return { eligible: [], blocked: [] };
     let eligibleLeads = c.includeExisting
       ? leads
       : leads.filter((l) => !c.baselineCustomerIds.includes(l.id));
@@ -1109,9 +1118,8 @@ export class OutreachService {
         return !draft || (mailbox && matchesSender(mailbox, draft.senderVersion));
       });
     }
-    const existing = ignoreDelivery ? this.delivery(ignoreDelivery) : null;
     const history = this.deliveryActivity()
-      .concat(this.followUps.all())
+      .concat(this.followUps.deliveryActivity())
       .filter((d) => d.id !== ignoreDelivery);
     const { identities, blocked: stopped } = this.contactState(ignoreDelivery);
     const identityValues = (keys) =>

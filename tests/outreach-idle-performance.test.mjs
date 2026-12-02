@@ -6,6 +6,36 @@ import { saveSequencePolicy } from '../server/outreach-sequence-policy.mjs';
 import { defaultTemplate } from '../src/domain/sequence-email.mjs';
 import { outreachProductScope } from '../server/outreach-content.mjs';
 
+test('首发准备只读取当前获客轮次确认的客户，包括空轮次', async (t) => {
+  const loadLeads = t.mock.fn(async () => []);
+  const service = new OutreachService({ loadLeads, mailboxes: { list: () => [] } });
+  t.after(() => service.close());
+  for (const [id, customerIds] of [
+    ['north', ['north-a', 'north-b']],
+    ['south', ['south-a']],
+    ['empty', []],
+  ]) {
+    const campaign = service.putCampaign({
+      id,
+      scope: 'local',
+      mode: 'production',
+      status: 'active',
+      revision: 1,
+      acquisitionSource: { roundId: id },
+      customerIds,
+      mailboxIds: [],
+      filters: { products: [] },
+      baselineCustomerIds: [],
+      includeExisting: true,
+    });
+    assert.deepEqual(await service.candidates(campaign), { eligible: [], blocked: [] });
+  }
+  assert.deepEqual(
+    loadLeads.mock.calls.map(({ arguments: args }) => args),
+    [[['north-a', 'north-b']], [['south-a']], [[]]],
+  );
+});
+
 test('同步两个首发来源只读取一次当前发件邮箱和产品', async (t) => {
   const mailboxes = { list: () => [] };
   const service = new OutreachService({

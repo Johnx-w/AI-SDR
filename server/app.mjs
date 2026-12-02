@@ -14,7 +14,6 @@ import {
   pagePreloader,
   pageRenderer,
 } from './initial-page.mjs';
-import { decorateLeadDevelopment } from './lead-development.mjs';
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
 import { validateTarget } from './search-target.mjs';
@@ -287,10 +286,17 @@ export function createApp({
           path: env.OUTREACH_DB_PATH || ':memory:',
           mailboxes: new OutreachMailboxes({ env }),
           previewLeads: (...args) => library().previewLeads(...args),
-          loadLeads: async () =>
-            decorateLeadDevelopment(await loadLeads(), business.state().store.view()).leads.filter(
-              isDevelopmentCustomer,
-            ),
+          loadLeads: async (ids) => {
+            const leads =
+              ids === undefined ? (await loadLeads()).leads : await library().detailsForIds(ids);
+            if (!leads.length) return leads;
+            const store = business.state().store;
+            if (ids === undefined)
+              return leads.map(store.development()).filter(isDevelopmentCustomer);
+            return leads
+              .map((lead) => store.development(lead.id)(lead))
+              .filter(isDevelopmentCustomer);
+          },
           products: () => knowledge().list(),
           answerQuestion: (...args) => answerMailQuestion(knowledge(), ...args),
           attachReplyOriginals: (sources, existing) =>
@@ -326,7 +332,7 @@ export function createApp({
               currentJobId: schedule?.lastJobId || id,
             };
           },
-          businessState: () => business.state().store.view(),
+          businessState: () => business.state().store.outreachContactFacts(),
           customerMailState: (id) => {
             const store = business.state().store;
             return {

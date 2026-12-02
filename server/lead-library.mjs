@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { isDevelopmentCustomer } from './customer-eligibility.mjs';
 import { marketLabel, leadProductCategories } from '../src/domain/lead-library-filters.ts';
 
@@ -361,6 +362,29 @@ export class LeadLibrary {
   async all() {
     this.assertOpen();
     return this.snapshot(true);
+  }
+
+  async detailsForIds(ids) {
+    this.assertOpen();
+    if (!ids.length) return [];
+    const ordered = this.db
+      .prepare(
+        `SELECT c.record_id AS id
+      FROM (SELECT DISTINCT value AS id FROM json_each(?)) wanted
+      CROSS JOIN lead_library_customers c WHERE c.scope=? AND c.record_id=wanted.id
+      ORDER BY c.position,c.record_id`,
+      )
+      .all(JSON.stringify(ids), this.scope);
+    const read = this.db.prepare(
+      'SELECT detail FROM lead_library_customers WHERE scope=? AND record_id=?',
+    );
+    const leads = [];
+    for (const [index, { id }] of ordered.entries()) {
+      if (index && index % 16 === 0) await yieldToRequests();
+      const row = read.get(this.scope, id);
+      if (row) leads.push(JSON.parse(row.detail));
+    }
+    return leads;
   }
 
   previewLeads(category, after = '', id = '') {

@@ -245,6 +245,14 @@ export class OutreachFollowUps {
       .all()
       .map((r) => JSON.parse(r.data));
   }
+  deliveryActivity() {
+    return this.service.db
+      .prepare(
+        `SELECT id, data->>'status' AS status,data->>'mailboxId' AS mailboxId,
+      data->>'sentAt' AS sentAt,data->>'attemptedAt' AS attemptedAt,data->>'createdAt' AS createdAt FROM outreach_followups`,
+      )
+      .all();
+  }
   pending() {
     return this.service.db
       .prepare(
