@@ -2,6 +2,7 @@ import { feishuEnv, withFeishuAuth } from './helpers/feishu.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -212,6 +213,12 @@ test('批量接口持久、幂等且活跃任务保护共享连接，允许独�
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+    const blocked = await update({ values: { WEB_SEARCH_API_KEY: 'new-search-secret' } });
+    assert.equal(blocked.status, 409);
+    const message = (await blocked.json()).error;
+    assert.ok(message.includes(job.id));
+    assert.match(message, /United States.*运行中/);
+    assert.doesNotMatch(message, /new-search-secret/);
     const saved = await update({
       values: {
         DOCUMENT_MODEL_BASE_URL: 'https://api.deepseek.com',
@@ -285,6 +292,131 @@ test('批量接口持久、幂等且活跃任务保护共享连接，允许独�
   } finally {
     release();
     await new Promise((r) => app.close(r));
+  }
+});
+
+test('保存搜索和研究模型配置只等待暂停轮次的在途请求，不改变两条旧轮次', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'paused-connection-save-'));
+  const path = join(dir, 'jobs.sqlite');
+  const entered = Promise.withResolvers();
+  const request = Promise.withResolvers();
+  const app = createApp({
+    env: { ...env, BATCH_DB_PATH: path, CONNECTIONS_PATH: join(dir, 'connections.json') },
+    fetchImpl: async () => {
+      throw new Error('不应访问外部服务');
+    },
+    nativeImpl: {
+      async discover() {
+        entered.resolve();
+        await request.promise;
+        return { candidates: [] };
+      },
+      decorateLeads: (data) => data,
+    },
+  });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + app.address().port;
+  const jobs = base + '/api/v1/acquisition/jobs';
+  const connections = base + '/api/v1/connections';
+  const write = (url, method, body, headers = {}) =>
+    fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+  const save = (values) => write(connections, 'PUT', { values });
+  try {
+    const created = await write(jobs, 'POST', input, { 'Idempotency-Key': 'paused-connection-us' });
+    assert.equal(created.status, 202);
+    const job = await created.json();
+    await entered.promise;
+    const paused = await write(jobs + '/' + job.id + '/pause', 'POST', {});
+    assert.equal((await paused.json()).status, 'paused');
+
+    const blocked = await save({ RESEARCH_MODEL_API_KEY: 'sample-new-research-key' });
+    assert.equal(blocked.status, 409);
+    const message = (await blocked.json()).error;
+    assert.ok(message.includes(job.id));
+    assert.match(message, /United States.*在途/);
+
+    const db = new DatabaseSync(path);
+    try {
+      const read = db.prepare('SELECT data FROM jobs WHERE id=?');
+      const canada = JSON.parse(read.get(job.id).data);
+      canada.id = 'paused-canada';
+      canada.input.country = 'Canada';
+      db.prepare('INSERT INTO jobs (id,idem,hash,data) VALUES (?,?,?,?)').run(
+        canada.id,
+        canada.id,
+        canada.id,
+        JSON.stringify(canada),
+      );
+      request.resolve();
+      let drained = false;
+      for (let i = 0; i < 30; i++) {
+        const state = await (await fetch(base + '/api/v1/ops/maintenance')).json();
+        if (!state.pending.acquisition) {
+          drained = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.equal(drained, true);
+      const before = [read.get(job.id).data, read.get(canada.id).data];
+      const saved = await save({
+        WEB_SEARCH_API_KEY: 'sample-new-search-key',
+        RESEARCH_MODEL_API_KEY: 'sample-new-research-key',
+      });
+      assert.equal(saved.status, 200);
+      assert.doesNotMatch(JSON.stringify(await saved.json()), /sample-new-/);
+      for (const id of [job.id, canada.id]) {
+        const response = await fetch(jobs + '/' + id);
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).status, 'paused');
+      }
+      assert.deepEqual([read.get(job.id).data, read.get(canada.id).data], before);
+      assert.equal((await fetch(jobs + '/missing')).status, 404);
+      const feishu = await save({ FEISHU_TABLE_ID: 'new-table' });
+      assert.equal(feishu.status, 409);
+      assert.match((await feishu.json()).error, /Canada.*已暂停/);
+
+      const result = Promise.withResolvers();
+      const incoming = httpRequest(jobs + '/' + job.id + '/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      incoming.on('response', (response) => {
+        response.setEncoding('utf8');
+        let body = '';
+        response.on('data', (chunk) => (body += chunk));
+        response.on('end', () => result.resolve({ status: response.statusCode, body }));
+      });
+      incoming.on('error', result.reject);
+      incoming.write('{');
+      try {
+        let reading = false;
+        for (let i = 0; i < 30; i++) {
+          const state = await (await fetch(base + '/api/v1/ops/maintenance')).json();
+          if (state.pending.requests > 0) {
+            reading = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        assert.equal(reading, true);
+        assert.equal((await save({ RESEARCH_MODEL_API_KEY: 'sample-rotated-key' })).status, 200);
+      } finally {
+        incoming.end('}');
+        const response = await result.promise;
+        assert.equal(response.status, 200, response.body);
+      }
+    } finally {
+      db.close();
+    }
+  } finally {
+    request.resolve();
+    await app.shutdown();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -186,7 +186,7 @@ export function createApp({
   };
   const loadLeads = () => library().all();
   const verifiedLeads = async () => (await loadLeads()).leads;
-  let running = 0;
+  let directTask;
   const activeReviews = new Set();
   const acquisitionScope = () =>
     createHash('sha256')
@@ -407,7 +407,7 @@ export function createApp({
       path: env.SCHEDULE_DB_PATH || ':memory:',
       jobs,
       ready: () => provider.info.configured,
-      available: () => running === 0,
+      available: () => !directTask,
       checkInput: (input) => validateInput(input),
       scope: acquisitionScope,
       onOutreachChange: () => {
@@ -525,7 +525,7 @@ export function createApp({
                   provider.snapshotCleanupPending(),
               ),
             ),
-            direct: running + activeReviews.size,
+            direct: Number(Boolean(directTask)) + activeReviews.size,
             outreach: Number(Boolean(outbound?.running)) + (outbound?.preparing?.size || 0),
             replies: outbound?.replies?.pending.size || 0,
             mail: outbound?.conversations?.pending.size || 0,
@@ -695,27 +695,27 @@ export function createApp({
                     /^DOCUMENT_MODEL_(BASE_URL|API_KEY|MODEL)$/.test(key)),
               );
             if (independent) return json(response, 200, connections.update(body));
-            if (
-              running ||
-              activeReviews.size ||
-              business.active ||
-              business.syncing ||
-              provider.syncing ||
-              operationalSync ||
-              productKnowledge?.documents.running.size ||
-              batch?.recovering ||
-              batch?.busy ||
-              jobs().active()
-            )
-              throw new ApiError(409, '请先完成或核对当前任务，再修改 API 连接');
+            const review = activeReviews.values().next().value;
+            const document = productKnowledge?.documents.running.keys().next().value;
+            const blocker =
+              directTask ||
+              (review && `获客企业核实（${review}）正在执行`) ||
+              (business.active && '客户业务写入正在执行') ||
+              (business.syncing && '客户业务同步正在执行') ||
+              (provider.syncing && '客户档案同步正在执行') ||
+              (operationalSync && '飞书运营数据同步正在执行') ||
+              (document && `产品资料提取（${document}）正在执行`) ||
+              jobs().connectionBlocker({ includePaused: keys.some((key) => /^FEISHU_/.test(key)) });
+            if (blocker) throw new ApiError(409, `${blocker}，请处理该项工作后再保存 API 连接`);
             const result = connections.update(body);
             leadLibrary?.close();
             leadLibrary = undefined;
             leadPerformance = new LeadPerformance();
             overview.reset();
             business.reset();
-            await batch?.close();
-            provider.close();
+            // Swap adapters before yielding so new requests never see a closed manager.
+            const closingBatch = batch?.close();
+            const closingProvider = provider.close();
             batch = undefined;
             acquisitionReviews = undefined;
             provider = createAcquisitionProvider({
@@ -726,6 +726,7 @@ export function createApp({
               customerLibrary: () => library(),
             });
             brandingCache.entries.clear();
+            await Promise.all([closingBatch, closingProvider]);
             return json(response, 200, result);
           }
           throw new ApiError(405, '不支持的配置操作');
@@ -1011,9 +1012,9 @@ export function createApp({
           if (typeof key !== 'string' || !/^[\w-]{8,100}$/.test(key))
             throw new ApiError(400, '保存资料需要有效Idempotency-Key');
           const input = await readJson(request);
-          if (running || activeReviews.size || jobs().active())
+          if (directTask || activeReviews.size || jobs().active())
             throw new ApiError(409, '请先完成当前获客任务，再补充资料');
-          running++;
+          directTask = `客户资料补充（${supplementRoute[1]}）正在执行`;
           try {
             const result = await provider.supplementRecord(
               supplementRoute[1],
@@ -1024,7 +1025,7 @@ export function createApp({
             library().upsert(result.lead);
             return json(response, 200, result);
           } finally {
-            running--;
+            directTask = undefined;
           }
         }
         const contactRoute = url.pathname.match(
@@ -1033,15 +1034,15 @@ export function createApp({
         if (contactRoute && request.method === 'PATCH') {
           const input = validateContactEdit(await readJson(request));
           if (!provider.updateContacts) throw new ApiError(503, '修改联系方式需要后端直连引擎');
-          if (running || activeReviews.size || jobs().active())
+          if (directTask || activeReviews.size || jobs().active())
             throw new ApiError(409, '请先完成当前获客任务，再修改联系方式');
-          running++;
+          directTask = `客户联系方式修改（${contactRoute[1]}）正在执行`;
           try {
             const result = await provider.updateContacts(contactRoute[1], input);
             library().upsert(result.lead);
             return json(response, 200, result);
           } finally {
-            running--;
+            directTask = undefined;
           }
         }
         if (url.pathname === '/api/v1/assessments/rules' && request.method === 'GET') {
@@ -1075,14 +1076,14 @@ export function createApp({
             const key = request.headers['idempotency-key'];
             if (typeof key !== 'string' || !/^[\w-]{8,100}$/.test(key))
               throw new ApiError(400, '研究评级需要有效Idempotency-Key');
-            if (running || activeReviews.size || jobs().active())
+            if (directTask || activeReviews.size || jobs().active())
               throw new ApiError(409, '请先完成当前获客任务或核对其写入结果');
-            running++;
+            directTask = `客户研究评级（${recordId}）正在执行`;
             try {
               const output = await provider.assessRecord(recordId, body, 'rating-' + key);
               return json(response, 200, output);
             } finally {
-              running--;
+              directTask = undefined;
             }
           }
           throw new ApiError(405, '不支持的评估操作');
@@ -1139,15 +1140,15 @@ export function createApp({
                 .map((job) => reviewJob(job, url.searchParams.get('summary') === '1')),
             });
           if (!suffix.length && request.method === 'POST') {
+            const body = await readJson(request);
             if (!provider.info.configured)
               throw new ApiError(503, '获客执行引擎尚未配置，请检查接入状态');
-            if (running) throw new ApiError(409, '单次任务正在执行');
-            const body = await readJson(request);
+            if (directTask) throw new ApiError(409, '单次任务正在执行');
             const input = {
               ...validateInput(body, { requireOutreachConfirmation: true }),
               target_count: validateCount(body.target_count),
             };
-            const job = manager.create(input, request.headers['idempotency-key']);
+            const job = jobs().create(input, request.headers['idempotency-key']);
             return json(response, 202, reviewJob(job));
           }
           if (suffix.length === 1 && request.method === 'GET') {
@@ -1170,7 +1171,7 @@ export function createApp({
               response,
               200,
               reviewJob(
-                manager.controlOutreach(suffix[0], body.enabled, {
+                jobs().controlOutreach(suffix[0], body.enabled, {
                   sourceControlRevision: body.sourceControlRevision,
                 }),
               ),
@@ -1181,12 +1182,10 @@ export function createApp({
             suffix[1] === 'auto-first-touch' &&
             suffix[2] === 'cancel' &&
             request.method === 'POST'
-          )
-            return json(
-              response,
-              200,
-              reviewJob(manager.cancelOutreach(suffix[0], (await readJson(request)).confirmed)),
-            );
+          ) {
+            const body = await readJson(request);
+            return json(response, 200, reviewJob(jobs().cancelOutreach(suffix[0], body.confirmed)));
+          }
           if (suffix.length === 3 && suffix[1] === 'reviews') {
             const job = manager.get(suffix[0]);
             if (job.scope !== manager.scope) throw new ApiError(409, '执行记录所属客户库已变化');
@@ -1209,9 +1208,9 @@ export function createApp({
                 resolution: reviews().dismiss(job.id, index, row.source_url),
               });
             if (request.method !== 'POST') throw new ApiError(405, '不支持的核实操作');
+            const body = await readJson(request);
             if (!provider.info.configured)
               throw new ApiError(503, '待核实企业需要已配置的直连获客引擎');
-            const body = await readJson(request);
             const source = websiteScope(body?.source_url);
             if (!source) throw new ApiError(400, '请填写公网 HTTPS 企业官网');
             const key = request.headers['idempotency-key'];
@@ -1224,7 +1223,7 @@ export function createApp({
             const reviewId = `${job.id}:${index}`;
             if (activeReviews.has(reviewId))
               throw new ApiError(409, '该企业仍在核实，请稍后查看结果');
-            if (running) throw new ApiError(409, '单次任务正在执行，请稍后再核实');
+            if (directTask) throw new ApiError(409, '单次任务正在执行，请稍后再核实');
             const prior = reviews().attempt(job.id, index, key);
             const attempt = reviews().begin(
               job.id,
@@ -1303,15 +1302,15 @@ export function createApp({
             if (suffix[1] === 'stop')
               return json(response, 200, reviewJob(manager.stop(suffix[0])));
             if (suffix[1] === 'resume') {
-              if (!provider.info.configured) throw new ApiError(503, '获客执行引擎尚未配置');
               const body = request.headers['content-type']?.includes('application/json')
                 ? await readJson(request)
                 : {};
+              if (!provider.info.configured) throw new ApiError(503, '获客执行引擎尚未配置');
               return json(
                 response,
                 200,
                 reviewJob(
-                  await manager.resume(suffix[0], {
+                  await jobs().resume(suffix[0], {
                     sourceControlRevision: body.sourceControlRevision,
                   }),
                 ),

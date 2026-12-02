@@ -1266,16 +1266,22 @@ test('不确定写入和重复读阶段中断均不无限重试', async () => {
     job.researched = 1;
     manager.save(job);
     manager.close();
+    const pendingStatus = Promise.withResolvers();
     manager = harness({
       path,
       provider: 'native',
-      status: async () => ({
-        settled: false,
-        reason: '写入结果待核对',
-      }),
+      status: () => pendingStatus.promise,
     }).manager;
-    await manager.resumeInterrupted();
+    const recovery = manager.recoverInterrupted();
+    assert.match(
+      manager.connectionBlocker({ includePaused: false }),
+      /United States.*核对中断请求/,
+    );
+    pendingStatus.resolve({ settled: false, reason: '写入结果待核对' });
+    await recovery;
     assert.equal(manager.get(job.id).status, 'paused');
+    assert.equal(manager.connectionBlocker({ includePaused: false }), undefined);
+    assert.equal(manager.get(job.id).current.operation_id, job.current.operation_id);
     manager.remoteStatus = async () => ({
       settled: true,
       output: {
