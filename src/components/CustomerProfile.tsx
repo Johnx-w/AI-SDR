@@ -1,9 +1,12 @@
 import { ArrowUpRight } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { Badge } from './ui';
 import { formatBeijingText, formatBeijingTime } from '../domain/date-time.mjs';
 import type { AssessmentSummary } from '../services/customerAssessment';
 import { ProfileOpportunities, assessmentLimitations, evidenceUrl } from './ProfileOpportunities';
 import type { ManualConfirmation, SupplementContext } from '../services/leadSupplements';
+import { ProfileProducts, WebsiteEvidencePanel } from './WebsiteEvidencePanel';
+import { CustomerTradeRecords } from './CustomerTradeRecords';
 import './CustomerProfile.css';
 
 import type { Prospect } from '../services/leadLibrary';
@@ -46,6 +49,8 @@ interface ProfileLead {
   ratingReason?: string;
   confirmations?: ManualConfirmation[];
   manualPurchaseNeed?: string;
+  websiteProductEvidence?: Prospect['websiteProductEvidence'];
+  tradeRecords?: Prospect['tradeRecords'];
 }
 const lines = (value = '') => [
   ...new Set(
@@ -102,10 +107,16 @@ export function CustomerProfile({
   lead,
   typeLabel,
   onSupplement,
+  onRetryTrade,
+  detailLoading,
+  sourceDetails,
 }: {
   lead: ProfileLead;
   typeLabel: string;
   onSupplement?: (context: SupplementContext) => void;
+  onRetryTrade?: () => Promise<void>;
+  detailLoading?: boolean;
+  sourceDetails?: ReactNode;
 }) {
   if (lead.assessment && lead.assessment.ruleVersion !== 'acquisition-v5.0')
     lead = { ...lead, assessment: null };
@@ -243,6 +254,17 @@ export function CustomerProfile({
         string
       >
     )[lead.audience || ''] || lead.audience;
+  function reveal(id: string) {
+    const target = document.getElementById(id);
+    if (!target) return;
+    let panel = target.closest('details');
+    while (panel) {
+      panel.open = true;
+      panel = panel.parentElement?.closest('details') || null;
+    }
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'nearest' });
+  }
   return (
     <section className="customer-profile" aria-label="客户概览">
       {!!pending.length && (
@@ -339,31 +361,16 @@ export function CustomerProfile({
             )}
           </dl>
         )}
-      </div>
-      <section className="profile-products" aria-label="主营产品">
-        <h3>主营产品</h3>
-        {products.length ? (
-          <>
-            <div className="profile-product-tags">
-              {products.slice(0, 6).map((product) => (
-                <span key={product}>{product}</span>
-              ))}
-            </div>
-            {products.length > 6 && (
-              <details className="profile-more-products">
-                <summary>其余 {products.length - 6} 项产品</summary>
-                <div className="profile-product-tags">
-                  {products.slice(6).map((product) => (
-                    <span key={product}>{product}</span>
-                  ))}
-                </div>
-              </details>
-            )}
-          </>
-        ) : (
-          <p className="profile-empty">尚无已核实产品</p>
+        {lead.source && (
+          <p className="profile-discovery">发现来源 · {formatBeijingText(lead.source)}</p>
         )}
-      </section>
+      </div>
+      <ProfileProducts
+        products={products}
+        cards={lead.websiteProductEvidence}
+        loading={detailLoading}
+        onViewWebsite={() => reveal('profile-website-evidence')}
+      />
       <section
         id="profile-opportunities"
         tabIndex={-1}
@@ -390,7 +397,14 @@ export function CustomerProfile({
             </p>
           ))}
         {lead.assessment ? (
-          <ProfileOpportunities assessment={lead.assessment} profileValues={[...businessValues]} />
+          <ProfileOpportunities
+            assessment={lead.assessment}
+            profileValues={[...businessValues]}
+            tradeRecords={
+              lead.tradeRecords?.status === 'matched' ? lead.tradeRecords.records : undefined
+            }
+            onViewTradeRecord={(id) => reveal('profile-trade-' + id)}
+          />
         ) : opportunities.length ? (
           <>
             <ul>
@@ -419,74 +433,91 @@ export function CustomerProfile({
         )}
       </section>
 
-      {!!lead.confirmations?.length && (
-        <details className="profile-more-details profile-confirmations">
-          <summary>人工确认记录（{lead.confirmations.length} 条）</summary>
-          {lead.confirmations.map((confirmation) => (
-            <article key={confirmation.id}>
-              <strong>{formatBeijingText(confirmation.content)}</strong>
-              {confirmation.product && (
-                <p>
-                  对应产品：
-                  {(
-                    { finished: '成品', materials: '材料配件', samples: '样本展示' } as Record<
-                      string,
-                      string
+      <details className="profile-more-details profile-more">
+        <summary>更多资料</summary>
+        <details>
+          <summary id="profile-website-evidence">官网资料</summary>
+          <WebsiteEvidencePanel
+            cards={lead.websiteProductEvidence}
+            loading={detailLoading}
+            assessment={lead.assessment}
+          />
+        </details>
+        <CustomerTradeRecords
+          trade={lead.tradeRecords}
+          detailLoading={detailLoading}
+          onRetry={onRetryTrade}
+        />
+        {sourceDetails}
+        {!!lead.confirmations?.length && (
+          <details className="profile-more-details profile-confirmations">
+            <summary>人工确认记录（{lead.confirmations.length} 条）</summary>
+            {lead.confirmations.map((confirmation) => (
+              <article key={confirmation.id}>
+                <strong>{formatBeijingText(confirmation.content)}</strong>
+                {confirmation.product && (
+                  <p>
+                    对应产品：
+                    {(
+                      { finished: '成品', materials: '材料配件', samples: '样本展示' } as Record<
+                        string,
+                        string
+                      >
+                    )[confirmation.direction || ''] || confirmation.direction}{' '}
+                    · {confirmation.product}
+                  </p>
+                )}
+                <p className="profile-confirmation-evidence">
+                  依据：{formatBeijingText(confirmation.evidence)}
+                </p>
+                {evidenceUrl(confirmation.sourceUrl) && (
+                  <p>
+                    <a
+                      href={evidenceUrl(confirmation.sourceUrl)}
+                      target="_blank"
+                      rel="noopener noreferrer"
                     >
-                  )[confirmation.direction || ''] || confirmation.direction}{' '}
-                  · {confirmation.product}
-                </p>
-              )}
-              <p className="profile-confirmation-evidence">
-                依据：{formatBeijingText(confirmation.evidence)}
-              </p>
-              {evidenceUrl(confirmation.sourceUrl) && (
-                <p>
-                  <a
-                    href={evidenceUrl(confirmation.sourceUrl)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    查看来源 <ArrowUpRight size={12} />
-                  </a>
-                </p>
-              )}
-              <small>
-                {confirmation.confirmedBy} · {formatBeijingTime(confirmation.confirmedAt)}
-              </small>
-            </article>
-          ))}
-        </details>
-      )}
-      {(extra.length > 0 || !!industryProfile || !!lead.companyIdentity?.notes?.length) && (
-        <details className="profile-more-details">
-          <summary>更多企业资料</summary>
-          <dl className="profile-extra-fields">
-            {extra.map(([label, value]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd>{formatBeijingText(value)}</dd>
-              </div>
+                      查看来源 <ArrowUpRight size={12} />
+                    </a>
+                  </p>
+                )}
+                <small>
+                  {confirmation.confirmedBy} · {formatBeijingTime(confirmation.confirmedAt)}
+                </small>
+              </article>
             ))}
-            {industryProfile && (
-              <div>
-                <dt>客户行业画像</dt>
-                <dd>{formatBeijingText(industryProfile)}</dd>
-              </div>
-            )}
-            {!!lead.companyIdentity?.notes?.length && (
-              <div>
-                <dt>名称核验记录</dt>
-                <dd>{formatBeijingText(lead.companyIdentity.notes.join('\n'))}</dd>
-              </div>
-            )}
-          </dl>
-        </details>
-      )}
-      <div className="profile-updated" aria-label="资料与评估时间">
-        <span>官网取证：{formatBeijingTime(lead.updatedAt, '时间未记录')}</span>
-        <span>评估更新：{formatBeijingTime(lead.assessment?.evaluatedAt, '尚未评估')}</span>
-      </div>
+          </details>
+        )}
+        {(extra.length > 0 || !!industryProfile || !!lead.companyIdentity?.notes?.length) && (
+          <details className="profile-more-details">
+            <summary>更多企业资料</summary>
+            <dl className="profile-extra-fields">
+              {extra.map(([label, value]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{formatBeijingText(value)}</dd>
+                </div>
+              ))}
+              {industryProfile && (
+                <div>
+                  <dt>客户行业画像</dt>
+                  <dd>{formatBeijingText(industryProfile)}</dd>
+                </div>
+              )}
+              {!!lead.companyIdentity?.notes?.length && (
+                <div>
+                  <dt>名称核验记录</dt>
+                  <dd>{formatBeijingText(lead.companyIdentity.notes.join('\n'))}</dd>
+                </div>
+              )}
+            </dl>
+          </details>
+        )}
+        <div className="profile-updated" aria-label="资料与评估时间">
+          <span>官网取证：{formatBeijingTime(lead.updatedAt, '时间未记录')}</span>
+          <span>评估更新：{formatBeijingTime(lead.assessment?.evaluatedAt, '尚未评估')}</span>
+        </div>
+      </details>
     </section>
   );
 }

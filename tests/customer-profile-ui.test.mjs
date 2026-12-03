@@ -7,6 +7,12 @@ import { loadModule } from './helpers/modules.mjs';
 const { CustomerProfile } = loadModule(
   new URL('../src/components/CustomerProfile.tsx', import.meta.url),
 );
+const { ProfileOpportunities } = loadModule(
+  new URL('../src/components/ProfileOpportunities.tsx', import.meta.url),
+);
+const { isSubstantiveEvidenceQuote } = loadModule(
+  new URL('../src/domain/evidence-quote.ts', import.meta.url),
+);
 const sourceAt = '2026-10-22T06:05:36.566Z';
 const evaluatedAt = '2026-10-24T10:42:50.234Z';
 const productFact = {
@@ -160,6 +166,7 @@ test('画像集中展示具体开发理由与供货分析，主方向展开，�
   assert.match(visible, /经营户外防风帘与室内窗饰/);
   assert.match(visible, /零售商、安装服务商|企业与个人客户/);
   assert.match(visible, /Zip screens/);
+  assert.match(visible, /A · 明确匹配/);
   assert.match(visible, /B · 潜在匹配/);
   assert.match(visible, /防风帘属于稳定主营产品线/);
   assert.match(visible, /向贸易客户供货的专业窗饰供应商/);
@@ -179,12 +186,13 @@ test('各方向经营事实保持独立，材料机会分析不冒充已确认�
   assert.doesNotMatch(material, /向贸易客户供货的专业窗饰供应商/);
   assert.match(initialView(html), /B · 潜在匹配/);
   assert.match(material, /面料|材料/);
-  assert.match(initialView(material), /客户已经营Roller blinds.*询问是否需要Roller fabric/);
+  assert.match(initialView(material), /客户已经营Roller blinds.*Roller fabric/);
+  assert.match(initialView(material), /自行加工，还是向供应商订购/);
   assert.doesNotMatch(initialView(material), /已确认采购需求|已确认采购|确定采购/);
   assert.doesNotMatch(initialView(html), /材料或配件采购方式、规格、数量与负责人待沟通|补档任务/);
 });
 
-test('潜在供货机会移除查看依据、原文和来源展示，保留分析与经营事实', () => {
+test('供货机会默认只显示经营事实，可展开有效出处，忽略无效链接', () => {
   const unsafe = { ...roleFact, source_url: 'javascript:alert(1)' };
   const scoped = {
     ...primary,
@@ -195,10 +203,162 @@ test('潜在供货机会移除查看依据、原文和来源展示，保留分�
   const html = renderProfile({ assessment: { ...assessment, ...scoped, opportunities: [scoped] } });
   const opportunity = labeledElement(html, '潜在供货机会');
   assert.match(opportunity, /供货分析|防风帘属于稳定主营产品线/);
+  assert.match(opportunity, /查看依据.*We supply made-to-measure zip screens\./);
+  assert.match(opportunity, /href="https:\/\/buyer\.example\.org\/products"/);
+  assert.doesNotMatch(opportunity, /We supply zip screens to trade customers\.|javascript:/);
+  assert.doesNotMatch(initialView(opportunity), /We supply made-to-measure zip screens\./);
+});
+
+test('供货机会仅折叠展示有经营含义的原句，目录标题和不足片段仅保留有效出处', () => {
+  const title = {
+    ...productFact,
+    value: '蜂巢帘',
+    quote: 'Honeycomb shades',
+    source_url: 'https://buyer.example.org/honeycomb',
+  };
+  const weak = {
+    ...roleFact,
+    quote: 'Our wide range of premium custom window coverings and accessories for trade customers',
+    source_url: 'https://buyer.example.org/catalog',
+  };
+  const role = { ...roleFact, quote: 'We make roller blinds in our own workshop.' };
+  const noOrigin = { ...role, quote: 'We manufacture honeycomb shades.', source_url: '' };
+  const scoped = {
+    ...primary,
+    product: 'Honeycomb shades',
+    facts: [title, weak, role, noOrigin],
+    dimensions: {
+      P: { score: 40, maximum: 40, facts: [title] },
+      R: { score: 30, maximum: 30, facts: [weak, role, { ...role, value: '自有车间' }, noOrigin] },
+    },
+  };
+  const html = renderProfile({ assessment: { ...assessment, ...scoped, opportunities: [scoped] } });
+  const opportunity = labeledElement(html, '潜在供货机会');
+  assert.equal((opportunity.match(/<blockquote>/g) || []).length, 1);
+  assert.match(
+    opportunity,
+    /<summary>查看依据 · 经营角色<\/summary>.*We make roller blinds in our own workshop\./,
+  );
+  assert.doesNotMatch(initialView(opportunity), /We make roller blinds in our own workshop/);
   assert.doesNotMatch(
     opportunity,
-    /查看依据|profile-evidence|profile-source|We supply made-to-measure zip screens\.|We supply zip screens to trade customers\.|buyer\.example\.org|javascript:/,
+    /<blockquote>Honeycomb shades|Our wide range|We manufacture honeycomb shades/,
   );
+  for (const path of ['honeycomb', 'catalog', 'trade'])
+    assert.equal(opportunity.split('href="https://buyer.example.org/' + path + '"').length - 1, 1);
+
+  const onlyLink = { ...scoped, dimensions: { P: scoped.dimensions.P } };
+  const linkHtml = renderProfile({
+    assessment: { ...assessment, ...onlyLink, opportunities: [onlyLink] },
+  });
+  const linkOpportunity = labeledElement(linkHtml, '潜在供货机会');
+  assert.doesNotMatch(linkOpportunity, /<blockquote>|查看依据/);
+  assert.match(linkOpportunity, /href="https:\/\/buyer\.example\.org\/honeycomb"/);
+});
+
+test('按原文含义判断取证片段，保留简短明确的经营事实', () => {
+  assert.equal(isSubstantiveEvidenceQuote('Made in-house.'), true);
+  assert.equal(isSubstantiveEvidenceQuote('We measure and install Roman Blinds.'), true);
+  assert.equal(isSubstantiveEvidenceQuote('本厂生产蜂巢帘。'), true);
+  assert.equal(isSubstantiveEvidenceQuote('蜂巢帘'), false);
+  assert.equal(isSubstantiveEvidenceQuote('Our company history and premium products'), false);
+  assert.equal(isSubstantiveEvidenceQuote('We provide the best solutions.'), false);
+});
+
+test('历史贸易记录按供货方向和目标产品关联，改变沟通问题但保持评级', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ProfileOpportunities, {
+      assessment,
+      profileValues: [],
+      tradeRecords: [
+        {
+          id: 'material',
+          date: '2026-06-18',
+          company: 'Acme Screens',
+          role: '收货人',
+          description: 'Woven roller blind fabric',
+          direction: 'materials',
+          product: 'Roller fabric',
+        },
+        {
+          id: 'finished',
+          date: '2026-03-21',
+          company: 'Acme Screens',
+          role: '收货人',
+          description: 'Finished exterior zip screens',
+          direction: 'finished',
+          product: 'Zip screens',
+        },
+        {
+          id: 'wrong-direction',
+          date: '2026-07-01',
+          company: 'Acme Screens',
+          role: '收货人',
+          description: 'Record with incorrect direction',
+          direction: 'finished',
+          product: 'Roller fabric',
+        },
+        {
+          id: 'wrong-product',
+          date: '2026-07-02',
+          company: 'Acme Screens',
+          role: '收货人',
+          description: 'Record with unrelated item',
+          direction: 'materials',
+          product: 'Zipper fabric',
+        },
+      ],
+      onViewTradeRecord() {},
+    }),
+  );
+  const finished = labeledElement(html, '供货机会：成品 · Zip screens');
+  const material = labeledElement(html, '供货机会：材料配件 · Roller fabric');
+  assert.match(finished, /A · 明确匹配/);
+  assert.match(finished, /历史贸易记录.*收货人.*Finished exterior zip screens.*查看记录/);
+  assert.match(finished, /对交付有什么要求/);
+  assert.doesNotMatch(finished, /Woven roller blind fabric|多久补货/);
+  assert.match(material, /历史贸易记录.*收货人.*Woven roller blind fabric.*查看记录/);
+  assert.match(material, /通常多久补货一次/);
+  assert.doesNotMatch(material, /Finished exterior zip screens|对交付有什么要求/);
+  assert.match(html, /B · 潜在匹配/);
+  assert.doesNotMatch(html, /incorrect direction|unrelated item|已确认采购/);
+});
+
+test('有匹配贸易记录也不为待核实和冲突方向生成沟通建议', () => {
+  const tradeRecords = [
+    {
+      id: 'finished',
+      date: '2026-03-21',
+      company: 'Acme Screens',
+      role: '收货人',
+      description: 'Finished exterior zip screens',
+      direction: 'finished',
+      product: 'Zip screens',
+    },
+  ];
+  const conflict = {
+    ...primary,
+    missing: ['同产品事实冲突'],
+    dimensions: {
+      ...primary.dimensions,
+      P: { ...primary.dimensions.P, conflict: true },
+    },
+  };
+  for (const opportunity of [
+    { ...primary, status: '待核实' },
+    { ...primary, status: '暂不开发' },
+    conflict,
+  ]) {
+    const html = renderToStaticMarkup(
+      React.createElement(ProfileOpportunities, {
+        assessment: { ...assessment, opportunities: [opportunity] },
+        profileValues: [],
+        tradeRecords,
+      }),
+    );
+    assert.match(html, /尚未核实|待核实|不宜/);
+    assert.doesNotMatch(html, /建议确认|对交付有什么要求/);
+  }
 });
 
 test('人工经营事实随对应结论保留确认人和时间，机会区不展示原文', () => {
@@ -294,7 +454,7 @@ test('地址和服务地区在企业概况直接显示，其他产品和补充�
     companyIdentity: { ...lead.companyIdentity, aliases: ['Acme Screens', 'Acme Trading'] },
   });
   const visible = initialView(html);
-  assert.match(visible, /其余 1 项产品/);
+  assert.match(visible, /查看全部产品（7）/);
   assert.match(visible, /企业地址.*10 Example Street/);
   assert.match(visible, /服务地区.*Sydney Region/);
   assert.doesNotMatch(visible, /天窗帘|Acme Trading|完整行业画像保留/);
@@ -382,14 +542,16 @@ test('公开与人工确认的采购需求单独显示，不由供货分析生�
 });
 
 test('人工改级标记贴近当前客户等级，资料时间保持北京时间', () => {
-  const visible = initialView(
-    renderProfile({ grade: 'B', assessment: { ...assessment, manualOverride: true } }),
-  );
+  const html = renderProfile({
+    grade: 'B',
+    assessment: { ...assessment, manualOverride: true },
+  });
+  const visible = initialView(html);
   assert.match(visible, /B/);
   assert.match(visible, /人工调整|人工修改/);
-  assert.match(visible, /官网取证：2026年10月22日 14:05（北京时间）/);
-  assert.match(visible, /评估更新：2026年10月24日 18:42（北京时间）/);
-  assert.doesNotMatch(visible, /2026-10-\d{2}T|\.234Z|\.566Z/);
+  assert.match(html, /官网取证：2026年10月22日 14:05（北京时间）/);
+  assert.match(html, /评估更新：2026年10月24日 18:42（北京时间）/);
+  assert.doesNotMatch(html, /2026-10-\d{2}T|\.234Z|\.566Z/);
 });
 
 test('机会卡片移除重复评级组件，旧规则记录不展示', () => {

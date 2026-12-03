@@ -107,7 +107,7 @@ function pageContent(content) {
   return { headings, pictures: pictures.concat(slideshowPictures(doc)) };
 }
 
-function imageFor(product, page, excluded) {
+function imageFor(product, page, excluded, pageProducts) {
   const signature = tokens(product.name);
   const brand = /^(?:zipscreen|ziptrak)\b/.exec(signature)?.[0];
   const choices = (page?.pictures || []).flatMap(({ name, src, target }) => {
@@ -119,6 +119,7 @@ function imageFor(product, page, excluded) {
     const file = tokens(filename);
     if (/(?:^| )(?:handle|crank|gear|motor|control|battery|swatch)(?: |$)/.test(file)) return [];
     if (!signature) return [];
+    if (alt !== signature && pageProducts.has(alt)) return [];
     if (target) {
       const link = publicLink(target, product.url);
       if (!link || domainKey(link) !== domainKey(product.url)) return [];
@@ -250,20 +251,27 @@ export function buildProductWebsiteEvidence(lead, snapshots = []) {
   }
   const cards = [];
   for (const [sourceUrl, entries] of byPage) {
+    const pageProducts = new Set(entries.map(({ name }) => tokens(name)));
     const catalog = entries.filter(({ supports }) => !supports.length);
     const services = entries.filter(({ supports }) => supports.length).map((entry) => [entry]);
     const groups = [];
     for (let i = 0; i < catalog.length; i += 2) groups.push(catalog.slice(i, i + 2));
     for (const group of [...groups, ...services]) {
       const usedImages = new Set();
-      const images = group.flatMap((product) => {
-        const image = imageFor(product, pages.get(sourceUrl), usedImages);
-        if (!image) return [];
-        usedImages.add(image.url);
-        return [{ url: image.url, caption: image.caption, sourceUrl: image.sourceUrl }];
+      const images = [];
+      const cardProducts = group.map((product) => {
+        const image = imageFor(product, pages.get(sourceUrl), usedImages, pageProducts);
+        if (image) {
+          usedImages.add(image.url);
+          images.push({ url: image.url, caption: image.caption, sourceUrl: image.sourceUrl });
+        }
+        return {
+          name: product.label,
+          services: [...new Set(product.supports.flatMap(({ services }) => services))],
+          ...(image ? { imageUrl: image.url } : {}),
+        };
       });
-      const supported = group[0].supports;
-      const serviceNames = [...new Set(supported.flatMap(({ services }) => services))];
+      const serviceNames = cardProducts[0].services;
       const evidence = [
         ...new Set(
           group.flatMap(({ excerpt, supports }) => [
@@ -281,6 +289,7 @@ export function buildProductWebsiteEvidence(lead, snapshots = []) {
           '。',
         quotes: evidence,
         images,
+        products: cardProducts,
       });
     }
   }

@@ -1,11 +1,52 @@
-.website-evidence-list {
-  border: 1px solid var(--color-border);
-  border-radius: 12px;
+.website-products-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+.website-products-heading .text-link {
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.website-product-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.website-product-tags .website-product-name {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--color-surface-muted);
+}
+.website-product-name {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  max-width: 100%;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.website-product-name > a {
+  color: var(--color-primary-text);
+}
+.website-product-name svg {
+  vertical-align: -2px;
+}
+.website-product-name small {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+.website-products-preview + .website-product-tags,
+.profile-more-products .website-product-tags {
+  margin-top: 10px;
 }
 .website-evidence-page {
   display: grid;
   gap: 8px;
-  padding: 14px 16px;
+  padding: 12px 0;
   overflow-wrap: anywhere;
 }
 .website-evidence-page + .website-evidence-page {
@@ -18,11 +59,11 @@
   justify-content: space-between;
   gap: 4px 12px;
 }
-.website-evidence-page h3 {
+.website-evidence-page h4 {
   margin: 0;
   font-size: 13px;
 }
-.website-evidence-page a {
+.website-evidence-page header a {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -31,23 +72,22 @@
 }
 .website-evidence-images {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 280px));
   gap: 10px;
 }
 .website-evidence-images figure {
   margin: 0;
 }
 .website-evidence-images figure:only-child {
-  grid-column: 1 / -1;
-  max-width: 480px;
+  grid-column: 1;
 }
-.website-evidence-images a {
+.website-product-photo {
   display: block;
 }
-.website-evidence-images img {
+.website-product-photo img {
   display: block;
   width: 100%;
-  height: clamp(105px, 20vw, 200px);
+  height: clamp(110px, 25vw, 150px);
   object-fit: contain;
   background: var(--color-surface-muted);
   border-radius: 8px;
@@ -56,4 +96,21 @@
   margin-top: 4px;
   color: var(--color-text-secondary);
   font-size: 12px;
+}
+.website-evidence-quotes summary {
+  cursor: pointer;
+  font-size: 12px;
+}
+.website-evidence-quotes blockquote {
+  margin: 8px 0 0;
+  padding: 0 10px;
+  border-left: 2px solid var(--color-border);
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+}
+@media (max-width: 480px) {
+  .website-evidence-images figure:only-child {
+    grid-column: 1 / -1;
+    max-width: 280px;
+  }
 }

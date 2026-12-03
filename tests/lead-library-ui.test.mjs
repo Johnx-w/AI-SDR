@@ -291,7 +291,7 @@ test('同步状态只展示向飞书推送的进度', () => {
   assert.match(html, /2 位客户待同步飞书/);
   assert.match(html, /权限不足/);
 });
-test('档案按页签展示企业资料、官网原文、联系方式与归档来源', () => {
+test('档案在客户画像集中展示官网资料，保留联系方式与归档来源入口', () => {
   const customer = {
     ...lead,
     audience: 'C',
@@ -301,6 +301,12 @@ test('档案按页签展示企业资料、官网原文、联系方式与归档�
     email: 'sales@acme.example.org',
     contactResponsibilitiesLoaded: true,
     socialPostUrls: ['https://facebook.com/acme/posts/1', 'javascript:alert(1)'],
+    fields: {
+      公司名称: 'Acme Screens',
+      国家: 'United States',
+      企业经营产品: 'Roller Blinds\nRoman Blinds',
+      备注: '',
+    },
     facts: [
       { field: 'audience', value: 'C', quote: 'We supply blinds to homeowners.' },
       {
@@ -313,19 +319,19 @@ test('档案按页签展示企业资料、官网原文、联系方式与归档�
   };
   customer.websiteProductEvidence = buildProductWebsiteEvidence(customer);
   const dossier = (tab) => renderLibrary(tab, [customer]).split('<div class="prospect-title">')[1];
-  for (const tab of ['客户画像', '官网证据', '联系方式', '原始字段']) {
+  for (const tab of ['客户画像', '联系方式', '沟通与跟进', '原始字段']) {
     const title = dossier(tab).split('<div class="detail-tabs">')[0];
     assert.match(title, /<h2>Acme Screens<\/h2>.*删除客户/);
     assert.doesNotMatch(title, /href=|美国|12 Example Street|West Coast/);
   }
-  assert.match(dossier('客户画像'), /个人客户.*our-company\/.*美国.*12 Example Street.*West Coast/);
-  assert.doesNotMatch(dossier('客户画像'), /facebook\.com|sales@acme/);
-  assert.match(dossier('官网证据'), /官网列出卷帘.*catalog\//);
-  assert.doesNotMatch(dossier('官网证据'), /查看原文|<blockquote/);
-  assert.doesNotMatch(
-    dossier('官网证据'),
-    /12 Example Street|West Coast|服务客群|roller blind fabric|facebook\.com/,
+  const profile = dossier('客户画像');
+  assert.match(profile, /个人客户.*our-company\/.*美国.*12 Example Street.*West Coast/);
+  assert.match(
+    profile,
+    /主营产品与服务.*潜在供货机会.*更多资料.*官网资料.*官网列出卷帘.*catalog\//,
   );
+  assert.doesNotMatch(profile, />官网证据<|facebook\.com|sales@acme/);
+  assert.match(profile, /<summary>贸易记录<\/summary>.*海关服务未接入/);
   assert.match(dossier('联系方式'), /正在读取联系方式.*复核官网.*新增联系方式/);
   assert.doesNotMatch(dossier('联系方式'), /sales@acme\.example\.org|未核实的联系方式/);
   assert.doesNotMatch(dossier('联系方式'), /12 Example Street|West Coast|our-company\//);
@@ -333,5 +339,11 @@ test('档案按页签展示企业资料、官网原文、联系方式与归档�
     dossier('原始字段'),
     /<details class="raw-field"><summary>发现原帖<\/summary>.*facebook\.com/,
   );
-  assert.doesNotMatch(dossier('原始字段'), /javascript:/);
+  const raw = dossier('原始字段');
+  assert.match(raw, /<dt>国家<\/dt><dd>United States<\/dd>/);
+  assert.match(raw, /<summary>企业经营产品<\/summary><pre>Roller Blinds\nRoman Blinds<\/pre>/);
+  assert.doesNotMatch(raw, /采集原文|We stock Roller Blinds\.|We supply blinds to homeowners\./);
+  assert.match(raw, /未填写字段（1 项）.*备注/);
+  assert.doesNotMatch(raw, /javascript:/);
+  assert.match(renderLibrary('原始字段'), /尚无已保存的档案字段或发现原帖/);
 });

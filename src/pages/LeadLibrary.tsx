@@ -4,7 +4,6 @@ import { lazy, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowUpFromLine,
-  ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   RefreshCw,
@@ -19,14 +18,13 @@ import { ContactDirectoryPanel } from '../components/ContactDirectoryPanel';
 import { ContactActionMenu } from '../components/ContactActionMenu';
 import { ContactTransfer } from '../components/ContactTransfer';
 import { CustomerProfile } from '../components/CustomerProfile';
+import { CustomerRawFields } from '../components/CustomerRawFields';
 import { SupplementPanel } from '../components/SupplementPanel';
 import type { SupplementContext } from '../services/leadSupplements';
-import { WebsiteEvidencePanel } from '../components/WebsiteEvidencePanel';
 import { CustomerBusinessSummary } from '../components/CustomerBusinessSummary';
 import { leadLibrary as defaultLibrary, startLeadLibraryPolling } from '../services/leadLibrary';
 import type { Prospect } from '../services/leadLibrary';
 import { exportCsv } from '../services/csv';
-import { formatBeijingText, formatBeijingTime } from '../domain/date-time.mjs';
 import {
   developmentStatuses,
   leadProductCategoryLabels,
@@ -66,16 +64,6 @@ const statusTones: Record<string, string> = {
   跟进中: 'amber',
   已成交: 'green',
   停止开发: 'red',
-};
-const safeUrl = (s: string) => {
-  try {
-    const u = new URL(s);
-    return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password
-      ? u.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
 };
 export function LeadLibrary({
   library: leadLibrary = defaultLibrary,
@@ -165,14 +153,6 @@ export function LeadLibrary({
   const selectedVersion =
     remote?.leads.find((lead) => lead.id === selectedId)?.version || remote?.sync.revision;
   const viewed = leadLibrary.cachedDetail(selectedId);
-  const discoveryPosts = [
-    ...new Set(
-      (viewed?.socialPostUrls || []).flatMap((url) => {
-        const link = safeUrl(url);
-        return link ? [link] : [];
-      }),
-    ),
-  ];
   useEffect(() => {
     setDetailError('');
     if (!selectedId) return;
@@ -642,7 +622,7 @@ export function LeadLibrary({
                 <div className="library-loading" role="status">
                   <RefreshCw className="spin" size={25} />
                   <h3>正在读取客户档案</h3>
-                  <p>加载客户画像与官网证据…</p>
+                  <p>加载客户画像与相关资料…</p>
                 </div>
               )
             ) : (
@@ -698,23 +678,11 @@ export function LeadLibrary({
                   />
                 ) : (
                   <>
-                    {tab === '客户画像' &&
-                      (SourceEvidence ? (
-                        <SourceEvidence key={viewed.id} id={viewed.id} />
-                      ) : (
-                        <section className="src-evidence" aria-label="来源摘要">
-                          <h3>来源摘要</h3>
-                          {viewed.source && <p>发现来源 · {viewed.source}</p>}
-                          <details>
-                            <summary>海关与名录记录</summary>
-                            <p>此客户档案没有已关联的海关提单、参展或名录导入记录。</p>
-                          </details>
-                        </section>
-                      ))}
                     <div className="detail-tabs">
-                      {['客户画像', '官网证据', '联系方式', '沟通与跟进', '原始字段'].map((t) => (
+                      {['客户画像', '联系方式', '沟通与跟进', '原始字段'].map((t) => (
                         <button
                           className={tab === t ? 'active' : ''}
+                          aria-pressed={tab === t}
                           onClick={() => {
                             setFocusOpportunity(false);
                             setTab(t);
@@ -727,15 +695,13 @@ export function LeadLibrary({
                     </div>
                     {tab === '客户画像' && (
                       <CustomerProfile
+                        key={viewed.id}
                         lead={viewed}
                         typeLabel={typeNames[viewed.type] || viewed.type}
                         onSupplement={setSupplement}
-                      />
-                    )}
-                    {tab === '官网证据' && (
-                      <WebsiteEvidencePanel
-                        cards={viewed.websiteProductEvidence}
-                        loading={!viewed.contactResponsibilitiesLoaded && !detailError}
+                        onRetryTrade={() => leadLibrary.retryTradeRecords(viewed.id)}
+                        detailLoading={!viewed.contactResponsibilitiesLoaded && !detailError}
+                        sourceDetails={SourceEvidence && <SourceEvidence id={viewed.id} />}
                       />
                     )}
                     {tab === '联系方式' && (
@@ -748,37 +714,7 @@ export function LeadLibrary({
                     {tab === '沟通与跟进' && (
                       <CustomerBusinessSummary key={viewed.id} customerId={viewed.id} />
                     )}
-                    {tab === '原始字段' && discoveryPosts.length > 0 && (
-                      <details className="raw-field">
-                        <summary>发现原帖</summary>
-                        <ul className="raw-field-sources">
-                          {discoveryPosts.map((url) => (
-                            <li key={url}>
-                              <a
-                                className="prospect-website-link"
-                                href={url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                {new URL(url).hostname.replace(/^www\./, '')} 原帖
-                                <ArrowUpRight size={12} aria-hidden="true" />
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-                    {tab === '原始字段' &&
-                      Object.entries(viewed.fields).map(([k, v]) => (
-                        <details className="raw-field" key={k}>
-                          <summary>{k}</summary>
-                          <pre>
-                            {v && /时间$/.test(k) && /^\d{13}$/.test(v)
-                              ? formatBeijingTime(Number(v))
-                              : formatBeijingText(v || '未提供')}
-                          </pre>
-                        </details>
-                      ))}
+                    {tab === '原始字段' && <CustomerRawFields lead={viewed} />}
                   </>
                 )}
               </>

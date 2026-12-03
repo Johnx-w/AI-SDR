@@ -1,6 +1,27 @@
 import type { AssessmentSummary } from './customerAssessment';
 import type { ManualConfirmation } from './leadSupplements';
 
+export interface TradeRecord {
+  id: string;
+  date: string;
+  description: string;
+  company: string;
+  role: string;
+  source?: string;
+  sourceUrl?: string;
+  // Set by the data source only when the original goods support this supply opportunity.
+  direction?: string;
+  product?: string;
+}
+
+export interface TradeRecords {
+  status: 'not_configured' | 'not_queried' | 'no_match' | 'failed' | 'matched' | 'review';
+  checkedAt?: string;
+  scope?: string;
+  error?: string;
+  records?: TradeRecord[];
+}
+
 export interface Prospect {
   id: string;
   name: string;
@@ -64,12 +85,14 @@ export interface Prospect {
     responsibilities?: import('../domain/contact-responsibilities.mjs').ContactResponsibility[];
   }[];
   contactResponsibilitiesLoaded?: boolean;
+  tradeRecords?: TradeRecords;
   emailChecks?: { value: string; url?: string; status: 'company' | 'mismatch' | 'link_only' }[];
   websiteProductEvidence?: {
     summary: string;
     sourceUrl: string;
     quotes: string[];
     images: { url: string; caption: string; sourceUrl: string }[];
+    products?: { name: string; services: string[]; imageUrl?: string }[];
   }[];
   createdAt?: number | null;
   updatedAt: string | number | null;
@@ -453,6 +476,22 @@ export class LeadLibraryClient {
   async remove(id: string) {
     await this.request('/api/v1/leads/real/' + encodeURIComponent(id), 'DELETE');
     this.reset();
+  }
+  async retryTradeRecords(id: string) {
+    const epoch = this.epoch;
+    const scope = this.detailScope;
+    const result = await this.request<
+      LeadMetadata & { leadId: string; tradeRecords: TradeRecords }
+    >('/api/v1/leads/real/' + encodeURIComponent(id) + '/trade-records/retry', 'POST');
+    if (
+      result.leadId !== id ||
+      !result.tradeRecords ||
+      this.epoch !== epoch ||
+      this.detailScope !== scope ||
+      (scope && result.scope !== scope)
+    )
+      throw new Error('未收到此客户的查询结果，请重新打开档案后重试');
+    this.updateDetail(id, { tradeRecords: result.tradeRecords });
   }
   updateDetail(id: string, saved: Partial<Prospect>) {
     this.mutations.set(id, (this.mutations.get(id) || 0) + 1);

@@ -176,6 +176,7 @@ for (const width of [1280, 373])
       assert.equal(await results.locator('.src-company').count(), 1);
       await results.getByRole('link', { name: /Aster Drapery/ }).click();
       const dialog = page.getByRole('dialog');
+      await dialog.getByText('更多资料', { exact: true }).click();
       await dialog.getByText('最近进口', { exact: false }).click();
       await dialog.getByText(/提单 · BL-260918/).waitFor();
       await dialog.getByText(/提单 · BL-260604/).waitFor();
@@ -183,6 +184,7 @@ for (const width of [1280, 373])
       await page.goto(url + '/leads');
       const row = page.getByRole('row', { name: /Birch Curtain Works/ });
       await row.click();
+      await dialog.getByText('更多资料', { exact: true }).click();
       await dialog.getByText('参加过 1 场展会', { exact: false }).click();
       await dialog.getByText(/北岸窗饰贸易展 · 2026 秋季/).waitFor();
       await dialog.getByText('收录于 1 份行业名录', { exact: false }).click();
