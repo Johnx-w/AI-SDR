@@ -610,7 +610,15 @@ export class AcquisitionStore {
       snapshots = [...new Set(attempts.map(({ snapshot_id }) => snapshot_id))]
         .slice(0, 12)
         .flatMap((id) => {
-          const snapshot = this.snapshotById(id, { verify: true });
+          let snapshot;
+          try {
+            snapshot = this.snapshotById(id, { verify: true });
+          } catch (error) {
+            // Verification already placed automatic acquisition on hold. Keep the
+            // existing dossier readable without using the damaged page as evidence.
+            if (error.code === identityIntegrityCode) return [];
+            throw error;
+          }
           return snapshot
             ? [{ url: snapshot.final_url, content: snapshot.raw_content || snapshot.content }]
             : [];

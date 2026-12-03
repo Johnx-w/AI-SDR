@@ -2262,7 +2262,10 @@ test('共享身份快照损坏时两个市场均暂停自动入库，重启不�
         leads.map(({ id, name }) => [id, name]),
         [[recordId, 'Atlas Shades Limited']],
       );
-      const { lead } = await (await fetch(base + '/api/v1/leads/real/' + recordId)).json();
+      const detail = await fetch(base + '/api/v1/leads/real/' + recordId);
+      assert.equal(detail.status, 200);
+      const { lead } = await detail.json();
+      assert.deepEqual(lead.emailChecks, []);
       assert.deepEqual(
         lead.acquisitionSources.map(({ source_url }) => source_url),
         [atlas],

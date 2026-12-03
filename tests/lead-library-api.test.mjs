@@ -113,7 +113,12 @@ test('客户摘要与详情独立，连续列表、详情和导出读取同一 S
     const detail = await (await fetch(server.base + '/rec_one')).json();
     assert.equal(detail.lead.facts[0].quote.length, 5000);
     const full = await (await fetch(server.base)).json();
-    assert.deepEqual(full.leads[0], detail.lead);
+    assert.deepEqual(detail.lead, {
+      ...full.leads[0],
+      contactResponsibilitiesLoaded: true,
+      websiteProductEvidence: [],
+      emailChecks: [],
+    });
     await fetch(server.base + '/list');
     assert.equal(reads, 0);
     assert.ok(JSON.stringify(list).length < JSON.stringify(full).length / 4);
