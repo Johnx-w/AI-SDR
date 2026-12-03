@@ -56,6 +56,29 @@ test(
         const navigation = page.getByRole('navigation', { name: '社媒沟通二级导航' });
         const list = page.getByRole('region', { name: '会话列表' });
         const people = () => list.locator('.social-conversation strong').allTextContents();
+        const divider = page.getByRole('separator', { name: '调整会话列表宽度' });
+        const listWidth = async () => (await list.boundingBox()).width;
+        await divider.waitFor();
+        const initialWidth = await listWidth();
+        const handle = await divider.boundingBox();
+        await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(handle.x + handle.width / 2 + 70, handle.y + handle.height / 2, {
+          steps: 4,
+        });
+        await page.mouse.up();
+        assert.ok((await listWidth()) >= initialWidth + 65);
+        await divider.press('ArrowLeft');
+        const savedWidth = await listWidth();
+        assert.ok(savedWidth < initialWidth + 60);
+        await page.reload();
+        await page.waitForFunction(
+          (width) =>
+            Math.abs(
+              document.querySelector('.social-list')?.getBoundingClientRect().width - width,
+            ) < 1,
+          savedWidth,
+        );
         for (const [channel, expected] of [
           ['WhatsApp', ['Amelia Brooks', 'Priya Shah']],
           ['Facebook', ['Chloe Wilson', 'Lucas Bernard']],
@@ -134,12 +157,30 @@ test(
         await page.getByText('会话状态已更新').waitFor();
         assert.equal(await list.getByLabel('会话状态筛选').inputValue(), 'open');
         assert.deepEqual(await people(), ['Priya Shah']);
-        for (const width of [1100, 390]) {
+        for (const width of [1440, 1100, 390]) {
           await page.setViewportSize({ width, height: 713 });
           const bounds = await page.locator('.social-workspace').boundingBox();
           assert.equal(await page.locator('.topbar').count(), 0);
           assert.ok(Math.abs(bounds.y - (width > 760 ? 0 : 46)) < 2);
           assert.ok(Math.abs(bounds.y + bounds.height - 713) < 2);
+          if (width > 760) {
+            const actions = await thread.locator('.social-thread-actions').boundingBox();
+            const pane = await thread.boundingBox();
+            assert.ok(Math.abs(pane.x + pane.width - actions.x - actions.width - 16) < 1);
+            await divider.focus();
+            assert.equal(await divider.evaluate((el) => el === document.activeElement), true);
+            await divider.press('Home');
+            await page.waitForFunction(
+              (minimum) =>
+                Math.abs(
+                  document.querySelector('.social-list').getBoundingClientRect().width - minimum,
+                ) < 1,
+              width === 1100 ? 210 : 224,
+              { timeout: 3000 },
+            );
+          } else {
+            assert.equal(await divider.isVisible(), false);
+          }
           assert.equal(
             await page.locator('.social-heading,.social-queues,[aria-label="分配负责人"]').count(),
             0,

@@ -1,39 +1,36 @@
 .workspace-shell {
   --workspace-rail-width: 58px;
   --workspace-control-height: 0px;
-  --workspace-corner-space: 52px;
 }
 .workspace-shell > .main-shell {
   position: relative;
   padding-top: var(--workspace-control-height);
 }
-.workspace-notifications,
 .workspace-menu-button {
   position: absolute;
-  top: 12px;
+  top: 6px;
   z-index: 26;
-}
-.workspace-notifications {
-  right: 16px;
-}
-.workspace-menu-button {
   left: 14px;
-}
-.workspace-notifications .notification-button,
-.workspace-menu-button {
   width: 36px;
   height: 36px;
   border: 1px solid var(--color-border);
   border-radius: 8px;
   background: var(--color-surface);
 }
-.workspace-notifications .notification-panel {
-  top: calc(100% + 8px);
-  right: 0;
-  width: min(350px, calc(100vw - 32px));
+.workspace-shell .sidebar-bottom {
+  display: grid;
+  gap: 4px;
 }
-.workspace-shell main .page-heading {
-  padding-inline-end: var(--workspace-corner-space);
+.workspace-notification-popup {
+  position: fixed;
+  z-index: 50;
+  bottom: 12px;
+  left: calc(var(--workspace-rail-width) + 7px);
+  width: min(350px, calc(100vw - var(--workspace-rail-width) - 19px));
+}
+.workspace-notification-popup .notification-panel {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
 }
 .workspace-account-trigger {
   width: 100%;
@@ -48,11 +45,15 @@
   text-align: left;
   cursor: pointer;
 }
-.workspace-account-trigger:hover {
+.workspace-account-trigger:hover,
+.workspace-account-trigger[aria-expanded='true'] {
   background: var(--color-surface-hover);
 }
 .workspace-account-trigger .team-avatar {
   flex-shrink: 0;
+}
+.notification-button .team-avatar {
+  position: relative;
 }
 .workspace-account-label,
 .workspace-account-identity :is(strong, small) {
@@ -196,7 +197,6 @@
 @media (max-width: 760px) {
   .workspace-shell {
     --workspace-control-height: 46px;
-    --workspace-corner-space: 0px;
   }
   .workspace-shell > .sidebar {
     width: min(218px, 86vw);
@@ -207,9 +207,13 @@
   .workspace-shell > .main-shell {
     margin-left: 0;
   }
-  .workspace-notifications,
-  .workspace-menu-button {
-    top: 6px;
+  .workspace-notification-popup {
+    bottom: 104px;
+    left: 12px;
+    width: min(350px, calc(100vw - 24px));
+  }
+  .workspace-notification-popup .notification-panel {
+    max-height: calc(100dvh - 116px);
   }
   .workspace-account-popup {
     bottom: 62px;

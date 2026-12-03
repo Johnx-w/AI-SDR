@@ -30,11 +30,6 @@
   box-shadow: 0 1px 4px #24384f0a;
   min-width: 0;
 }
-@media (min-width: 761px) {
-  .kb-workspace :is(.kb-titlebar, .kb-aside-heading) {
-    padding-inline-end: var(--workspace-corner-space, 0px);
-  }
-}
 .kb-surface {
   min-height: calc(100dvh - 100px);
   display: flex;

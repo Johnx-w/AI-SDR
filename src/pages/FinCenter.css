@@ -97,9 +97,6 @@
   border-radius: 0;
   height: max(460px, calc(100dvh - var(--workspace-control-height, 0px)));
 }
-.fin-inbox :is(.inbox-thread-heading, .inbox-contact > header) {
-  padding-inline-end: max(12px, var(--workspace-corner-space));
-}
 .fin-inbox .inbox-list-title {
   justify-content: flex-start;
   gap: 8px;

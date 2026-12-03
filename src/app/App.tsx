@@ -169,22 +169,27 @@ export function App({
       : undefined;
   const navigate = useNavigate();
   const [mobile, setMobile] = useState(false);
+  const [notifications, setNotifications] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
+  function closeNavigation() {
+    setMobile(false);
+    setNotifications(false);
+  }
   useEffect(() => {
     if (!mobile) return;
     const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || notifications) return;
       setMobile(false);
       menuButton.current?.focus();
     };
     document.addEventListener('keydown', dismiss);
     return () => document.removeEventListener('keydown', dismiss);
-  }, [mobile]);
-  const [notifications, setNotifications] = useState(false);
+  }, [mobile, notifications]);
   const notificationButton = useRef<HTMLButtonElement>(null);
   const notificationPanel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!notifications) return;
+    notificationPanel.current?.focus();
     const dismiss = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
@@ -296,7 +301,7 @@ export function App({
   return (
     <div className="app-shell workspace-shell">
       {mobile && (
-        <button className="sidebar-shade" aria-label="关闭导航" onClick={() => setMobile(false)} />
+        <button className="sidebar-shade" aria-label="关闭导航" onClick={closeNavigation} />
       )}
       <aside id="workspace-navigation" className={`sidebar ${mobile ? 'open' : ''}`}>
         <NavLink
@@ -304,7 +309,7 @@ export function App({
           to="/"
           aria-label="ShadeFlow 首页"
           title="ShadeFlow 首页"
-          onClick={() => setMobile(false)}
+          onClick={closeNavigation}
         >
           <span className="brand-mark">
             <span />
@@ -320,7 +325,7 @@ export function App({
         <button
           className="workspace-switch"
           onClick={() => {
-            setMobile(false);
+            closeNavigation();
             navigate('/settings');
           }}
         >
@@ -333,11 +338,47 @@ export function App({
           </span>
           <ChevronDown size={14} />
         </button>
-        <WorkspaceNavigation onNavigate={() => setMobile(false)} />
+        <WorkspaceNavigation onNavigate={closeNavigation} />
         <div className="sidebar-bottom">
+          <button
+            ref={notificationButton}
+            type="button"
+            className="workspace-account-trigger notification-button"
+            aria-label="通知"
+            title="通知"
+            aria-expanded={notifications}
+            aria-controls={notifications ? 'notification-panel' : undefined}
+            onClick={() => setNotifications(!notifications)}
+          >
+            <span className="team-avatar" aria-hidden="true">
+              <Bell size={17} />
+              {reminderCount > 0 && <i />}
+            </span>
+            <span className="workspace-account-label">通知</span>
+          </button>
           <AccountMenu account={account} />
         </div>
       </aside>
+      {notifications && (
+        <div
+          ref={notificationPanel}
+          id="notification-panel"
+          className="workspace-notification-popup"
+          role="region"
+          aria-label="待处理提醒"
+          tabIndex={-1}
+        >
+          <OverviewReminders
+            data={reminders}
+            loading={reminderLoading}
+            error={reminderError}
+            onOpen={(to) => {
+              closeNavigation();
+              navigate(to);
+            }}
+          />
+        </div>
+      )}
       <div className="main-shell">
         <button
           ref={menuButton}
@@ -346,37 +387,10 @@ export function App({
           aria-label="展开导航"
           aria-expanded={mobile}
           aria-controls="workspace-navigation"
-          onClick={() => setMobile(!mobile)}
+          onClick={() => (mobile ? closeNavigation() : setMobile(true))}
         >
           <Menu size={20} />
         </button>
-        <div className="workspace-notifications">
-          <button
-            ref={notificationButton}
-            type="button"
-            className="icon-button notification-button"
-            aria-label="通知"
-            aria-expanded={notifications}
-            aria-controls="notification-panel"
-            onClick={() => setNotifications(!notifications)}
-          >
-            <Bell size={18} />
-            {reminderCount > 0 && <i />}
-          </button>
-          {notifications && (
-            <div ref={notificationPanel} id="notification-panel">
-              <OverviewReminders
-                data={reminders}
-                loading={reminderLoading}
-                error={reminderError}
-                onOpen={(to) => {
-                  setNotifications(false);
-                  navigate(to);
-                }}
-              />
-            </div>
-          )}
-        </div>
         <main>
           <Suspense fallback={<p role="status">正在读取页面…</p>}>
             <Routes location={taskBehindSettings || location}>

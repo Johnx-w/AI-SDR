@@ -75,11 +75,18 @@ test(
     await hint.waitFor({ state: 'hidden' });
 
     const notifications = desktop.getByRole('button', { name: '通知', exact: true });
+    const account = desktop.getByRole('button', { name: '打开账户菜单' });
+    const bellBox = await notifications.boundingBox();
+    const accountBox = await account.boundingBox();
+    assert.ok(bellBox.y + bellBox.height <= accountBox.y);
+    assert.equal(bellBox.x + bellBox.width / 2, accountBox.x + accountBox.width / 2);
     await notifications.click();
     await desktop.getByRole('heading', { name: '待处理提醒', exact: true }).waitFor();
+    const desktopPopup = await desktop.locator('#notification-panel').boundingBox();
+    assert.ok(desktopPopup.x >= bellBox.x + bellBox.width);
     await desktop.keyboard.press('Escape');
     assert.equal(await notifications.getAttribute('aria-expanded'), 'false');
-    await desktop.getByRole('button', { name: '打开账户菜单' }).click();
+    await account.click();
     const accounts = desktop.getByRole('region', { name: '账户菜单' });
     await accounts.getByText('账户服务尚未接入', { exact: true }).waitFor();
     for (const name of ['编辑个人资料', '修改密码', '退出登录'])
@@ -97,9 +104,18 @@ test(
     await navigation(mobile).getByRole('link', { name: '沟通中心', exact: true }).click();
     await mobile.getByRole('complementary', { name: '沟通中心导航' }).waitFor();
     await navigation(mobile).waitFor({ state: 'hidden' });
-    await mobile.getByRole('button', { name: '通知', exact: true }).click();
-    await mobile.getByRole('heading', { name: '待处理提醒' }).waitFor();
+    const mobileBell = mobile.getByRole('button', { name: '通知', exact: true });
+    assert.equal(await mobileBell.isVisible(), false);
     await mobile.getByRole('button', { name: '展开导航' }).click();
+    await mobileBell.click();
+    await mobile.getByRole('heading', { name: '待处理提醒' }).waitFor();
+    const mobilePopup = await mobile.locator('#notification-panel').boundingBox();
+    const mobileBellBox = await mobileBell.boundingBox();
+    assert.ok(mobilePopup.x >= 0 && mobilePopup.x + mobilePopup.width <= 390);
+    assert.ok(mobilePopup.y + mobilePopup.height <= mobileBellBox.y);
+    await mobile.keyboard.press('Escape');
+    assert.equal(await mobileBell.getAttribute('aria-expanded'), 'false');
+    assert.ok(await navigation(mobile).isVisible());
     await mobile.getByRole('button', { name: '打开账户菜单' }).click();
     await mobile.getByRole('region', { name: '账户菜单' }).waitFor();
     assert.ok(

@@ -405,9 +405,6 @@ p {
   flex: 1;
   min-width: 0;
 }
-.notification-button {
-  position: relative;
-}
 .notification-button i {
   position: absolute;
   width: 4px;
@@ -421,17 +418,10 @@ p {
   display: none;
 }
 .notification-panel {
-  max-height: calc(100vh - 80px);
-  overflow-y: auto;
-  position: absolute;
-  z-index: 50;
-  right: 33px;
-  top: 64px;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: 10px;
   box-shadow: 0 15px 40px var(--color-shadow);
-  width: 350px;
   padding: 20px;
 }
 .notification-panel > button {
@@ -2754,10 +2744,6 @@ main {
     white-space: normal;
     width: max-content;
     max-width: 90vw;
-  }
-  .notification-panel {
-    right: 18px;
-    width: calc(100vw - 36px);
   }
   .selection-bar {
     font-size: 9px;

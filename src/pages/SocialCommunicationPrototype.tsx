@@ -1,5 +1,5 @@
 import { connectionRequest } from '../services/socialConnections';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { WhatsAppProjectEditor } from './WhatsAppProjectEditor';
 import {
@@ -44,6 +44,72 @@ import {
   type WhatsAppThread,
 } from './socialCommunication';
 import './SocialCommunicationPrototype.css';
+
+const listShareKey = 'shadeflow.social.listShare';
+
+function ConversationDivider({
+  share,
+  onChange,
+}: {
+  share: number;
+  onChange: (share: number, save: boolean) => void;
+}) {
+  const drag = useRef<{ startX: number; width: number; next: number } | null>(null);
+  function resize(divider: HTMLElement, width: number) {
+    const workspace = divider.parentElement;
+    if (!workspace) return share;
+    const style = getComputedStyle(workspace);
+    const total =
+      workspace.clientWidth -
+      parseFloat(style.getPropertyValue('--social-nav-width')) -
+      parseFloat(style.getPropertyValue('--social-details-width'));
+    const min = parseFloat(style.getPropertyValue('--social-list-min'));
+    const max = total - parseFloat(style.getPropertyValue('--social-thread-min'));
+    if (!Number.isFinite(min + max) || max < min) return share;
+    return Math.min(max, Math.max(min, width)) / total;
+  }
+  return (
+    <div
+      className="social-divider"
+      role="separator"
+      tabIndex={0}
+      aria-label="调整会话列表宽度"
+      aria-orientation="vertical"
+      aria-valuenow={Math.round(share * 100)}
+      title="拖动调整会话列表宽度"
+      onPointerDown={(event) => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        const divider = event.currentTarget;
+        const width = divider.previousElementSibling?.getBoundingClientRect().width ?? 0;
+        drag.current = { startX: event.clientX, width, next: share };
+        divider.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const current = drag.current;
+        if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        current.next = resize(event.currentTarget, current.width + event.clientX - current.startX);
+        onChange(current.next, false);
+      }}
+      onLostPointerCapture={() => {
+        if (drag.current) onChange(drag.current.next, true);
+        drag.current = null;
+      }}
+      onKeyDown={(event) => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const width =
+          event.currentTarget.previousElementSibling?.getBoundingClientRect().width ?? 0;
+        const next =
+          event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? Infinity
+              : width + (event.key === 'ArrowLeft' ? -24 : 24);
+        onChange(resize(event.currentTarget, next), true);
+      }}
+    />
+  );
+}
 
 const channelIcons = {
   whatsapp: Phone,
@@ -889,6 +955,15 @@ export default function SocialCommunicationPrototype() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [mobilePane, setMobilePane] = useState<'list' | 'thread' | 'details'>('list');
   const [showDetails, setShowDetails] = useState(true);
+  const [listShare, setListShare] = useState(0.29);
+  useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem(listShareKey));
+      if (saved > 0 && saved < 1) setListShare(saved);
+    } catch {
+      // Storage can be unavailable in a restricted browser session.
+    }
+  }, []);
   const [dialog, setDialog] = useState<DialogState | null>(() => {
     const ticket = params.get('session');
     const channel = params.get('channel') as Channel;
@@ -1256,6 +1331,11 @@ export default function SocialCommunicationPrototype() {
     <div className="social-page">
       <div
         className="social-workspace"
+        style={
+          {
+            '--social-list-share': listShare,
+          } as CSSProperties
+        }
         data-settings={settings}
         data-mobile-pane={mobilePane}
         data-show-details={showDetails}
@@ -1636,6 +1716,19 @@ export default function SocialCommunicationPrototype() {
                 )}
               </div>
             </section>
+            <ConversationDivider
+              share={listShare}
+              onChange={(value, save) => {
+                setListShare(value);
+                if (save) {
+                  try {
+                    localStorage.setItem(listShareKey, String(value));
+                  } catch {
+                    /* Resizing remains available for this session. */
+                  }
+                }
+              }}
+            />
             <section className="social-thread" aria-label="会话内容">
               {selected && activeInbox ? (
                 <>

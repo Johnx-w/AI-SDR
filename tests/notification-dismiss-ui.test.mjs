@@ -85,13 +85,19 @@ test('通知仅在点击外部或按 Escape 时收起，关闭和卸载后清理
   try {
     const { effect, refs, changes } = notificationEffect(true);
     let focused = false;
+    let panelFocused = false;
     refs[1].current = Object.assign(new TestNode(), {
       focus: () => {
         focused = true;
       },
     });
-    refs[2].current = new TestNode();
+    refs[2].current = Object.assign(new TestNode(), {
+      focus: () => {
+        panelFocused = true;
+      },
+    });
     const cleanup = effect();
+    assert.equal(panelFocused, true);
     const pointer = listeners.get('pointerdown');
     pointer({ target: refs[1].current });
     pointer({ target: Object.assign(new TestNode(), { parent: refs[2].current }) });

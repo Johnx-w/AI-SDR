@@ -168,10 +168,6 @@ textarea:focus {
 .demo-pill > span {
   display: none;
 }
-.notification-button {
-  order: 0;
-  margin-left: auto;
-}
 main {
   padding: 25px 25px 16px;
   max-width: 1700px;
@@ -1199,9 +1195,6 @@ main {
   }
   .demo-pill {
     display: none;
-  }
-  .notification-button {
-    flex-shrink: 0;
   }
   .page-heading {
     align-items: flex-start;
