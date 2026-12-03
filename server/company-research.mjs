@@ -10,6 +10,7 @@ import {
 import {
   admissionFactDescriptions,
   customerEligibility,
+  isExcludedAcquisitionLocation,
   websiteAdmissionVersion,
 } from './customer-eligibility.mjs';
 import acquisition from '../src/data/acquisition.json' with { type: 'json' };
@@ -20,6 +21,7 @@ import {
   WORLDWIDE_COUNTRY,
 } from '../src/domain/country-catalog.ts';
 import { RESEARCH_GAP, researchEvidencePages } from './research-text.mjs';
+import { subjectName } from './acquisition-subject.mjs';
 import { verifyCompanyIdentity } from './company-identity.mjs';
 import { canonicalCustomerFields } from './customer-fields.mjs';
 import {
@@ -27,6 +29,47 @@ import {
   assessmentOpportunitySchema,
   verifiedAssessmentOpportunities,
 } from './assessment-evidence.mjs';
+
+const taiwanName = /\b(?:taiwan|twn)\b|[台臺]灣|台湾/i;
+const thirdPartyLocation =
+  /\b(?:our\s+(?:(?:local|overseas|contract)\s+)?(?:supplier|partner|vendor|manufacturer|dealer)s?|(?:supplier|partner|vendor|dealer)(?:['’]s)?\s+(?:address|office|headquarters))\b|供[应應]商|合作[伙夥]伴|代工[厂廠]/i;
+const countryInLocation = (country, text) => {
+  if (country.code === 'TW') return taiwanName.test(text) || /\bTW\b/.test(text);
+  if (country.code === 'CN')
+    return (
+      (/\b(?:china|prc|chn)\b|中[国國]/i.test(text) || /\bCN\b/.test(text)) &&
+      !taiwanName.test(text) &&
+      !/\b(?:hong kong|macao|macau)\b|香港|澳[门門]/i.test(text)
+    );
+  return text.toLowerCase().includes(country.name.toLowerCase()) || text.includes(country.zh);
+};
+
+function quotedCompanyLocation(country, quote) {
+  const locationLabel =
+    /\b(?:(?:headquartered|based|located|registered)\s+(?:in|at)|(?:head\s*office|headquarters|registered\s+office|office\s+address|company\s+address)\s*(?:(?:is|are)\s+)?(?:(?:located\s+)?(?:in|at)\b|[:：])?)|(?:總部|总部|公司地址|註冊地址|注册地址|辦公地址|办公地址)(?:[：:\s]*(?:位[于於]|設在|设在))?/i;
+  const legalOffice =
+    /\b(?:headquartered|head\s*office|headquarters|registered)\b|[总總]部|[注註][册冊]地址/i;
+  for (const clause of quote.split(/[\n.!?;。！？；]/u)) {
+    const match = clause.match(locationLabel);
+    if (!match) continue;
+    const before = clause.slice(0, match.index);
+    if (
+      thirdPartyLocation.test(clause) ||
+      /\b(?:not|never|previously|formerly|used to|no longer)\b|不在|并非|並非|曾[位設设]|原[位設设]/i.test(
+        clause,
+      )
+    )
+      continue;
+    const place = clause
+      .slice(before.length + match[0].length)
+      .split(
+        /\b(?:and|with|while|but|serv(?:e|es|ing)|suppl(?:y|ies|ying)|ship(?:s|ping)?|export(?:s|ing)?|import(?:s|ing)?|manufactur(?:e|ed|es|ing)|made|from|to)\b|(?:并|並|以及|供[应應]商|代工[厂廠]|服務|服务|發貨|发货|配送|出口|進口|进口)/i,
+      )[0];
+    if (countryInLocation(country, place))
+      return legalOffice.test(match[0]) ? 'head_office' : 'operating_location';
+  }
+  return null;
+}
 
 // Shared, evidence-checked business research used by the production and replay workflows.
 export function companyResearchRequest(page, target = {}) {
@@ -56,7 +99,7 @@ operating_model=local_only（经营事实表明仅本地安装/维修/零售门�
 customer_type 只选一种主要经营角色：manufacturer=工厂，contractor=工程承包商，wholesaler=批发商，service_provider=服务商（含安装维修），distributor=经销商，retailer=零售商，other=有明确证据的其他行业；未知为 unknown。批发与经销需区分，不能为了满足 target.customer_type 修改事实。industry_profile 用中文概括实际行业、主营业务、经营方式和服务对象。profile_tags 可为 trade（品牌/渠道经营）、project（工程项目）、service（安装维保）、manufacturing（生产加工），每项必须有官网原文证据。target.customer_profile 是搜索画像，不是客户事实。
 demand_products 只提取企业自身明确公开的采购、求购、寻找供应商/生产商等需求，附逐字原文和来源。产品目录、销售介绍、面向访客的“looking for blinds?”或询价表单均不是企业采购需求；不得把 products、主营产品或 target.product 复制为 demand_products。没有明确采购依据必须返回空数组。
 main_product_preference 用一两句中文概括网站主营产品/产品线侧重，是分析而非实际采购偏好。必须基于产品介绍证据，禁止采购量、预算、周期、意向、决策人等推测。不得重复搜索目标当成主营产品。区分 zip screens、Venetian blinds、plantation shutters、roller shutters。如最新可见正文明确说不经营某产品，应剔除该产品；不可沿用旧记录或旧 JSON-LD 的过时产品。
-address 只能是企业实际办公/门店/工厂地址；服务城市不可冒充公司所在地。可将明确邮政地址标准化，如 TX 75006 对应美国；不能仅凭城市名或电话区号推国家。service_areas 只包括明确服务覆盖地区。excluded_service_areas 仅记录原文明确不服务或不配送的国家，exclusive_service_areas 仅在原文明确只服务所列国家时列出全部国家。使用国家英文全名，各自引用完整范围声明，办公室、门店地址和未提到的市场不构成排除证据。不得输出邮箱/电话/社媒，由独立提取器负责。不得自行生成用户评级。` +
+actual_country 记录官网经营主体的总部、注册地或主要经营地。跨国主体优先引用总部或注册地原文，销售地区、海外分店、供应商和代工厂地址不能替代主体属地。address 只能是企业实际办公/门店/工厂地址；服务城市不可冒充公司所在地。可将明确邮政地址标准化，如 TX 75006 对应美国；不能仅凭城市名或电话区号推国家。service_areas 只包括明确服务覆盖地区。excluded_service_areas 仅记录原文明确不服务或不配送的国家，exclusive_service_areas 仅在原文明确只服务所列国家时列出全部国家。使用国家英文全名，各自引用完整范围声明，办公室、门店地址和未提到的市场不构成排除证据。不得输出邮箱/电话/社媒，由独立提取器负责。不得自行生成用户评级。` +
           '\n逐项判断 products、manufactured_products、demand_products 的 window_use：window_covering（官网原文证明是建筑窗饰、遮阳或其专用件），other（有明确其他用途），unknown（无法辨明）。保留完整品名并引用能区分用途的原文；不能用搜索词、公司名或另一条产品线证明用途。' +
           assessmentInstructions +
           '\n' +
@@ -476,13 +519,27 @@ export function parseCompanyResearch(
       )
     );
   });
-  const address =
+  let address =
     raw.address &&
     supported('address', raw.address) &&
     raw.address.street &&
     (raw.address.city || raw.address.region)
       ? raw.address
       : null;
+  if (address && isExcludedAcquisitionLocation(address.country)) {
+    const country = countryFor(address.country);
+    const fact = facts.find((fact) => fact.field === 'address' && equal(fact.value, address));
+    const quote = fact?.quote;
+    if (
+      !quote ||
+      sourceHost(fact.source_url) !== sourceHost(page.source_url) ||
+      thirdPartyLocation.test(quote) ||
+      /\b(?:ship\w*|deliver\w*)\s+(?:from|to)|發貨|发货|配送/i.test(quote) ||
+      !countryInLocation(country, quote) ||
+      !compact(quote).includes(compact(address.street))
+    )
+      address = { ...address, country: null };
+  }
   const types = ['installer', ...acquisition.customerTypes.map((t) => t.value)];
   let customer_type = types.includes(raw.customer_type)
     ? scalar('customer_type', 'unknown')
@@ -559,16 +616,59 @@ export function parseCompanyResearch(
       : businessProductRelation(eligibleProducts, target);
   const product_match = product_relation.status;
   const allMarkets = target.country === WORLDWIDE_COUNTRY;
-  const reportedCountry = scalar('actual_country');
-  const statedMarket = countryFor(reportedCountry) || countryFor(address?.country);
+  const locations = facts.flatMap(({ field, value, quote, source_url }) => {
+    if (field !== 'actual_country') return [];
+    const country = countryFor(value);
+    if (!country) return [];
+    const location =
+      sourceHost(source_url) === sourceHost(page.source_url)
+        ? quotedCompanyLocation(country, quote)
+        : null;
+    return location || !isExcludedAcquisitionLocation(country.name) ? [{ country, location }] : [];
+  });
+  const reported = scalar('actual_country');
+  const statedMarket = locations[0]?.country || countryFor(address?.country);
+  const subjectNames = [
+    company_identity.name,
+    company_identity.website_name,
+    ...company_identity.aliases,
+  ]
+    .filter(Boolean)
+    .map(subjectName);
   const addresses = [address, ...(page.website_metadata?.addresses || [])]
+    .filter(
+      (entry) =>
+        !entry?.owner ||
+        !isExcludedAcquisitionLocation(entry.country) ||
+        subjectNames.includes(subjectName(entry.owner)),
+    )
     .map((entry) => countryFor(entry?.country))
     .filter(Boolean);
   const evidenceMarket = statedMarket || addresses[0];
-  const conflictingMarket =
+  const marketConflict =
     (allMarkets || target.market_countries?.length > 0) &&
     addresses.some(({ code }) => code !== evidenceMarket.code);
-  const actual_country = conflictingMarket ? null : evidenceMarket?.name || reportedCountry || null;
+  const evidenceCountries = new Map(
+    [...locations.map(({ country }) => country), ...addresses].map((country) => [
+      country.code,
+      country,
+    ]),
+  );
+  const headOffices = new Map(
+    locations
+      .filter(({ location }) => location === 'head_office')
+      .map(({ country }) => [country.code, country]),
+  );
+  const restrictedEvidence = [...evidenceCountries.values()].some(({ name }) =>
+    isExcludedAcquisitionLocation(name),
+  );
+  const subjectHeadOffice =
+    restrictedEvidence && headOffices.size === 1 ? headOffices.values().next().value : null;
+  const locationReview = restrictedEvidence && evidenceCountries.size > 1 && !subjectHeadOffice;
+  const conflictingMarket = marketConflict || locationReview;
+  const actual_country =
+    subjectHeadOffice?.name ||
+    (conflictingMarket ? null : evidenceMarket?.name || (!countryFor(reported) ? reported : null));
   const markets = allMarkets ? acquisitionCountryNames : target.market_countries || [];
   // A model field backed only by a location quote cannot exclude a market.
   function namesCountry(fact) {
@@ -709,6 +809,8 @@ export function parseCompanyResearch(
       ? { target_market: { country: target.country, status: country_match } }
       : {}),
     ...(conflictingMarket ? { market_conflict: true } : {}),
+    acquisition_location_checked: true,
+    ...(locationReview ? { acquisition_location_review: true } : {}),
     product_match,
     product_relation,
     entity_type,
@@ -923,7 +1025,12 @@ export function researchFields(
     fields['服务客群'] = { B: 'B端', C: 'C端', BC: 'B+C' }[research.audience];
   const address = research.address || evidence.addresses?.[0];
   if (address) {
-    if (address.country && !research.market_conflict) fields['国家'] = address.country;
+    if (
+      address.country &&
+      !research.market_conflict &&
+      (!research.acquisition_location_checked || !isExcludedAcquisitionLocation(address.country))
+    )
+      fields['国家'] = address.country;
     const location = [address.region, address.city].filter(Boolean);
     if (location.length) fields['州 / 城市'] = [...new Set(location)].join(' · ');
     if (address.street)

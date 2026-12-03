@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { calculateHandoffReadiness } from './handoff-readiness.mjs';
+import { acquisitionLocationExclusionReason } from './customer-eligibility.mjs';
 
 const usageKeys = [
   'model_calls',
@@ -37,6 +38,8 @@ function usage(value, keys) {
 }
 
 function fixedReason(operation) {
+  if (operation.output?.reason === acquisitionLocationExclusionReason)
+    return acquisitionLocationExclusionReason;
   const research = operation.research || operation.output?.research || {};
   if (research.entity_type === 'individual') return '官网主体不是经营企业';
   if (research.product_match === 'not_matched') return '官网产品与本次目标不相关';

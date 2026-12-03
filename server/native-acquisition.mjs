@@ -89,7 +89,12 @@ import {
   mergeResearchFields,
   websiteAdmissionResearchSchema,
 } from './company-research.mjs';
-import { websiteAdmissionVersion } from './customer-eligibility.mjs';
+import {
+  acquisitionLocationExclusionReason,
+  acquisitionLocationReviewReason,
+  isExcludedAcquisitionLocation,
+  websiteAdmissionVersion,
+} from './customer-eligibility.mjs';
 import { pageRelevance } from './relevance.mjs';
 import { validateTarget } from './search-target.mjs';
 import {
@@ -1850,6 +1855,7 @@ export class NativeAcquisition {
           'profile_match',
           'review_required',
           'incomplete_reason',
+          'actual_country',
         ]
           .filter((key) => research[key] !== undefined)
           .map((key) => [key, research[key]]),
@@ -1871,6 +1877,8 @@ export class NativeAcquisition {
           'legal_company_name',
           'admission_facts',
           'products',
+          'actual_country',
+          'address',
           'excluded_service_areas',
           'exclusive_service_areas',
         ].includes(fact.field),
@@ -1887,6 +1895,30 @@ export class NativeAcquisition {
       exclusionConditionsKey(operation.input.input),
       operation.input.item.source_url,
     );
+  }
+  stopForAcquisitionLocation(op, storedCountry) {
+    const research = op.research;
+    const restricted = isExcludedAcquisitionLocation(research?.actual_country);
+    if (research?.acquisition_location_checked && restricted)
+      return this.rejectNewCandidate(op, acquisitionLocationExclusionReason);
+    if (
+      research?.acquisition_location_review ||
+      (!research?.acquisition_location_checked &&
+        (restricted ||
+          op.evidence?.addresses?.some(({ country }) => isExcludedAcquisitionLocation(country)))) ||
+      (!countryFor(research?.actual_country) && isExcludedAcquisitionLocation(storedCountry))
+    ) {
+      const pending = { ...research, review_required: true };
+      return this.store.complete(
+        op,
+        this.output(op, {
+          research: pending,
+          outcome: 'review',
+          reason: acquisitionLocationReviewReason,
+        }),
+      ).output;
+    }
+    return null;
   }
   async research(input, item, options) {
     const domain = domainKey(item.source_url);
@@ -2317,6 +2349,10 @@ export class NativeAcquisition {
             reason: '独立官网尚未核实该名录经营主体',
           }),
         ).output;
+      }
+      if (!item.target_record_id && identityVerified) {
+        const stopped = this.stopForAcquisitionLocation(op);
+        if (stopped) return stopped;
       }
       const hardMismatch =
         !(
@@ -3171,6 +3207,10 @@ export class NativeAcquisition {
     return this.writePreparedAssessment(op);
   }
   async writePreparedAssessment(op) {
+    if (op.action === 'insert') {
+      const stopped = this.stopForAcquisitionLocation(op, fieldText(fieldValue(op.fields, '国家')));
+      if (stopped) return stopped;
+    }
     if (op.action === 'insert' && op.research?.target_market?.status === 'not_matched')
       return this.rejectNewCandidate(op, '官网明确不服务本次目标市场');
     if (op.action === 'insert') {
@@ -3178,7 +3218,7 @@ export class NativeAcquisition {
       const storedCountry = countryFor(typeof countryField === 'string' ? countryField : null);
       const researchedCountry = countryFor(op.research?.actual_country);
       if (
-        op.research?.market_conflict ||
+        (op.research?.market_conflict && !researchedCountry) ||
         (storedCountry && researchedCountry && storedCountry.code !== researchedCountry.code)
       ) {
         delete op.fields['国家'];
@@ -3332,7 +3372,14 @@ export class NativeAcquisition {
   previouslyVerifiedSubject(page, item, op, target) {
     const successful = page.collection_attempts.filter(({ status }) => status === 'ok');
     const hashes = [...new Set(successful.map(({ content_hash }) => content_hash))].sort();
-    if (!hashes.length || !this.providers.model.cacheIdentity) return null;
+    if (
+      !hashes.length ||
+      !this.providers.model.cacheIdentity ||
+      page.website_metadata?.addresses?.some(({ country }) =>
+        isExcludedAcquisitionLocation(country),
+      )
+    )
+      return null;
     const key = researchCacheKey({
       messages: [hashes, target],
       schema: websiteAdmissionResearchSchema,
@@ -3406,7 +3453,12 @@ export class NativeAcquisition {
     op.acquisition_match = match;
     this.store.save(op);
     if (match.record_id) {
-      await this.feishu.record(match.record_id);
+      const record = await this.feishu.record(match.record_id);
+      const stopped = this.stopForAcquisitionLocation(
+        op,
+        fieldText(fieldValue(record.fields, '国家')),
+      );
+      if (stopped) return stopped;
       if (op.acquisition.mode === 'automatic') this.assertAutomaticIdentityIntegrity();
       this.recordAcquisitionSource(op, match.record_id);
     } else {

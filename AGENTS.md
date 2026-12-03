@@ -4,6 +4,10 @@
 
 评审功能时，既要走通首次使用，也要检查日常操作、交接和异常恢复。修改已投入使用的流程或数据结构时，明确已有记录和进行中任务如何继续使用。按实际业务需要取舍复杂度。
 
+## 获客业务范围
+
+- 项目只开发出口客户。已核实总部、注册地或实际经营主体位于中国大陆或台湾地区时，排除该候选企业。新任务、定时任务、重跑和历史复核共用此规则，按[获客规则](docs/acquisition.md#经营主体属地)处理冲突和已有档案。
+
 ## Maintainability
 
 - Design for long-term operation. Reuse existing components and shared logic when they meet the requirement. When a maintained library or ready-made component already fits, use it before writing a custom implementation.

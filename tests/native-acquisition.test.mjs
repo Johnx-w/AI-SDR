@@ -2823,7 +2823,7 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
   });
 });
 
-test('到期计划按主营收录跨境窗饰商，保留实际所在地与未知国家', async (t) => {
+test('到期计划按主体属地排除中国大陆和台湾地区，海外与无关地名不受影响', async (t) => {
   t.mock.timers.enable({
     apis: ['Date', 'setInterval'],
     now: Date.parse('2030-01-01T08:59:50+08:00'),
@@ -2849,6 +2849,7 @@ test('到期计划按主营收录跨境窗饰商，保留实际所在地与未�
     ],
     ...[
       ['shenzhen', 'Mainland China'],
+      ['taipei', '中国台湾'],
       ['lyon', 'France'],
       ['unlocated', null],
       ['conflicting', 'United States'],
@@ -2858,7 +2859,14 @@ test('到期计划按主营收录跨境窗饰商，保留实际所在地与未�
       {
         name: region + ' Window Supply',
         country,
-        quote: `${region} Window Supply supplies complete outdoor zip screens for building windows${country ? ' in ' + country : ''}.${region === 'conflicting' ? ' Showroom: 1 Sample Road, Shenzhen.' : ''}`,
+        quote:
+          `${region} Window Supply supplies complete outdoor zip screens for building windows${country ? ' in ' + country : ''}.` +
+          ({
+            conflicting: ' Showroom: 1 Sample Road, Shenzhen.',
+            shenzhen: ' Our head office is in Mainland China.',
+            taipei: ' 本公司總部位於臺灣。',
+            lyon: ' Our headquarters are in France. We have an outlet in Taiwan.',
+          }[region] || ''),
       },
     ]),
     [
@@ -2874,13 +2882,13 @@ test('到期计划按主营收录跨境窗饰商，保留实际所在地与未�
     [
       'worldwide',
       'Asia/Shanghai',
-      ['Australia', 'China', 'China', 'France', 'United States', '待核实', '待核实'],
+      ['Australia', 'France', 'United States', '待核实'],
       '"zip screens" supplier United States',
     ],
     [
       'United States',
       'America/New_York',
-      ['Australia', 'China', 'China', 'France', 'United States', '待核实', '待核实'],
+      ['Australia', 'France', 'United States', '待核实'],
       '"zip screens" supplier United States',
     ],
   ];
@@ -2952,7 +2960,11 @@ test('到期计划按主营收录跨境窗饰商，保留实际所在地与未�
           `<p>${fixtures.get(url.href).quote}</p>` +
           (/^(conflicting|china-address)-window/.test(url.hostname)
             ? '<script type="application/ld+json">{"@context":"https://schema.org","@type":"LocalBusiness","address":{"@type":"PostalAddress","streetAddress":"1 Sample Road","addressLocality":"Shenzhen","addressCountry":"CN"}}</script>'
-            : ''),
+            : /^(lyon)-window/.test(url.hostname)
+              ? '<script type="application/ld+json">{"@context":"https://schema.org","@type":"LocalBusiness","address":{"@type":"PostalAddress","streetAddress":"2 Sample Road","addressLocality":"Taipei","addressCountry":"TW"}}</script>'
+              : /^(unlocated)-window/.test(url.hostname)
+                ? '<script type="application/ld+json">{"@context":"https://schema.org","@type":"LocalBusiness","name":"Taipei Parts Supplier","address":{"@type":"PostalAddress","streetAddress":"3 Sample Road","addressLocality":"Taipei","addressCountry":"TW"}}</script>'
+                : ''),
       }),
     });
     await withApp({ env: localEnv, nativeImpl: native, fetchImpl }, async (base) => {
@@ -3011,7 +3023,7 @@ test('到期计划按主营收录跨境窗饰商，保留实际所在地与未�
       assert.equal(job.status, 'partial', JSON.stringify(job.rows));
       assert.equal(job.input.country, country);
       assert.equal(job.reason, 'exhausted');
-      assert.equal(job.remainingTarget, (country === 'worldwide' ? 203 : 10) - 7);
+      assert.equal(job.remainingTarget, (country === 'worldwide' ? 203 : 10) - expected.length);
       assert.equal(job.admissionVersion, 'website-admission-v1');
       assert.equal(job.inserted, expected.length, JSON.stringify(job.rows));
       assert.equal(job.searchStats[0].query, firstQuery);
@@ -3019,7 +3031,7 @@ test('到期计划按主营收录跨境窗饰商，保留实际所在地与未�
       if (country === 'worldwide') {
         assert.ok(queries.some((query) => /Australia/i.test(query)));
         assert.ok(queries.every((query) => !/France|China/i.test(query)));
-        for (const region of ['shenzhen', 'lyon', 'unlocated'])
+        for (const region of ['lyon', 'unlocated'])
           assert.equal(
             job.rows.find(({ source_url }) => source_url.includes(region)).result,
             'inserted',
@@ -3028,18 +3040,28 @@ test('到期计划按主营收录跨境窗饰商，保留实际所在地与未�
       }
       assert.equal(
         job.rows.find(({ source_url }) => source_url.includes('conflicting')).result,
-        'inserted',
+        'review',
       );
-      assert.equal(
-        job.rows.find(({ source_url }) => source_url.includes('china-address')).result,
-        'inserted',
-      );
+      for (const region of ['shenzhen', 'taipei', 'china-address']) {
+        const row = job.rows.find(({ source_url }) => source_url.includes(region));
+        assert.deepEqual(
+          [row.result, row.reason],
+          ['rejected', '经营主体位于中国大陆或台湾地区，不在获客范围内'],
+        );
+      }
       const { leads } = await request(archivePath);
       assert.deepEqual(leads.map((lead) => lead.market).sort(), expected);
       assert.deepEqual(
         leads.map(({ name, website }) => [name, website]).sort(),
         [...fixtures]
-          .filter(([, item]) => item.name !== 'Coast Tours')
+          .filter(([, { name }]) =>
+            [
+              'Mesa Window Supply',
+              'Perth Window Supply',
+              'lyon Window Supply',
+              'unlocated Window Supply',
+            ].includes(name),
+          )
           .map(([url, { name }]) => [name, url])
           .sort(),
       );
