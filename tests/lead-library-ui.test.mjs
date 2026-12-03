@@ -290,13 +290,44 @@ test('同步状态只展示向飞书推送的进度', () => {
   assert.match(html, /2 位客户待同步飞书/);
   assert.match(html, /权限不足/);
 });
-test('企业客群事实使用可理解的中文名称', () => {
-  const html = renderLibrary('官网证据', [
-    {
-      ...lead,
-      facts: [{ field: 'audience', value: 'C', quote: 'We supply blinds to homeowners.' }],
-    },
-  ]);
-  assert.match(html, /服务客群/);
-  assert.doesNotMatch(html, /audience/);
+test('档案按页签展示企业资料、官网原文、联系方式与归档来源', () => {
+  const customer = {
+    ...lead,
+    audience: 'C',
+    address: '12 Example Street',
+    serviceAreas: 'West Coast',
+    website: 'https://acme.example.org/our-company/',
+    email: 'sales@acme.example.org',
+    contactResponsibilitiesLoaded: true,
+    socialPostUrls: ['https://facebook.com/acme/posts/1', 'javascript:alert(1)'],
+    facts: [
+      { field: 'audience', value: 'C', quote: 'We supply blinds to homeowners.' },
+      {
+        field: 'products',
+        value: 'roller blind fabric',
+        quote: 'We stock woven material for roller blinds.',
+        source_url: 'https://acme.example.org/catalog/',
+      },
+    ],
+  };
+  const dossier = (tab) => renderLibrary(tab, [customer]).split('<div class="prospect-title">')[1];
+  for (const tab of ['客户画像', '官网证据', '联系方式', '原始字段']) {
+    const title = dossier(tab).split('<div class="detail-tabs">')[0];
+    assert.match(title, /<h2>Acme Screens<\/h2>.*删除客户/);
+    assert.doesNotMatch(title, /href=|美国|12 Example Street|West Coast/);
+  }
+  assert.match(dossier('客户画像'), /个人客户.*our-company\/.*美国.*12 Example Street.*West Coast/);
+  assert.doesNotMatch(dossier('客户画像'), /facebook\.com|sales@acme/);
+  assert.match(dossier('官网证据'), /catalog\/.*We stock woven material/);
+  assert.doesNotMatch(
+    dossier('官网证据'),
+    /12 Example Street|West Coast|服务客群|roller blind fabric|facebook\.com/,
+  );
+  assert.match(dossier('联系方式'), /sales@acme\.example\.org/);
+  assert.doesNotMatch(dossier('联系方式'), /12 Example Street|West Coast|our-company\//);
+  assert.match(
+    dossier('原始字段'),
+    /<details class="raw-field"><summary>发现原帖<\/summary>.*facebook\.com/,
+  );
+  assert.doesNotMatch(dossier('原始字段'), /javascript:/);
 });

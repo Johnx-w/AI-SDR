@@ -328,13 +328,6 @@ summary:focus-visible {
   background: var(--color-text);
 }
 
-.prospect-title > .website-brand {
-  width: 70px;
-  min-width: 70px;
-  height: 65px;
-  padding: 7px;
-}
-
 .prospect-website-link,
 .detail-contact .contact-value-link {
   display: inline-flex;

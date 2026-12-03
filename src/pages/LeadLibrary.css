@@ -48,6 +48,16 @@
   flex-shrink: 0;
 }
 
+.prospect-title h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.raw-field-sources {
+  margin: 8px 0 0;
+  padding-inline-start: 18px;
+}
+
 .library-sync-details > div {
   padding: 4px 0 0 14px;
 }

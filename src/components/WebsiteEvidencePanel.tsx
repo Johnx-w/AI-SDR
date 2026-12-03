@@ -1,133 +1,140 @@
-import { ArrowUpRight, ChevronRight } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
 import { Empty } from './ui';
-import { groupWebsiteEvidence } from '../domain/website-evidence.mjs';
-import { formatBeijingText } from '../domain/date-time.mjs';
-import { countryFor } from '../domain/country-catalog';
+import type { WebsiteEvidenceInput } from '../domain/website-evidence.mjs';
 import './WebsiteEvidencePanel.css';
 
-interface EvidenceFact {
-  field?: string;
-  kind?: string;
-  value?: unknown;
-  quote?: string;
-  source_url?: string;
-}
-const safeSource = (value: string) => {
+const evidenceFields = {
+  企业身份: [
+    'company_name',
+    'legal_company_name',
+    'legal_name',
+    'trading_names',
+    'entity_type',
+    'registration_number',
+    'identity_conflict',
+  ],
+  经营产品: [
+    'products',
+    'core_product',
+    'secondary_product',
+    'main_product_preference',
+    'manufactured_products',
+  ],
+  公开采购需求: ['demand_products'],
+  经营依据: [
+    'admission_facts',
+    'production_model',
+    'specialist_supply',
+    'general_supply',
+    'installation_only',
+    'no_supply_role',
+    'current_supply_process',
+    'custom_made',
+    'motorized_system',
+    'commercial_specification',
+    'active_dealer',
+    'company_since',
+    'company_years',
+    'completed_project',
+    'completed_commercial_project',
+    'mandatory_requirement',
+  ],
+};
+const topics = new Map(
+  Object.entries(evidenceFields).flatMap(([label, fields]) =>
+    fields.map((field) => [field, label] as const),
+  ),
+);
+
+function sourceUrl(value?: string) {
   try {
-    const url = new URL(value);
+    const url = new URL(value || '');
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
       ? url.href
-      : undefined;
+      : '';
   } catch {
-    return undefined;
+    return '';
   }
-};
+}
 
-function summaryRows(groups: ReturnType<typeof groupWebsiteEvidence>) {
-  const collections = new Set([
-    '经营产品',
-    '制造产品',
-    '客户类型',
-    '业务特征',
-    '服务范围',
-    '经营网点',
-  ]);
-  const rows: (ReturnType<typeof groupWebsiteEvidence>[number] & { parts: string[] })[] = [];
-  const byCategory = new Map<string, (typeof rows)[number]>();
-  for (const group of groups) {
-    const prefix = [group.category + '：', group.category + ':'].find((value) =>
-      group.summary.startsWith(value),
-    );
-    const text = prefix ? group.summary.slice(prefix.length).trimStart() : group.summary;
-    const existing = collections.has(group.category) && byCategory.get(group.category);
-    if (existing) {
-      if (!existing.parts.includes(text)) existing.parts.push(text);
-      existing.records.push(...group.records);
-    } else {
-      const row = { ...group, records: [...group.records], parts: [text] };
-      rows.push(row);
-      if (collections.has(group.category)) byCategory.set(group.category, row);
+const quoteKey = (text: string) => text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+
+function evidencePages(facts: WebsiteEvidenceInput[], identityEvidence: WebsiteEvidenceInput[]) {
+  const pages = new Map<string, { labels: Set<string>; quotes: string[] }>();
+  const quotedAt = new Map<string, string>();
+  const input = [
+    ...(Array.isArray(identityEvidence) ? identityEvidence : []),
+    ...(Array.isArray(facts) ? facts : []),
+  ];
+  const locationQuotes = new Set(
+    input.flatMap((fact) =>
+      typeof fact?.quote === 'string' &&
+      ['address', 'service_areas'].includes(fact.field || fact.kind || '')
+        ? [quoteKey(fact.quote)]
+        : [],
+    ),
+  );
+
+  for (const fact of input) {
+    if (!fact || typeof fact !== 'object') continue;
+    const field = fact.field || fact.kind || '';
+    const label = topics.get(field);
+    const quote = typeof fact.quote === 'string' ? fact.quote.trim() : '';
+    const key = quoteKey(quote);
+    const value = typeof fact.value === 'string' ? quoteKey(fact.value) : '';
+    const url = sourceUrl(fact.source_url);
+    if (
+      !label ||
+      !url ||
+      !key ||
+      key === value ||
+      locationQuotes.has(key) ||
+      /^(?:https?:\/\/|www\.)\S+$/i.test(quote) ||
+      (field === 'production_model' && value === 'unknown')
+    )
+      continue;
+
+    // Cite an excerpt once. Other excerpts from the same page share one link.
+    const citedUrl = quotedAt.get(key);
+    const pageUrl = citedUrl || url;
+    const page = pages.get(pageUrl) || { labels: new Set<string>(), quotes: [] };
+    page.labels.add(label);
+    if (!citedUrl) {
+      quotedAt.set(key, url);
+      page.quotes.push(quote);
     }
+    pages.set(pageUrl, page);
   }
-  return rows.map((row) => {
-    const visible = row.parts.slice(0, 3).join('、');
-    const more = row.parts.length > 3 ? `等 ${row.parts.length} 项` : '';
-    const limit = 90 - more.length;
-    const summary = visible.length > limit ? visible.slice(0, limit - 1) + '…' : visible;
-    return { ...row, summary: summary + more };
-  });
+
+  return pages;
 }
 
 export function WebsiteEvidencePanel({
   facts,
   identityEvidence = [],
 }: {
-  facts: EvidenceFact[];
-  identityEvidence?: EvidenceFact[];
+  facts: WebsiteEvidenceInput[];
+  identityEvidence?: WebsiteEvidenceInput[];
 }) {
-  const groups = summaryRows(groupWebsiteEvidence(facts, identityEvidence));
-  if (!groups.length)
-    return <Empty title="尚无官网证据" detail="企业研究完成后会显示已记录的事实与来源。" />;
+  const pages = evidencePages(facts, identityEvidence);
+  if (!pages.size)
+    return <Empty title="尚无可核对的官网原文" detail="有关键原文和出处时会在这里展示。" />;
+
   return (
-    <section className="website-evidence-panel" aria-label="官网证据">
-      <div className="website-evidence-list">
-        {groups.map((group) => {
-          const value = group.records[0]?.value.trim();
-          if (value && ['经营国家', '企业地址'].includes(group.category)) {
-            return (
-              <div className="website-evidence-item website-evidence-fact" key={group.id}>
-                <span className="website-evidence-category">{group.category}</span>
-                <span>
-                  {group.category === '经营国家' ? countryFor(value)?.zh || value : value}
-                </span>
-              </div>
-            );
-          }
-          const sources = new Map<string, Set<string>>();
-          for (const record of group.records) {
-            const url = safeSource(record.source_url) || '';
-            const lines = sources.get(url) || new Set<string>();
-            if (
-              record.value &&
-              !group.summary.includes(record.value) &&
-              (!record.quote || record.value.length > 90 || group.parts.length > 3)
-            )
-              lines.add(record.value);
-            if (record.quote && record.quote !== group.summary) lines.add(record.quote);
-            if (url || lines.size) sources.set(url, lines);
-          }
-          if (!sources.size)
-            return (
-              <div className="website-evidence-item website-evidence-fact" key={group.id}>
-                <span className="website-evidence-category">{group.category}</span>
-                <span>{formatBeijingText(group.summary)}</span>
-              </div>
-            );
-          return (
-            <details className="website-evidence-item" key={group.id}>
-              <summary>
-                <ChevronRight size={14} className="website-evidence-chevron" aria-hidden="true" />
-                <span className="website-evidence-category">{group.category}</span>
-                <span className="website-evidence-summary">{formatBeijingText(group.summary)}</span>
-              </summary>
-              <div className="website-evidence-originals">
-                {[...sources].map(([url, lines]) => (
-                  <article className="website-evidence-original" key={url}>
-                    {[...lines].map((line) => (
-                      <p key={line}>{formatBeijingText(line)}</p>
-                    ))}
-                    {url && (
-                      <a href={url} target="_blank" rel="noopener noreferrer">
-                        查看官网原文 <ArrowUpRight size={12} />
-                      </a>
-                    )}
-                  </article>
-                ))}
-              </div>
-            </details>
-          );
-        })}
-      </div>
+    <section className="website-evidence-list" aria-label="官网证据">
+      {[...pages].map(([url, page]) => (
+        <article className="website-evidence-page" key={url}>
+          <header>
+            <h3>{[...page.labels].join(' · ')}</h3>
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              查看官网原文 <ArrowUpRight size={13} aria-hidden="true" />
+            </a>
+          </header>
+          {page.quotes.map((quote) => (
+            <blockquote key={quote}>{quote}</blockquote>
+          ))}
+        </article>
+      ))}
     </section>
   );
 }

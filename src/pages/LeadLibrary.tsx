@@ -160,6 +160,14 @@ export function LeadLibrary({
   const selectedVersion =
     remote?.leads.find((lead) => lead.id === selectedId)?.version || remote?.sync.revision;
   const viewed = leadLibrary.cachedDetail(selectedId);
+  const discoveryPosts = [
+    ...new Set(
+      (viewed?.socialPostUrls || []).flatMap((url) => {
+        const link = safeUrl(url);
+        return link ? [link] : [];
+      }),
+    ),
+  ];
   useEffect(() => {
     setDetailError('');
     if (!selectedId) return;
@@ -592,42 +600,7 @@ export function LeadLibrary({
                   </div>
                 )}
                 <div className="prospect-title">
-                  <CompanyLogo
-                    key={viewed.id}
-                    id={viewed.id}
-                    name={viewed.name}
-                    website={viewed.website}
-                  />
-                  <div>
-                    <h2>{viewed.name}</h2>
-                    <p>
-                      {safeUrl(viewed.website) ? (
-                        <a
-                          className="prospect-website-link"
-                          href={new URL(safeUrl(viewed.website)!).origin + '/'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {viewed.domain || new URL(safeUrl(viewed.website)!).hostname}{' '}
-                          <ArrowUpRight size={12} />
-                        </a>
-                      ) : (
-                        viewed.domain
-                      )}{' '}
-                      · {marketLabel(viewed.market)}
-                      {viewed.socialPostUrls
-                        ?.filter((url) => safeUrl(url))
-                        .map((url) => (
-                          <span key={url}>
-                            {' '}
-                            ·{' '}
-                            <a href={url} target="_blank" rel="noopener noreferrer">
-                              {new URL(url).hostname.replace(/^www\./, '')} 原帖
-                            </a>
-                          </span>
-                        ))}
-                    </p>
-                  </div>
+                  <h2>{viewed.name}</h2>
                   <button
                     className="btn secondary prospect-remove"
                     onClick={() => {
@@ -716,6 +689,26 @@ export function LeadLibrary({
                       )}
                     {tab === '沟通与跟进' && (
                       <CustomerBusinessSummary key={viewed.id} customerId={viewed.id} />
+                    )}
+                    {tab === '原始字段' && discoveryPosts.length > 0 && (
+                      <details className="raw-field">
+                        <summary>发现原帖</summary>
+                        <ul className="raw-field-sources">
+                          {discoveryPosts.map((url) => (
+                            <li key={url}>
+                              <a
+                                className="prospect-website-link"
+                                href={url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                {new URL(url).hostname.replace(/^www\./, '')} 原帖
+                                <ArrowUpRight size={12} aria-hidden="true" />
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
                     )}
                     {tab === '原始字段' &&
                       Object.entries(viewed.fields).map(([k, v]) => (

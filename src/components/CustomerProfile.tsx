@@ -8,11 +8,17 @@ import './CustomerProfile.css';
 
 import type { Prospect } from '../services/leadLibrary';
 import { countryFor } from '../domain/country-catalog';
+import { marketLabel } from '../domain/lead-library-filters';
 
 interface ProfileLead {
   acquisitionSources?: Prospect['acquisitionSources'];
+  locationEvidence?: Prospect['locationEvidence'];
+  facts?: { field: string; value: unknown }[];
   id?: string;
   name: string;
+  website?: string;
+  domain?: string;
+  market?: string;
   grade: string;
   score: number | null;
   type: string;
@@ -60,6 +66,38 @@ const meaningful = (value = '') =>
   value && !/^(尚无|尚未|暂无|未提供|待核实|待确认|未确认|未发现)/.test(value);
 const identityKey = (value: string) => value.trim().toLocaleLowerCase().replace(/\s+/g, ' ');
 
+const locationLine = (parts: unknown[]) =>
+  parts
+    .filter((part): part is string => typeof part === 'string' && !!part.trim())
+    .map((part) => part.trim())
+    .join(', ');
+
+function factAddress(value: unknown) {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return '';
+  const address = value as Record<string, unknown>;
+  return locationLine([
+    address.street,
+    address.city,
+    address.region,
+    address.postal_code,
+    address.country,
+  ]);
+}
+
+function locationValues(saved: string | undefined, collected: string[], fallback: unknown[]) {
+  const current = lines([saved || '', ...collected].join('\n'));
+  const unique = new Map<string, string>();
+  for (const value of current.length ? current : fallback) {
+    if (typeof value !== 'string' || !value.trim()) continue;
+    const key = identityKey(value);
+    if (!unique.has(key)) unique.set(key, value.trim());
+  }
+  return [...unique]
+    .filter(([key]) => ![...unique.keys()].some((other) => other.startsWith(key + ', ')))
+    .map(([, value]) => value);
+}
+
 export function CustomerProfile({
   lead,
   typeLabel,
@@ -71,20 +109,53 @@ export function CustomerProfile({
 }) {
   if (lead.assessment && lead.assessment.ruleVersion !== 'acquisition-v5.0')
     lead = { ...lead, assessment: null };
-  const overview = [lead.mainProductPreference, lead.evidence, lead.industryProfile].find(
-    (value) => value && meaningful(value),
-  );
-  const fullDescription = businessLines(overview)[0] || '尚无已核实企业概况';
-  const description =
-    fullDescription.length > 140 ? fullDescription.slice(0, 140) + '…' : fullDescription;
+  const overview =
+    [lead.mainProductPreference, lead.evidence, lead.industryProfile]
+      .map((value) => businessLines(value).filter(meaningful))
+      .find((parts) => parts.length) || [];
+  const [description = '尚无已核实企业概况', ...moreOverview] = overview;
   const products = lines(lead.product);
   const opportunities = businessLines(lead.supplyOpportunity).map((line) =>
     line.replace(/（潜在供货机会）|\(潜在供货机会\)/g, '').replace(/[，,]潜在供货机会/g, ''),
   );
-  const demand = businessLines(lead.demandProducts).filter((line) => meaningful(line));
-  const industryProfile = lines(lead.industryProfile)
-    .filter((line) => !/^来源[:：]/.test(line))
+  const demand = businessLines(lead.demandProducts).filter(
+    (line) => meaningful(line) && identityKey(line) !== identityKey(lead.manualPurchaseNeed || ''),
+  );
+  const profileValues = [description, ...products, ...demand, lead.manualPurchaseNeed || ''];
+  const businessValues = new Set(profileValues.map(identityKey));
+  const industryProfile = [...moreOverview, ...businessLines(lead.industryProfile)]
+    .filter((line) => {
+      const key = identityKey(line);
+      if (businessValues.has(key)) return false;
+      businessValues.add(key);
+      return true;
+    })
     .join('\n');
+  const website = evidenceUrl(lead.website);
+  const publicWebsite = website && new URL(website);
+  const factCountry = lead.facts?.find(({ field }) => field === 'actual_country')?.value;
+  const market = lead.market?.trim()
+    ? marketLabel(lead.market)
+    : countryFor(typeof factCountry === 'string' ? factCountry : undefined)?.zh;
+  const locations = lead.locationEvidence || [];
+  const addresses = locationValues(
+    lead.address,
+    locations
+      .filter(({ street, city, region }) => street || city || region)
+      .map(({ street, city, region }) => locationLine([street, city, region])),
+    (lead.facts || [])
+      .filter(({ field }) => field === 'address')
+      .map(({ value }) => factAddress(value)),
+  );
+  const serviceAreas = locationValues(
+    lead.serviceAreas,
+    locations
+      .filter(({ street, city, region }) => !street && !city && !region)
+      .map(({ name }) => name || ''),
+    (lead.facts || [])
+      .filter(({ field }) => field === 'service_areas')
+      .flatMap(({ value }) => (Array.isArray(value) ? value : [value])),
+  );
   const scopedDimensions = [lead.assessment, ...(lead.assessment?.opportunities || [])].flatMap(
     (opportunity) =>
       Object.entries(opportunity?.dimensions || {}).map(([key, dimension]) => ({
@@ -133,7 +204,11 @@ export function CustomerProfile({
         (value): value is string => Boolean(value),
       ),
     ),
-  ].filter((value) => identityKey(value) !== identityKey(lead.name));
+  ].filter(
+    (value) =>
+      identityKey(value) !== identityKey(lead.name) &&
+      identityKey(value) !== identityKey(lead.companyIdentity?.legal_name || ''),
+  );
   const markets = new Map<string, string>();
   for (const source of lead.acquisitionSources || []) {
     const market = source.target_market;
@@ -145,9 +220,9 @@ export function CustomerProfile({
       '是否服务' + (market === 'worldwide' ? '所选出口市场' : countryFor(market)?.zh || market),
       status === 'matched' ? '官网已确认' : status === 'not_matched' ? '官网明确不服务' : '待核实',
     ]),
-    ...(description !== fullDescription ? [['完整企业概况', fullDescription]] : []),
     ...(aliases.length ? [['官网名称／别名', aliases.join('、')]] : []),
-    ...(lead.companyIdentity?.legal_name
+    ...(lead.companyIdentity?.legal_name &&
+    identityKey(lead.companyIdentity.legal_name) !== identityKey(lead.name)
       ? [
           [
             '经营法人名称',
@@ -160,8 +235,6 @@ export function CustomerProfile({
           ],
         ]
       : []),
-    ...(lead.address ? [['企业实际地址', lead.address]] : []),
-    ...(lead.serviceAreas ? [['服务地区', lead.serviceAreas]] : []),
   ];
   const audience =
     (
@@ -215,7 +288,57 @@ export function CustomerProfile({
               <dd>{audience}</dd>
             </div>
           )}
+          {(publicWebsite || lead.domain) && (
+            <div>
+              <dt>企业官网</dt>
+              <dd>
+                {publicWebsite ? (
+                  <a
+                    className="prospect-website-link"
+                    href={publicWebsite.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {publicWebsite.hostname + publicWebsite.pathname.replace(/\/$/, '')}
+                    <ArrowUpRight size={12} aria-hidden="true" />
+                  </a>
+                ) : (
+                  lead.domain
+                )}
+              </dd>
+            </div>
+          )}
+          {market && (
+            <div>
+              <dt>经营国家</dt>
+              <dd>{market}</dd>
+            </div>
+          )}
         </dl>
+        {(addresses.length > 0 || serviceAreas.length > 0) && (
+          <dl className="profile-facts profile-locations">
+            {addresses.length > 0 && (
+              <div>
+                <dt>企业地址</dt>
+                <dd>
+                  {addresses.map((item) => (
+                    <span key={item}>{formatBeijingText(item)}</span>
+                  ))}
+                </dd>
+              </div>
+            )}
+            {serviceAreas.length > 0 && (
+              <div>
+                <dt>服务地区</dt>
+                <dd>
+                  {serviceAreas.map((item) => (
+                    <span key={item}>{formatBeijingText(item)}</span>
+                  ))}
+                </dd>
+              </div>
+            )}
+          </dl>
+        )}
       </div>
       <section className="profile-products" aria-label="主营产品">
         <h3>主营产品</h3>
@@ -267,7 +390,7 @@ export function CustomerProfile({
             </p>
           ))}
         {lead.assessment ? (
-          <ProfileOpportunities assessment={lead.assessment} />
+          <ProfileOpportunities assessment={lead.assessment} profileValues={[...businessValues]} />
         ) : opportunities.length ? (
           <>
             <ul>

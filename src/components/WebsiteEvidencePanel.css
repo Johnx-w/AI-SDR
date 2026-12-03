@@ -1,73 +1,40 @@
 .website-evidence-list {
   border: 1px solid var(--color-border);
   border-radius: 12px;
-  overflow: hidden;
 }
-.website-evidence-item + .website-evidence-item {
+.website-evidence-page {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+}
+.website-evidence-page + .website-evidence-page {
   border-top: 1px solid var(--color-border);
 }
-.website-evidence-item > summary,
-.website-evidence-fact {
-  display: grid;
-  grid-template-columns: 14px 82px minmax(0, 1fr);
+.website-evidence-page > header {
+  display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 10px;
-  padding: 14px 16px;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.website-evidence-page h3 {
+  margin: 0;
   font-size: 13px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
 }
-.website-evidence-fact > :first-child {
-  grid-column: 2;
-}
-.website-evidence-item > summary {
-  cursor: pointer;
-  list-style: none;
-}
-.website-evidence-item > summary::-webkit-details-marker {
-  display: none;
-}
-.website-evidence-item > summary:hover {
-  background: var(--color-surface-muted);
-}
-.website-evidence-item > summary:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: -3px;
-}
-.website-evidence-chevron {
-  color: var(--color-text-muted);
-  align-self: center;
-}
-.website-evidence-item[open] .website-evidence-chevron {
-  transform: rotate(90deg);
-}
-.website-evidence-category {
-  font-size: 12px;
-  color: var(--color-text-secondary);
-}
-.website-evidence-originals {
-  margin: 0 16px 14px 40px;
-  padding-left: 12px;
-  border-left: 2px solid var(--color-border);
-  display: grid;
-  gap: 10px;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-}
-.website-evidence-original p {
-  margin: 0 0 4px;
-  white-space: pre-line;
-}
-.website-evidence-original a {
+.website-evidence-page a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--color-primary-text);
+  font-size: 12px;
 }
-@media (max-width: 640px) {
-  .website-evidence-item > summary,
-  .website-evidence-fact {
-    grid-template-columns: 12px 60px minmax(0, 1fr);
-    gap: 6px;
-    padding: 12px 8px;
-  }
+.website-evidence-page blockquote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
 }

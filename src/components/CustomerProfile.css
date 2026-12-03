@@ -67,6 +67,16 @@
   gap: 8px;
   max-width: 100%;
 }
+.profile-locations {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--color-border);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.profile-locations dd > span {
+  display: block;
+}
 .profile-facts dt {
   flex-shrink: 0;
 }

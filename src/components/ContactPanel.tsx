@@ -21,17 +21,7 @@ interface ContactLead {
   phone: string;
   website: string;
   contactEvidence: Contact[];
-  address?: string;
-  serviceAreas?: string;
   social?: { platform: string; url: string; quote: string; source_url: string }[];
-  locationEvidence?: {
-    name?: string;
-    street?: string;
-    city?: string;
-    region?: string;
-    quote: string;
-    source_url: string;
-  }[];
 }
 const webUrl = (s: string) => {
   try {
@@ -237,21 +227,6 @@ export function ContactPanel({
   function toggle(key: string) {
     setExpanded((previous) => ({ ...previous, [key]: !previous[key] }));
   }
-  function locations(label: string, current?: string) {
-    const saved = (current || '')
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const collected = presentation.evidenceGroups
-      .filter((group) => group.label === label && group.value)
-      .map((group) => group.value);
-    const values = [...new Set([...saved, ...collected])];
-    return values
-      .filter((value) => !values.some((other) => other.startsWith(value + ', ')))
-      .join('\n');
-  }
-  const address = locations('企业地址', lead.address);
-  const serviceAreas = locations('服务地区', lead.serviceAreas);
   const other = presentation.evidenceGroups.filter(
     (group) =>
       group.label === '传真' ||
@@ -375,7 +350,7 @@ export function ContactPanel({
         </section>
       )}
 
-      {(other.length > 0 || address || serviceAreas) && (
+      {other.length > 0 && (
         <dl className="contact-facts">
           {other.map((group) => (
             <div key={group.id}>
@@ -392,18 +367,6 @@ export function ContactPanel({
               </dd>
             </div>
           ))}
-          {address && (
-            <div>
-              <dt>企业地址</dt>
-              <dd>{address}</dd>
-            </div>
-          )}
-          {serviceAreas && (
-            <div>
-              <dt>服务地区</dt>
-              <dd>{serviceAreas}</dd>
-            </div>
-          )}
         </dl>
       )}
     </section>

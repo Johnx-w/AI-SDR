@@ -116,7 +116,7 @@ test('当前联系资料只出现一次，历史引文与采集网址不进入�
     html,
     /来源证据|Email our company|Our sales mailbox|Telephone for the main office|The official Facebook page|Visit our showroom|evidence\.example\.org/,
   );
-  assert.equal((html.match(/12 Buyer Road/g) || []).length, 1);
+  assert.doesNotMatch(html, /12 Buyer Road|Sydney Region|企业地址|服务地区/);
 });
 
 test('多条联系方式先显示同一客户的前三项', () => {
