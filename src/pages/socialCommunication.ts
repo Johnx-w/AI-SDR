@@ -1,7 +1,7 @@
 export const channels = {
   whatsapp: {
     name: 'WhatsApp',
-    mode: 'WhatsApp Business',
+    mode: 'Baileys 扫码 / Meta Cloud API',
   },
   facebook: {
     name: 'Facebook',
@@ -22,6 +22,7 @@ export type Channel = keyof typeof channels;
 export const channelIds = Object.keys(channels) as Channel[];
 export const statuses = {
   open: '待处理',
+  review: '待人工确认',
   pending: '待跟进',
   snoozed: '稍后处理',
   resolved: '已解决',
@@ -34,6 +35,37 @@ export type Inbox = {
   account: string;
   status?: string;
   issue?: string;
+  transport?: 'meta' | 'baileys';
+  projectId?: number | null;
+  projectName?: string;
+  coexistence?: boolean;
+  hasPhoneEcho?: boolean;
+  mode?: 'draft' | 'auto';
+  instruction?: string | null;
+  version?: number;
+  conversationCount?: number;
+};
+
+export type WhatsAppProject = {
+  id: number;
+  name: string;
+  version?: number;
+  instruction?: string;
+  members?: string[];
+  materialIds?: string[];
+};
+
+export type WhatsAppThread = {
+  pendingId: number | null;
+  canSend: boolean;
+  issue: string;
+  uncertainId: number | null;
+  draft: {
+    state: 'queued' | 'scheduled' | 'ready' | 'review';
+    body: string;
+    reason: string;
+    sources: { file?: string; ref?: string }[];
+  } | null;
 };
 
 export type Message = {
@@ -47,6 +79,8 @@ export type Conversation = {
   id: number;
   inbox: string;
   name: string;
+  contactAlias?: string;
+  avatarUrl?: string;
   company: string;
   region: string;
   handle: string;
@@ -55,6 +89,7 @@ export type Conversation = {
   status: Status;
   unread: number;
   activity: number;
+  revision?: number;
   messages: Message[];
 };
 
@@ -67,7 +102,9 @@ export function isInbox(value: unknown): value is Inbox {
         (field) => typeof field === 'string' && field.trim(),
       ) &&
       (item.issue == null || typeof item.issue === 'string') &&
-      (item.status == null || typeof item.status === 'string'),
+      (item.status == null || typeof item.status === 'string') &&
+      (item.conversationCount == null ||
+        (Number.isSafeInteger(item.conversationCount) && item.conversationCount >= 0)),
   );
 }
 
@@ -96,6 +133,8 @@ export function isConversation(value: unknown): value is Conversation {
       Number.isSafeInteger(item.unread) &&
       typeof item.status === 'string' &&
       Object.hasOwn(statuses, item.status) &&
+      (item.contactAlias == null || typeof item.contactAlias === 'string') &&
+      (item.avatarUrl == null || typeof item.avatarUrl === 'string') &&
       [item.inbox, item.name, item.company, item.region, item.handle, item.tone, item.label].every(
         (field) => typeof field === 'string',
       ) &&

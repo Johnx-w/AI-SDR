@@ -95,7 +95,7 @@
 .fin-center .mail-conversations-workspace {
   border: 0;
   border-radius: 0;
-  height: max(460px, calc(100dvh - 52px));
+  height: max(460px, calc(100dvh - var(--workspace-control-height, 0px)));
 }
 .fin-inbox .inbox-list-title {
   justify-content: flex-start;

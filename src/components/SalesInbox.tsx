@@ -356,8 +356,6 @@ export function SalesInbox({
     const observer = new ResizeObserver(schedule);
     const parent = host.closest('.outreach-page');
     if (parent) observer.observe(parent);
-    const topbar = document.querySelector('.topbar');
-    if (topbar) observer.observe(topbar);
     window.addEventListener('resize', schedule);
     viewport?.addEventListener('resize', schedule);
     viewport?.addEventListener('scroll', schedule);

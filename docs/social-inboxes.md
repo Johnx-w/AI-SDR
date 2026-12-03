@@ -1,23 +1,66 @@
 # 社媒沟通
 
-从一级导航进入「社媒沟通」。二级导航按平台、收件箱筛选会话。同一平台可接入多个账号。选择收件箱后，会话列表、对话内容和回复目标跟随该账号切换。手机上可在列表、会话和联系人详情间返回。账号归属由登录身份决定，界面没有成员分配步骤。
+从一级导航进入「社媒沟通」。在 WhatsApp 收件箱中可按号码、项目、状态和关键字筛选。同一客户联系两个号码时，会话、原始消息编号和发送身份分别记录。页面以实际收件号码回复。侧栏显示登录者有权查看的会话总数，包含待人工确认和已解决会话。搜索、筛选和分页只改变会话列表。手机布局可在会话列表、正文和联系人详情之间切换。
 
-## 接入账号
+桌面端拖动会话列表与正文之间的分隔线可调整宽度。也可以用 Tab 聚焦分隔线，再按左右方向键调整。浏览器会记住上一次的宽度比例。
 
-打开「渠道设置」，选择平台。完成平台验证后，从授权结果中选择账号、命名并保存收件箱。
+## 号码接入
 
-| 平台               | 前端接入方式                                                                                                                |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| WhatsApp Business  | 选择 Meta 登录（Embedded Signup），或输入 WABA ID、Phone Number ID 和系统用户访问令牌。需要注册号码时设置六位两步验证 PIN。 |
-| Facebook Messenger | 使用管理账号登录并选择有消息权限的公共主页，或用主页 ID 和 Page Access Token 验证。                                         |
-| Instagram          | 使用 Instagram 专业账号授权私信访问。                                                                                       |
-| X                  | 通过 X 用户授权连接私信。                                                                                                   |
-| LinkedIn 公司主页  | 通过 Oktopost 选择数据中心、验证 Account ID 和 API Key，从返回的公司主页中选择。                                            |
+在「渠道设置 → WhatsApp」打开接入窗口。页面在检查服务配置后显示当前可用的方式。只有一种方式时直接进入对应表单，多种方式可切换。接入后编辑收件箱，绑定项目和选择 AI 模式。
 
-页面向同源的 `/api/v1/social/connections/` 服务请求可用性、授权结果、收件箱、会话及回复状态。应用密钥由部署环境配置。账号凭据只在提交验证时传给服务端，前端不会写入浏览器持久存储。账号选择阶段只展示服务端确认的资产。连接服务尚未部署时仍可浏览各平台的表单，提交按钮会显示为不可用。
+| 接入方式                | 前置条件                                                                                                           | 手机和页面同步                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| Baileys 扫码            | 服务端可连通 WhatsApp Web，手机在「已关联设备」扫描页面二维码。普通 WhatsApp 和 Business App 均可尝试。            | 通过关联设备接收客户来信、手机发出的消息和页面回复。资格与实际收发逐号核对。       |
+| Meta Cloud API          | WhatsApp Manager 中已有状态为已连接的 Cloud API 号码。输入同一 Meta App 的系统用户令牌、WABA ID、Phone Number ID。 | 同号共存号码的受支持一对一消息可双向同步，手机回复通过 `smb_message_echoes` 到达。 |
+| Meta Cloud API 标准号码 | Meta 已为该号码开通 Cloud API，且未开通 Business App 共存。                                                        | 页面可收客户来信和发回复。同号手机收发需要开通 Business App 共存。                 |
 
-首次打开只读取一页会话摘要，首页按轮询刷新，后续页按操作读取。过滤和搜索只作用于当前页，搜索范围是联系人信息和已返回的消息摘要。渠道设置只读取一次收件箱信息。打开会话后才读取消息正文。状态更新只作用于原会话，结果待确认的回复保留草稿和原提交编号，重试沿用该编号。重新授权只接受原收件箱对应的账号。
+Meta 通过管理接口核对号码和 WABA 归属、Cloud API 状态以及 `is_on_biz_app`，随后订阅已验证的 WABA。共存开通由有资格的 Solution Partner 或 Tech Provider 使用 Embedded Signup 完成。开通会解除已关联设备，受支持的设备可以重新关联。普通 WhatsApp 同号保留手机 App 可试用 Baileys，官方共存流程适用于 Business App。参考 [Meta 共存接入](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users)、[手机消息事件](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes)和 [WhatsApp App 切换说明](https://faq.whatsapp.com/663543925287107)。
 
-## 验收范围
+接入范围为一对一对话。媒体消息显示类别和可用说明，原件在手机查看。Baileys 建立连接时读取 WhatsApp 下发的通讯录资料，并接收后续联系人和历史事件。已接入号码可在现有对话中选择「同步更早消息」。页面仅导入 WhatsApp 提供的记录，导入的来信可手动起草。Meta 网页内自由文本依据最近一次通过 API 收到的客户消息计算 24 小时窗口，窗口结束后提示到手机处理。Meta 历史导入和模板发送属于后续范围。[Meta 服务消息](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages)
 
-运行 `node --test tests/social-communication.test.mjs`。浏览器用接口替身验证账号切换、无数据账号、渠道接入及不同宽度下的布局。真实登录、消息同步和外部送达需要后端服务、平台应用配置和经授权的账号。
+会话优先显示工作台备注名，其次显示 WhatsApp 提供的通讯录姓名、企业名或公开昵称。缺少姓名资料时显示号码或联系人标识。可在「联系人详情 → 设置备注名」为当前收件号码的这段会话保存名称。备注名会显示在列表和会话标题，项目成员可搜索并编辑。留空保存后恢复默认显示。同一联系人在不同收件号码下的备注名各自保存。
+
+二维码用于等待扫码。WhatsApp 确认号码并建立连接后，收件箱才出现在列表。可在扫码窗口取消尚未完成的连接。管理员可从「渠道设置 → 现有收件箱」断开已接入的号码。系统保留收件箱、项目设置和历史会话，清理本地连接凭据，暂停该号的收发并切回草稿模式。Baileys 在线时会向 WhatsApp 解除关联设备，远端结果无法确认时提示到手机核对。Meta 按号码停用，同一 WABA 下其他号码可继续接收事件。重新扫码或重新授权从原收件箱恢复。
+
+### 实号盘点（2026-12-03）
+
+| 号码或样本     | 当前 App 与项目          | Cloud API 状态 | 保留原 App                 | 客户来信两端可见               | 手机发 → 页面                        | 页面发 → 手机 | 依据与实测                                                                                                                            |
+| -------------- | ------------------------ | -------------- | -------------------------- | ------------------------------ | ------------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| +86，尾号 9364 | Business App，未绑定项目 | 共存资格待核对 | Baileys 已从原凭据恢复连接 | 页面已有入站记录，手机端待核对 | 页面已有设备出站记录，手机原件待核对 | 待实测        | 本机工作区有三段会话，一段已显示通讯录姓名。仍需在手机和页面两端逐条核对新收发。Meta 审核需取得 WhatsApp Manager 或合作伙伴授权结果。 |
+
+用户提到的其余号码待补充别名或尾号、区号、App 类型、项目和接入状态。逐号验收须保留测试收发记录与本地会话对应关系。接入前如果 Meta 要求迁移、切换 App 或中断现有连接，先取得号码所有人确认。
+
+## 项目、成员与 AI
+
+在「渠道设置 → WhatsApp 项目」设置项目名称、默认提示词、引用素材和已有的个人登录用户名。管理员管理所有号码和项目，成员可读取并回复获准项目下的会话。号码未绑定时只供管理员处理，绑定后团队随项目权限查看该号对话。变更号码所属项目时，当前会话的访问权限和引用素材随所选项目更新。
+
+在号码「编辑」设置中可继承项目提示词或保存号码自定义提示词。回复只引用项目明确勾选的素材和 FAQ。工作区的模型沿用「API 连接」中的现有模型配置。
+
+号码默认生成草稿。每段 WhatsApp 会话的输入区提供「AI 起草」。号码未绑定项目时，可从入口前往渠道设置。已绑定项目的会话可查看引用来源、采用草稿编辑后发送或重新起草。常规问题必须有项目证据并通过独立复核，且号码已明确开启自动回复，才可发出。混合问题整体评估，优惠、特殊要求、素材未覆盖或矛盾进入「待人工确认」。开启自动回复后处理新来信。切回草稿可以取消待发的自动回复。
+
+发送前检查新来信、同事回复、手机回复、项目素材和同步状态。Baileys 未完成挂起消息同步、Meta 共存号码近 24 小时未观察到手机回复回调、回调明显延迟或发送结果不明时，草稿交给人工核对。收到手机或关联设备的回复后更新会话并撤掉仍待发送的自动回复。平台收发是异步的，同一秒内收到且无法关联的未引用手机回复交给人工确认。未收到的设备事件无法用于比对，Meta 与关联设备也没有跨设备原子发送接口。需要在手机端处理的时段可以切回草稿。发送结果不明时，可等平台回执，或核对手机和页面记录后解除待确认。
+
+## 运行配置
+
+应用继续使用 Nginx Basic Auth。为用户创建独立登录账号，在应用环境填 `WHATSAPP_ADMIN_USERS`（逗号分隔的管理员用户名）、`SOCIAL_GATEWAY_TOKEN`（随机 32 字符以上）和 `WHATSAPP_CREDENTIAL_KEY`（32 字节随机值的 64 位十六进制字符串）。将相同的网关令牌通过仅管理员可读的 `/etc/nginx/shadeflow-social/*.conf` 设置为 `set $social_gateway_token "实际令牌";`。Nginx 以认证后的用户名覆盖请求头，应用仍只在环回地址监听。会话和加密凭据随 `OUTREACH_DB_PATH` 保存，恢复备份需要原加密密钥。
+
+- **Baileys** 在服务端独立安装 `@whiskeysockets/baileys@7.0.0-rc13`、`pino@9.14.0`、`qrcode@1.5.4`，把安装根目录填到 `WHATSAPP_BAILEYS_RUNTIME`。本机也可指向已安装这些包的 GoodJob `whatsapp-plugin`。如部署环境依赖 HTTP(S) CONNECT 代理，可在该安装目录安装 `https-proxy-agent@9.1.0`、`undici@6.28.0`，以 `WHATSAPP_BAILEYS_PROXY_URL` 提供已有的服务器代理。UI、业务库和权限由 AI-SDR 管理。
+- **Meta** 设置 `SOCIAL_WHATSAPP_APP_ID`、`SOCIAL_WHATSAPP_APP_SECRET`、`SOCIAL_WHATSAPP_WEBHOOK_TOKEN`。在 Meta App 配置 HTTPS 回调 `/api/v1/social/connections/whatsapp/webhook`，订阅 `messages`、`account_update` 与共存号码的 `smb_message_echoes`。仅这条回调对 Meta 开放，服务端核对令牌和请求原始内容的签名。号码系统用户令牌应归属同一 Meta App，拥有 `whatsapp_business_management`、`whatsapp_business_messaging` 与所选号码资产权限。
+
+Baileys 的运行设计参考 GoodJob `whatsapp-plugin/src/server/providers` 的扫码、加密 AuthState、恢复和移动端出站事件处理，调用独立安装的上游库。两条通道发送身份由实际绑定的号码确定。AI-SDR 的构建无需安装 Baileys。[Baileys 上游](https://github.com/WhiskeySockets/Baileys)
+
+## 其他私信渠道的官方接入范围
+
+| 渠道               | 个人号私信                                                                         | 可接入的主页或专业账号                                                                                         | 无第三方订阅的使用方式                                                             |
+| ------------------ | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Facebook Messenger | 公开接口面向主页会话，个人 Messenger 收件箱无该接口授权范围。                      | 以公共主页为授权主体，由有权限的个人账号登录授权。读取会话、接收 Webhook 并以主页身份回复。                    | 用官方 API 自建，或在 Meta Business Suite 处理主页消息。                           |
+| Instagram          | 普通个人账号不具备私信 API 资格。                                                  | Business 或 Creator 可用 Instagram Login 授权 `instagram_business_manage_messages`，该流程无需 Facebook 主页。 | 用官方 API 自建。账号符合相应配置时，可在 Meta Business Suite 处理私信。           |
+| LinkedIn           | 公开自助权限不含会员私信。会员 Messages API 仅对获准伙伴开放，发送需会员明确操作。 | 公司主页开启消息后，可通过 LinkedIn 列出的合作伙伴平台收发。                                                   | 有权限的管理员可用 LinkedIn 原生主页收件箱。自建系统尚无已核实的免费自助接入路径。 |
+
+这里的「自建」使用平台授权和自有服务器，无需购买第三方收件箱订阅，仍需配置权限和运行环境。Meta、LinkedIn 具体账号接入状态须按其授权结果核对。[Facebook 主页会话](https://developers.facebook.com/docs/graph-api/reference/page/conversations/) · [Instagram 消息权限](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/changelog) · [Meta Business Suite](https://en-gb.facebook.com/business/tools/meta-business-suite/help) · [LinkedIn 会员 Messages API](https://learn.microsoft.com/en-us/linkedin/shared/integrations/communications/messages) · [LinkedIn 主页消息合作伙伴](https://www.linkedin.com/help/linkedin/answer/a6246714)
+
+本次联调范围限于 WhatsApp。
+
+## 验收
+
+运行 `npm run build`，然后执行 `node --test tests/social-communication.test.mjs tests/whatsapp-inbox.test.mjs tests/whatsapp-browser.test.mjs`。浏览器验收使用实际应用前端和 API，测试夹具在独立 SQLite 和本机 Basic Auth 网关运行。测试身份为 `owner / owner-test`、`helper / helper-test`、`outside / outside-test`，素材由测试写入，扫码、WebSocket、Meta Webhook、平台手机记录和模型均使用替身。故障用例包含过时回调、手机先回和发送响应超时。测试素材、账号与替身位于 `tests/`。
