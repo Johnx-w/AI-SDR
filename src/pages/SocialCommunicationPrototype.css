@@ -33,9 +33,6 @@
   display: flex;
   flex-direction: column;
 }
-.main-shell:has(> main .social-page) > .topbar {
-  flex: none;
-}
 .main-shell > main:has(.social-page) {
   flex: 1;
   min-height: 0;
@@ -46,6 +43,17 @@
 }
 .social-page {
   height: 100%;
+}
+@media (min-width: 761px) {
+  .social-page
+    :is(
+      .social-settings > header,
+      .social-contact > header,
+      .social-thread-heading,
+      .social-list-heading
+    ) {
+    padding-inline-end: var(--workspace-corner-space, 14px);
+  }
 }
 :is(.social-page, .social-dialog) .social-button,
 :is(.social-page, .social-dialog) .social-icon-button {

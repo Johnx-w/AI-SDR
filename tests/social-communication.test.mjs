@@ -137,8 +137,8 @@ test(
         for (const width of [1100, 390]) {
           await page.setViewportSize({ width, height: 713 });
           const bounds = await page.locator('.social-workspace').boundingBox();
-          const bar = await page.locator('.topbar').boundingBox();
-          assert.ok(Math.abs(bounds.y - bar.y - bar.height) < 2);
+          assert.equal(await page.locator('.topbar').count(), 0);
+          assert.ok(Math.abs(bounds.y - (width > 760 ? 0 : 46)) < 2);
           assert.ok(Math.abs(bounds.y + bounds.height - 713) < 2);
           assert.equal(
             await page.locator('.social-heading,.social-queues,[aria-label="分配负责人"]').count(),

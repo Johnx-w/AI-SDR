@@ -109,6 +109,14 @@ T1/T3 与独立 T4 目标分别同步，共享同一份去重日志，避免多�
 
 前端静态 JS 和 CSS 在 Vite 写出最终文件后生成 Brotli 副本。构建回归测试覆盖首页懒加载及其样式，并逐字节比对解压内容。修复前的入口曾使用长期缓存，修复版使用新的带指纹入口地址，用户正常打开首页即可获取。
 
+### 公共导航与账户菜单
+
+登录后的业务页面共用 58 像素的桌面一级导航。图标在鼠标悬停或键盘聚焦时显示模块名。手机端从左上角打开导航抽屉。右上角的通知直接取自现有运营待办，客户搜索从客户库页面使用。
+
+当前访问网关使用 HTTP Basic Auth。工作台的账户菜单显示账户服务的可用状态。登录身份查询、个人资料、修改密码和退出登录在当前网关配置下尚未接入工作台。
+
+本地运行 `npx vite --mode workspace-shell-demo --host 127.0.0.1 --port 14437 --strictPort` 可单独验收账户流程。用演示账号 `shell-reviewer` 和初始密码 `workspace-demo-2026` 登录。编辑显示名称后可关闭菜单再读取新名称。输入错误的当前密码可复现改密失败。使用浏览器离线模式可复现提交失败，恢复网络后可用同一表单重试。改密后的演示密码用于退出后在同一页面重新登录，刷新后回到初始演示状态。演示服务随 Vite 开发模式加载，正式构建走应用的网关入口。交互回归见 `tests/workspace-shell-browser.test.mjs`。
+
 ### 素材库
 
 素材库的 Office 文档和富文本 Markdown 在服务端直接调用 Docling 官方开源包，项目内原样收录的上游源码在 `vendor/docling`，MIT 许可证随附。来源是 PyPI 发布的 `docling_slim-2.153.0.tar.gz`，SHA-256 为 `fdaa9a6ecef3438c20935c831e245a794e91d168c26dcea7ccc660af2a0d7938`。开发进程优先从该目录导入，打包时也以此目录构建。锁定依赖见 `server/docling/requirements.txt`。PDF 图文模式结合 Docling 原生图块、pdfplumber 表格单元格、DeepSeek OCR 与 PDFium 页面渲染，独立图片和视频画面沿用视觉识别。图文报价清单使用同一 Python 运行环境，按报价清单模式提取报价字段、原件出处和配图。生产发布包携带 CI 验证过的 Linux 解析器和 Python 解释器；开发环境从项目根目录使用 Python 3.12 执行 `python -m pip install -r server/docling/requirements.txt`，服务自动识别项目内的 `.venv`，也可通过 `DOCLING_PYTHON` 指定解释器。已审核内容与重新解析的候选分别保存。[素材库操作](mail-automation/README.md#素材库与业务员操作)

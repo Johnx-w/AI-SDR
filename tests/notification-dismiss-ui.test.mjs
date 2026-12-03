@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createModuleLoader } from './helpers/modules.mjs';
 
+const notificationState = 1;
+
 function notificationEffect(open) {
   const effects = [];
   const refs = [];
@@ -20,7 +22,10 @@ function notificationEffect(open) {
         ...React,
         useState(initial) {
           const index = stateIndex++;
-          return [index === 2 ? open : initial, (value) => changes.push({ index, value })];
+          return [
+            index === notificationState ? open : initial,
+            (value) => changes.push({ index, value }),
+          ];
         },
         useEffect: (effect, deps) => effects.push({ effect, deps }),
         useRef(initial) {
@@ -92,11 +97,11 @@ test('通知仅在点击外部或按 Escape 时收起，关闭和卸载后清理
     pointer({ target: Object.assign(new TestNode(), { parent: refs[2].current }) });
     assert.deepEqual(changes, [], '铃铛和通知内容不触发外部关闭');
     pointer({ target: new TestNode() });
-    assert.deepEqual(changes, [{ index: 2, value: false }]);
+    assert.deepEqual(changes, [{ index: notificationState, value: false }]);
     listeners.get('keydown')({ key: 'Enter' });
     assert.equal(changes.length, 1);
     listeners.get('keydown')({ key: 'Escape' });
-    assert.deepEqual(changes[1], { index: 2, value: false });
+    assert.deepEqual(changes[1], { index: notificationState, value: false });
     assert.equal(focused, true);
     cleanup();
     assert.equal(listeners.size, 0);

@@ -272,7 +272,6 @@ p {
 .sidebar {
   position: fixed;
   inset: 0 auto 0 0;
-  width: 224px;
   background: var(--color-surface);
   border-right: 1px solid var(--color-border);
   padding: 28px 17px 0;
@@ -357,18 +356,6 @@ p {
   margin-left: auto;
   color: var(--color-text-muted);
 }
-.nav-caption {
-  display: flex;
-  justify-content: space-between;
-  margin: 27px 10px 14px;
-  color: var(--color-text-muted);
-  font-size: 10px;
-  letter-spacing: 1px;
-}
-.nav-caption span {
-  font-size: 8px;
-  letter-spacing: 0.8px;
-}
 .sidebar nav {
   display: flex;
   flex-direction: column;
@@ -411,141 +398,12 @@ p {
   color: var(--color-text-muted);
   font-size: 9px;
 }
-.sidebar-market {
-  margin: 28px 12px;
-  padding-top: 19px;
-  border-top: 1px solid var(--color-border);
-}
-.sidebar-market .tiny-label {
-  font-size: 9px;
-}
-.sidebar-market > div {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--color-text-muted);
-  margin-top: 11px;
-  font-size: 11px;
-}
-.sidebar-market p {
-  font-size: 10px;
-  color: var(--color-text-muted);
-  margin: 8px 0 0;
-}
 .sidebar-bottom {
   margin-top: auto;
 }
-.assistant-card {
-  padding: 16px 12px;
-  background: var(--color-surface-muted);
-  border: 1px solid var(--color-border);
-  border-radius: 9px;
-  margin-bottom: 18px;
-}
-.assistant-card > div {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--color-text-secondary);
-}
-.assistant-card strong {
-  font-size: 11px;
-  font-weight: 550;
-}
-.assistant-card p {
-  font-size: 10px;
-  line-height: 1.9;
-  margin: 10px 0;
-  color: var(--color-text-muted);
-}
-.assistant-card button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 10px;
-  font-weight: 600;
-  width: 100%;
-  padding: 8px 0 0;
-  color: var(--color-text-secondary);
-  border-top: 1px solid var(--color-border) !important;
-}
-.sidebar-footer {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 49px;
-  border-top: 1px solid var(--color-border);
-  margin-top: 15px;
-  font-size: 9px;
-  color: var(--color-text-muted);
-  padding: 0 9px;
-}
-.sidebar-footer > span:last-child {
-  margin-left: auto;
-}
 .main-shell {
-  margin-left: 224px;
   flex: 1;
   min-width: 0;
-}
-.topbar {
-  height: 70px;
-  background: var(--color-surface);
-  border-bottom: 1px solid var(--color-border);
-  padding: 0 33px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  position: relative;
-  z-index: 20;
-}
-.breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-}
-.breadcrumb strong {
-  color: var(--color-text-muted);
-  font-weight: 500;
-}
-.breadcrumb svg {
-  color: var(--color-text-muted);
-}
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 19px;
-}
-.global-search {
-  display: flex;
-  align-items: center;
-  color: var(--color-text-muted);
-  gap: 9px;
-}
-.global-search input {
-  padding: 5px 0;
-  border: 0;
-  background: transparent;
-  width: 144px;
-  font-size: 10px;
-}
-.global-search input:focus {
-  box-shadow: none;
-}
-.global-search input::placeholder {
-  color: var(--color-text-muted);
-}
-.global-search kbd {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
-  padding: 3px;
-  font-size: 9px;
-  color: var(--color-text-muted);
 }
 .notification-button {
   position: relative;
@@ -558,20 +416,6 @@ p {
   top: 6px;
   background: var(--color-primary);
   border-radius: 50%;
-}
-.topbar-divider {
-  height: 20px;
-  width: 1px;
-  background: var(--color-surface-muted);
-}
-.user-avatar {
-  background: var(--color-surface-muted) !important;
-  color: var(--color-text-secondary);
-  border-radius: 50%;
-  height: 29px;
-  width: 29px;
-  font-size: 11px;
-  font-weight: 650;
 }
 .mobile-menu {
   display: none;
@@ -2206,18 +2050,11 @@ main {
 }
 @media (min-width: 1600px) {
   .sidebar {
-    width: 242px;
     padding-left: 22px;
     padding-right: 22px;
   }
-  .main-shell {
-    margin-left: 242px;
-  }
   main {
     padding: 35px 42px 22px;
-  }
-  .topbar {
-    padding: 0 42px;
   }
   .metric-card {
     padding: 21px 24px;
@@ -2277,12 +2114,8 @@ main {
 }
 @media (max-width: 1250px) {
   .sidebar {
-    width: 204px;
     padding-left: 12px;
     padding-right: 12px;
-  }
-  .main-shell {
-    margin-left: 204px;
   }
   .brand {
     font-size: 23px;
@@ -2291,23 +2124,8 @@ main {
   .workspace-switch {
     padding: 10px 6px;
   }
-  .nav-caption {
-    font-size: 9px;
-  }
-  .nav-caption span {
-    font-size: 7px;
-  }
-  .topbar {
-    padding: 0 24px;
-  }
   main {
     padding: 27px 24px 20px;
-  }
-  .global-search input {
-    width: 100px;
-  }
-  .topbar-right {
-    gap: 12px;
   }
   .page-heading h1 {
     font-size: 23px;
@@ -2382,27 +2200,6 @@ main {
   }
 }
 @media (max-width: 1000px) {
-  .sidebar {
-    width: 190px;
-  }
-  .main-shell {
-    margin-left: 190px;
-  }
-  .sidebar-market {
-    display: none;
-  }
-  .assistant-card {
-    padding: 13px 10px;
-  }
-  .assistant-card strong {
-    font-size: 10px;
-  }
-  .global-search {
-    display: none;
-  }
-  .topbar {
-    height: 61px;
-  }
   .metric-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -2438,9 +2235,6 @@ main {
   .integration-row p {
     max-width: 270px;
   }
-  .topbar-right {
-    gap: 15px;
-  }
   .heading-actions {
     flex-wrap: wrap;
     justify-content: flex-end;
@@ -2467,7 +2261,6 @@ main {
 @media (max-width: 760px) {
   .sidebar {
     transform: translateX(-100%);
-    width: 224px;
     transition: transform 0.2s;
     padding: 25px 17px 0;
   }
@@ -2481,33 +2274,8 @@ main {
     background: var(--color-overlay) !important;
     z-index: 29;
   }
-  .sidebar-market {
-    display: block;
-  }
-  .main-shell {
-    margin-left: 0;
-  }
   .mobile-menu {
     display: flex;
-  }
-  .topbar {
-    padding: 0 18px;
-    height: 60px;
-  }
-  .topbar-right {
-    gap: 10px;
-  }
-  .breadcrumb {
-    gap: 8px;
-  }
-  .breadcrumb > span {
-    display: none;
-  }
-  .breadcrumb > svg {
-    display: none;
-  }
-  .topbar-divider {
-    display: none;
   }
   main {
     padding: 25px 18px 18px;
@@ -3056,14 +2824,8 @@ main {
   font-size: 11px;
 }
 @media (min-width: 761px) and (max-height: 850px) {
-  .sidebar-market {
-    display: none;
-  }
   .workspace-switch {
     margin-top: 24px;
-  }
-  .assistant-card {
-    margin-bottom: 10px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

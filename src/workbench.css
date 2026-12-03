@@ -73,7 +73,6 @@ textarea:focus {
   color: var(--color-text-muted);
 }
 .sidebar {
-  width: 218px;
   padding: 0 10px;
   background: var(--color-surface);
   border-right: 1px solid var(--color-border);
@@ -96,10 +95,6 @@ textarea:focus {
   letter-spacing: 1.9px;
   color: var(--color-text-muted);
   margin-top: 4px;
-}
-.sidebar-market,
-.assistant-card {
-  display: none !important;
 }
 .sidebar nav {
   margin-top: 22px;
@@ -152,15 +147,6 @@ textarea:focus {
   min-height: 36px;
   padding: 8px 15px;
 }
-.sidebar-footer {
-  border-top: 1px solid var(--color-border);
-  padding: 18px 12px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 13px;
-  color: var(--color-text);
-}
 .team-avatar {
   display: grid;
   place-items: center;
@@ -169,46 +155,6 @@ textarea:focus {
   border-radius: 50%;
   background: var(--color-surface-muted);
   color: var(--color-text);
-}
-.sidebar-footer > svg {
-  margin-left: auto;
-}
-.main-shell {
-  margin-left: 218px;
-}
-.topbar {
-  height: 65px;
-  padding: 0 26px;
-  background: var(--color-surface);
-  border-bottom: 1px solid var(--color-border);
-}
-.breadcrumb {
-  display: none;
-}
-.topbar-right {
-  width: 100%;
-  gap: 21px;
-}
-.global-search {
-  border: 1px solid var(--color-border);
-  box-shadow: 0 1px 3px var(--color-shadow);
-  border-radius: 7px;
-  padding: 9px 13px;
-  width: min(650px, 64%);
-  gap: 10px;
-  color: var(--color-text-muted);
-}
-.global-search input {
-  width: 100%;
-  font-size: 14px;
-  padding: 1px 0;
-  color: var(--color-text);
-}
-.global-search input:focus {
-  box-shadow: none;
-}
-.global-search kbd {
-  display: none;
 }
 .demo-pill {
   margin-left: auto;
@@ -225,10 +171,6 @@ textarea:focus {
 .notification-button {
   order: 0;
   margin-left: auto;
-}
-.topbar-divider,
-.user-avatar {
-  display: none;
 }
 main {
   padding: 25px 25px 16px;
@@ -1142,12 +1084,6 @@ main {
   }
 }
 @media (min-width: 1500px) {
-  .sidebar {
-    width: 240px;
-  }
-  .main-shell {
-    margin-left: 240px;
-  }
   .brand {
     font-size: 23px;
   }
@@ -1209,20 +1145,11 @@ main {
   }
 }
 @media (max-width: 1050px) {
-  .sidebar {
-    width: 190px;
-  }
   .brand {
     font-size: 18px;
   }
-  .main-shell {
-    margin-left: 190px;
-  }
   main {
     padding: 22px 19px;
-  }
-  .topbar {
-    padding: 0 19px;
   }
   .nav-item {
     font-size: 14px;
@@ -1262,41 +1189,13 @@ main {
 }
 @media (max-width: 760px) {
   .sidebar {
-    width: 218px;
     transform: translateX(-100%);
   }
   .sidebar.open {
     transform: translateX(0);
   }
-  .main-shell {
-    margin-left: 0;
-  }
-  .breadcrumb {
-    display: flex;
-  }
-  .breadcrumb > span,
-  .breadcrumb > strong,
-  .breadcrumb > svg {
-    display: none;
-  }
   .mobile-menu {
     display: flex;
-  }
-  .topbar {
-    padding: 0 15px;
-    gap: 12px;
-    height: 59px;
-  }
-  .topbar-right {
-    gap: 13px;
-  }
-  .global-search {
-    width: 100%;
-    border: 0;
-    padding: 6px;
-  }
-  .global-search input {
-    font-size: 12px;
   }
   .demo-pill {
     display: none;
@@ -1528,9 +1427,6 @@ main {
   .toast {
     font-size: 12px;
   }
-}
-.global-search {
-  display: flex;
 }
 .btn.primary:disabled {
   background: var(--color-primary);

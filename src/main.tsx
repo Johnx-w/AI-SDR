@@ -10,6 +10,7 @@ import './styles.css';
 import './workbench.css';
 import './workspace.css';
 import './acquisition.css';
+import './app-shell.css';
 
 const root = document.getElementById('root')!;
 const seed = document.getElementById('initial-page');
@@ -17,9 +18,17 @@ const initial: InitialPage | undefined = seed ? JSON.parse(seed.textContent!) : 
 seed?.remove();
 if (initial?.list) leadLibrary.prime(initial.list.key, initial.list.data, initial.detail);
 async function mount() {
+  let WorkspaceApp = App;
   if (import.meta.env.DEV && import.meta.env.MODE === 'local-sources') {
     const { installLocalTransport } = await import('./demo/localTransport');
     installLocalTransport();
+  }
+  if (import.meta.env.DEV && import.meta.env.MODE === 'workspace-shell-demo') {
+    const { WorkspaceShellDemo, installWorkspaceShellDemo } = await import(
+      './demo/WorkspaceShellDemo'
+    );
+    installWorkspaceShellDemo();
+    WorkspaceApp = WorkspaceShellDemo;
   }
   // Use the preloaded route on the first render, including hydration of a server-rendered page.
   const pageComponents = await loadPageComponent(location.pathname).catch(() => undefined);
@@ -27,7 +36,7 @@ async function mount() {
     <React.StrictMode>
       <BrowserRouter>
         <WorkspaceProvider>
-          <App initial={initial} pageComponents={pageComponents} />
+          <WorkspaceApp initial={initial} pageComponents={pageComponents} />
         </WorkspaceProvider>
       </BrowserRouter>
     </React.StrictMode>
