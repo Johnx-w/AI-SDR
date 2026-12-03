@@ -1,6 +1,6 @@
 import { countryFilters, countryFor } from '../domain/country-catalog';
 import { SearchableLocation } from '../components/SearchableLocation';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowDownToLine,
@@ -31,6 +31,10 @@ import {
 } from '../domain/lead-library-filters';
 import './LeadLibrary.css';
 
+const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources';
+const SourceEvidence = localDemo
+  ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceEvidence })))
+  : null;
 const typeNames: Record<string, string> = {
   supplier: '专业供应商',
   importer: '进口商',
@@ -263,7 +267,7 @@ export function LeadLibrary({
           onClick={() => void load(true)}
         >
           <RefreshCw size={16} className={loading || remote?.sync.refreshing ? 'spin' : ''} />
-          {remote?.sync.refreshing ? '正在推送' : '推送到飞书'}
+          {localDemo ? '刷新客户库' : remote?.sync.refreshing ? '正在推送' : '推送到飞书'}
         </button>
       </PageHeading>
       <div className="library-sync-status" role="status" aria-live="polite">
@@ -632,6 +636,9 @@ export function LeadLibrary({
                   />
                 ) : (
                   <>
+                    {SourceEvidence && tab === '客户画像' && (
+                      <SourceEvidence key={viewed.id} id={viewed.id} />
+                    )}
                     <div className="detail-tabs">
                       {['客户画像', '官网证据', '联系方式', '沟通与跟进', '原始字段'].map((t) => (
                         <button

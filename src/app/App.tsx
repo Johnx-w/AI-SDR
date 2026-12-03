@@ -178,6 +178,13 @@ export function App({
     return () => window.removeEventListener('keydown', listener);
   }, []);
   const location = useLocation();
+  const taskBehindSettings =
+    import.meta.env?.DEV &&
+    import.meta.env?.MODE === 'local-sources' &&
+    location.pathname === '/settings' &&
+    location.state?.sourceTask?.pathname === '/automation'
+      ? location.state.sourceTask
+      : undefined;
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [mobile, setMobile] = useState(false);
@@ -425,7 +432,13 @@ export function App({
         )}
         <main>
           <Suspense fallback={<p role="status">正在读取页面…</p>}>
-            <Routes>
+            <Routes
+              location={
+                import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources'
+                  ? taskBehindSettings || location
+                  : undefined
+              }
+            >
               <Route path="/" element={<Dashboard />} />
               <Route
                 path="/leads"
@@ -446,7 +459,18 @@ export function App({
                 element={<CommunicationPage initial={initialPage} pages={outreachPages.current} />}
               />
               <Route path="/social" element={<SocialCommunication />} />
-              <Route path="/automation" element={<Automation />} />
+              <Route
+                path="/automation"
+                element={
+                  import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources' ? (
+                    <div style={{ display: taskBehindSettings ? 'none' : 'contents' }}>
+                      <Automation />
+                    </div>
+                  ) : (
+                    <Automation />
+                  )
+                }
+              />
               <Route path="/reports" element={<Navigate to="/" replace />} />
               <Route path="/settings" element={<ApiConnections />} />
               <Route
@@ -461,6 +485,7 @@ export function App({
                 }
               />
             </Routes>
+            {taskBehindSettings && <ApiConnections />}
           </Suspense>
         </main>
       </div>

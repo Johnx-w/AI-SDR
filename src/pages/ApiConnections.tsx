@@ -1,7 +1,16 @@
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { SectionWorkspace } from '../components/SectionWorkspace';
-import { useEffect, useState } from 'react';
-import { Database, Globe2, LoaderCircle, RefreshCw, Save, Settings2, Sparkles } from 'lucide-react';
+import { lazy, useEffect, useState } from 'react';
+import {
+  Database,
+  Ship,
+  Globe2,
+  LoaderCircle,
+  RefreshCw,
+  Save,
+  Settings2,
+  Sparkles,
+} from 'lucide-react';
 import { PageHeading } from '../components/PageHeading';
 import { Badge } from '../components/ui';
 import { useWorkspace } from '../app/WorkspaceProvider';
@@ -16,8 +25,13 @@ import {
 } from '../domain/connection-settings.mjs';
 import type { ConnectionFormAction } from '../domain/connection-settings.mjs';
 
+const CustomsPage =
+  import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources'
+    ? lazy(() => import('../demo/CustomsConnectionPage'))
+    : null;
 const connectionViews = [
   { id: 'search', label: '搜索 API', icon: Globe2 },
+  ...(CustomsPage ? [{ id: 'customs', label: '海关数据', icon: Ship }] : []),
   { id: 'feishu', label: '飞书同步', icon: Database },
   { id: 'models', label: '大语言模型 API', icon: Sparkles },
 ];
@@ -73,8 +87,11 @@ const providerOptions: Record<string, { value: string; label: string }[]> = {
 };
 
 export function ApiConnections() {
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
-  const view = connectionViews.find((item) => item.id === params.get('tab')) || connectionViews[0];
+  const view =
+    connectionViews.find((item) => item.id === params.get('tab')) ||
+    (CustomsPage ? connectionViews.find((item) => item.id === 'customs')! : connectionViews[0]);
   const { notify } = useWorkspace();
   const [settings, setSettings] = useState<ConnectionSettings | null>(null);
   const [form, setForm] = useState(createConnectionForm);
@@ -101,8 +118,8 @@ export function ApiConnections() {
     }
   }
   useEffect(() => {
-    void load();
-  }, []);
+    if (!settings && view.id !== 'customs') void load();
+  }, [view.id === 'customs']);
   async function save() {
     if (!settings) return;
     setBusy(true);
@@ -118,19 +135,9 @@ export function ApiConnections() {
       setBusy(false);
     }
   }
-  return (
-    <SectionWorkspace
-      title="API 连接"
-      icon={Settings2}
-      selected={view.id}
-      sections={[{ items: connectionViews }]}
-      onSelect={(tab) => {
-        const next = new URLSearchParams(params);
-        next.set('tab', tab);
-        setParams(next);
-      }}
-    >
-      <div className="section-page">
+  function settingsForm() {
+    return (
+      <>
         <PageHeading eyebrow="API CONNECTIONS" title={view.label}>
           <button className="btn secondary" disabled={busy} onClick={() => void load()}>
             <RefreshCw size={15} />
@@ -304,6 +311,23 @@ export function ApiConnections() {
             </div>
           )}
         </form>
+      </>
+    );
+  }
+  return (
+    <SectionWorkspace
+      title="API 连接"
+      icon={Settings2}
+      selected={view.id}
+      sections={[{ items: connectionViews }]}
+      onSelect={(tab) => {
+        const next = new URLSearchParams(params);
+        next.set('tab', tab);
+        setParams(next, { state: location.state });
+      }}
+    >
+      <div className="section-page">
+        {view.id === 'customs' && CustomsPage ? <CustomsPage /> : settingsForm()}
       </div>
     </SectionWorkspace>
   );

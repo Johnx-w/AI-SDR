@@ -17,6 +17,10 @@ const initial: InitialPage | undefined = seed ? JSON.parse(seed.textContent!) : 
 seed?.remove();
 if (initial?.list) leadLibrary.prime(initial.list.key, initial.list.data, initial.detail);
 async function mount() {
+  if (import.meta.env.DEV && import.meta.env.MODE === 'local-sources') {
+    const { installLocalTransport } = await import('./demo/localTransport');
+    installLocalTransport();
+  }
   // Use the preloaded route on the first render, including hydration of a server-rendered page.
   const pageComponents = await loadPageComponent(location.pathname).catch(() => undefined);
   const app = (
