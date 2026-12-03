@@ -413,7 +413,7 @@ const productIndex =
 const contactPath =
   /(?:^|[\s/_-])(?:contacts?(?:us|o)?|kontakt|contatti|contacto|showrooms?|locations?|stores?|branches|stockists?)(?=$|[\s/_.-])/i;
 
-export function planWebsiteContactPages(sourceUrl, content) {
+export function planWebsiteContactPages(sourceUrl, content, { withTeam = false } = {}) {
   const source = websiteScope(sourceUrl);
   if (!source) return [];
   const html = withoutHiddenLinks(String(content || ''));
@@ -430,7 +430,14 @@ export function planWebsiteContactPages(sourceUrl, content) {
         )
       )
         continue;
-      if (contactPath.test(next.path) || contactPath.test(label.replace(/<[^>]*>/g, ' ')))
+      if (
+        contactPath.test(next.path) ||
+        contactPath.test(label.replace(/<[^>]*>/g, ' ')) ||
+        (withTeam &&
+          /\/(?:about(?:[-_]us)?|(?:our[-_])?team|leadership|management|suppliers?|vendor[-_]registration)\/?$/i.test(
+            next.path,
+          ))
+      )
         candidates.add(next.url);
     }
   }

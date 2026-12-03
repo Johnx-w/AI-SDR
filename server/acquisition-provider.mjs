@@ -40,6 +40,11 @@ export function createAcquisitionProvider({
     customerRecord: (id) => customers.record(id),
     acquisitionSources: (id) => customers.acquisitionSources?.(id) || [],
     acquisitionCaptures: () => customers.acquisitionCaptures?.() || [],
+    savedContactEvidence: (lead) =>
+      service().store?.researchContactEvidence?.(lead.id, lead.website, {
+        withResponsibilities: true,
+        country: lead.market,
+      }),
     customerRemoteId: (id) => customers.remoteId?.(id) ?? (id.startsWith('local_') ? null : id),
     closeArchive: () => customers.close?.(),
     decorateLeads: (data, options) =>

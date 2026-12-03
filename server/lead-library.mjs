@@ -145,6 +145,19 @@ export class LeadLibrary {
         PRIMARY KEY(scope,record_id)
       );
       CREATE INDEX IF NOT EXISTS lead_library_order ON lead_library_customers(scope,position);
+      CREATE TABLE IF NOT EXISTS lead_contact_directory (
+        scope TEXT NOT NULL, record_id TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY(scope,record_id)
+      );
+      CREATE TABLE IF NOT EXISTS lead_contact_imports (
+        scope TEXT NOT NULL, token TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY(scope,token)
+      );
+      CREATE INDEX IF NOT EXISTS lead_contact_imports_recent ON lead_contact_imports(scope,created_at DESC);
+      CREATE INDEX IF NOT EXISTS lead_contact_import_file
+        ON lead_contact_imports(scope,json_extract(data,'$.file_hash'));
+      CREATE INDEX IF NOT EXISTS lead_contact_pending_recent
+        ON lead_contact_imports(scope,created_at DESC,token) WHERE json_array_length(data,'$.pending')>0;
       CREATE TABLE IF NOT EXISTS lead_library_sync (
         scope TEXT PRIMARY KEY, synced_at TEXT NOT NULL, refreshed_at INTEGER NOT NULL,
         revision INTEGER NOT NULL
@@ -413,10 +426,29 @@ export class LeadLibrary {
     return this.localDetail(id);
   }
 
-  localDetail(id, { withMetadata = true } = {}) {
+  contactExportRecords({ market, ids, limit }) {
+    const selection = ids
+      ? ` AND record_id IN (${ids.map(() => '?').join(',')})`
+      : market
+        ? " AND lead_market(json_extract(summary,'$.market'))=?"
+        : '';
+    const args = ids || (market ? [market] : []);
+    return this.db
+      .prepare(
+        `SELECT summary FROM lead_library_customers WHERE scope=? AND ${eligible}${selection}
+        ORDER BY ${newest} LIMIT ?`,
+      )
+      .all(this.scope, ...args, limit)
+      .map(({ summary }) => JSON.parse(summary));
+  }
+
+  localDetail(id, { withMetadata = true, eligibleOnly = false } = {}) {
     this.assertOpen();
     const row = this.db
-      .prepare('SELECT detail,version FROM lead_library_customers WHERE scope=? AND record_id=?')
+      .prepare(
+        'SELECT detail,version FROM lead_library_customers WHERE scope=? AND record_id=?' +
+          (eligibleOnly ? ' AND ' + eligible : ''),
+      )
       .get(this.scope, id);
     if (!row) throw fail(404, '客户不存在，请刷新客户库');
     return {
@@ -436,6 +468,9 @@ export class LeadLibrary {
         .run(this.scope, id);
       if (removed.changes) {
         this.db.prepare('INSERT OR IGNORE INTO removed_customers VALUES(?,?)').run(this.scope, id);
+        this.db
+          .prepare('DELETE FROM lead_contact_directory WHERE scope=? AND record_id=?')
+          .run(this.scope, id);
         this.db
           .prepare('DELETE FROM customer_archive_sync WHERE scope=? AND record_id=?')
           .run(this.scope, id);

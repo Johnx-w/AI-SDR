@@ -15,7 +15,8 @@ import { PageHeading } from '../components/PageHeading';
 import { useWorkspace } from '../app/WorkspaceProvider';
 import { Badge, Empty, Modal } from '../components/ui';
 import { CompanyLogo } from '../components/CompanyLogo';
-import { ContactPanel } from '../components/ContactPanel';
+import { ContactDirectoryPanel } from '../components/ContactDirectoryPanel';
+import { ContactTransfer } from '../components/ContactTransfer';
 import { CustomerProfile } from '../components/CustomerProfile';
 import { SupplementPanel } from '../components/SupplementPanel';
 import type { SupplementContext } from '../services/leadSupplements';
@@ -90,6 +91,8 @@ export function LeadLibrary({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [transfer, setTransfer] = useState<'export' | 'import'>();
+  const [contactSelection, setContactSelection] = useState<string[]>([]);
   const [query, setQuery] = useState(params.get('q') || '');
   const [market, setMarket] = useState('');
   const [grade, setGrade] = useState('');
@@ -233,6 +236,7 @@ export function LeadLibrary({
       await leadLibrary.remove(deleteTarget.id);
       setDeleteTarget(null);
       close();
+      setContactSelection((current) => current.filter((id) => id !== deleteTarget.id));
       notify('已从客户库删除 ' + deleteTarget.name);
       await load();
     } catch (error) {
@@ -344,6 +348,23 @@ export function LeadLibrary({
               }}
             />
           </div>
+          <div className="library-contact-actions">
+            {contactSelection.length > 0 && (
+              <button
+                className="btn secondary"
+                type="button"
+                onClick={() => setContactSelection([])}
+              >
+                清除已选 {contactSelection.length} 家
+              </button>
+            )}
+            <button className="btn secondary" type="button" onClick={() => setTransfer('export')}>
+              导出给 AI
+            </button>
+            <button className="btn secondary" type="button" onClick={() => setTransfer('import')}>
+              回填联系人
+            </button>
+          </div>
         </div>
         <div className="library-filters">
           <SearchableLocation
@@ -454,7 +475,28 @@ export function LeadLibrary({
             <table className="reference-lead-table">
               <thead>
                 <tr>
-                  <th>公司名称／来源</th>
+                  <th>
+                    <label className="library-contact-selection">
+                      <input
+                        className="library-contact-checkbox"
+                        type="checkbox"
+                        aria-label="选择本页客户"
+                        checked={rows.every(({ id }) => contactSelection.includes(id))}
+                        disabled={
+                          !rows.every(({ id }) => contactSelection.includes(id)) &&
+                          new Set([...contactSelection, ...rows.map(({ id }) => id)]).size > 100
+                        }
+                        onChange={(event) =>
+                          setContactSelection(
+                            event.target.checked
+                              ? [...new Set([...contactSelection, ...rows.map(({ id }) => id)])]
+                              : contactSelection.filter((id) => !rows.some((row) => row.id === id)),
+                          )
+                        }
+                      />
+                      公司名称／来源
+                    </label>
+                  </th>
                   <th>国家与客户类型</th>
                   <th>客户评级</th>
                   <th>联系准备</th>
@@ -476,6 +518,23 @@ export function LeadLibrary({
                   >
                     <td>
                       <div className="company-cell">
+                        <input
+                          className="library-contact-checkbox"
+                          type="checkbox"
+                          aria-label={`选择 ${l.name}`}
+                          checked={contactSelection.includes(l.id)}
+                          disabled={
+                            contactSelection.length >= 100 && !contactSelection.includes(l.id)
+                          }
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={(event) =>
+                            setContactSelection((current) =>
+                              event.target.checked
+                                ? [...current, l.id]
+                                : current.filter((id) => id !== l.id),
+                            )
+                          }
+                        />
                         <CompanyLogo id={l.id} name={l.name} website={l.website} />
                         <div>
                           <strong>{l.name}</strong>
@@ -669,24 +728,13 @@ export function LeadLibrary({
                         loading={!viewed.contactResponsibilitiesLoaded && !detailError}
                       />
                     )}
-                    {tab === '联系方式' &&
-                      !viewed.contactResponsibilitiesLoaded &&
-                      !detailError && (
-                        <p className="muted" role="status">
-                          正在读取联系方式的职责标注…
-                        </p>
-                      )}
-                    {tab === '联系方式' &&
-                      (viewed.contactResponsibilitiesLoaded || detailError) && (
-                        <ContactPanel
-                          key={viewed.id}
-                          lead={viewed}
-                          onSaved={(saved) => {
-                            updateDetail(viewed.id, saved);
-                            notify('联系方式已保存');
-                          }}
-                        />
-                      )}
+                    {tab === '联系方式' && (
+                      <ContactDirectoryPanel
+                        key={viewed.id}
+                        lead={viewed}
+                        originalLoading={!viewed.contactResponsibilitiesLoaded && !detailError}
+                      />
+                    )}
                     {tab === '沟通与跟进' && (
                       <CustomerBusinessSummary key={viewed.id} customerId={viewed.id} />
                     )}
@@ -727,6 +775,14 @@ export function LeadLibrary({
             )}
           </div>
         </Modal>
+      )}
+      {transfer && (
+        <ContactTransfer
+          mode={transfer}
+          country={market}
+          selected={contactSelection}
+          onClose={() => setTransfer(undefined)}
+        />
       )}
       {deleteTarget && (
         <Modal

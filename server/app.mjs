@@ -16,6 +16,8 @@ import {
 } from './initial-page.mjs';
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
+import { ContactDirectory, contactFileBytes } from './contact-directory.mjs';
+import { reviewWebsiteContacts } from './contact-website-review.mjs';
 import { validateTarget } from './search-target.mjs';
 import {
   BatchJobs,
@@ -144,6 +146,7 @@ export function createApp({
   outreachServiceFactory,
   brandingOptions,
   localMailInspection,
+  readContactWebsite,
 } = {}) {
   const publicOrigin = env.PUBLIC_ORIGIN;
   if (publicOrigin) {
@@ -1004,6 +1007,50 @@ export function createApp({
                   })
               : async () => provider.decorateLeads(await loadLeads()),
           );
+        const directoryBatchRoute = url.pathname.match(
+          /^\/api\/v1\/leads\/contact-directory\/(export|preview|confirm|pending)$/,
+        );
+        if (directoryBatchRoute) {
+          const action = directoryBatchRoute[1];
+          const directory = new ContactDirectory(library());
+          if (action === 'pending' && request.method === 'GET')
+            return json(response, 200, directory.pending(url.searchParams.get('offset')));
+          if (request.method !== 'POST' || action === 'pending')
+            throw new ApiError(405, '不支持的联系人流转操作');
+          const input = await readJson(request, contactFileBytes + 4096);
+          if (action === 'export') return json(response, 200, directory.export(input || {}));
+          if (action === 'preview') return json(response, 200, directory.preview(input?.file));
+          return json(response, 200, directory.confirm(input?.file, input?.token));
+        }
+        const directoryRoute = url.pathname.match(
+          /^\/api\/v1\/leads\/real\/([\w-]{1,100})\/contact-directory(\/review)?$/,
+        );
+        if (directoryRoute) {
+          const [, id, review] = directoryRoute;
+          const directory = new ContactDirectory(library());
+          const lead = directory.lead(id);
+          if (!review && request.method === 'GET') return json(response, 200, directory.view(lead));
+          if (!review && request.method === 'PUT')
+            return json(response, 200, directory.saveOwner(id, await readJson(request)));
+          if (review && request.method === 'POST') {
+            const { revision, owners } = directory.read(lead);
+            const original = provider.decorateLeads({ leads: [lead] }).leads[0];
+            const sources = provider.savedContactEvidence(lead);
+            const registered = owners.flatMap((owner) =>
+              owner.channels.map((channel) => ({
+                kind: channel.type,
+                value: channel.value,
+              })),
+            );
+            const result = await reviewWebsiteContacts(
+              { ...original, contactEvidence: [...original.contactEvidence, ...registered] },
+              sources,
+              readContactWebsite,
+            );
+            return json(response, 200, directory.saveReview(lead, result, revision));
+          }
+          throw new ApiError(405, '不支持的联系方式操作');
+        }
         const leadRoute = url.pathname.match(/^\/api\/v1\/leads\/real\/([\w-]{1,100})$/);
         if (leadRoute && request.method === 'DELETE')
           return json(response, 200, library().remove(leadRoute[1]));

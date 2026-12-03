@@ -8,9 +8,24 @@ const roles = [
     /^(?:(?:head|director|manager) of )?(?:procurement|purchasing|buying|sourcing)(?: (?:department|team|office|manager|director|officer|lead|head))?$|^采[购購](?:部|部[门門]|经理|經理|总监|總監|负责人|負責人)?$/i,
   ],
   [
+    'procurement',
+    '供应商合作',
+    /^(?:supplier (?:partnerships?|relations|onboarding|management)|vendor (?:partnerships?|relations|onboarding|management))(?: (?:department|team|manager|director|head))?$|^供应商(?:合作|管理|对接)(?:部|团队|负责人)?$/i,
+  ],
+  [
+    'procurement',
+    '供应链',
+    /^(?:(?:head|director|manager) of )?supply chain(?: (?:department|team|manager|director|lead|head))?$|^供应链(?:部|负责人|经理|总监)?$/i,
+  ],
+  [
+    'product',
+    '产品与品类',
+    /^(?:(?:head|director|manager) of (?:product|category)|(?:product|category) (?:manager|director|lead|head|owner))$|^(?:产品|品类)(?:负责人|经理|总监)$/i,
+  ],
+  [
     'management',
     '管理层',
-    /^(?:ceo|coo|managing director|general manager|chief executive officer|founder|co-founder|owner|president|董事[长長]|[总總][经經]理|老板|創辦人|创办人)$/i,
+    /^(?:ceo|coo|managing director|general manager|chief executive officer|founder|co-founder|owner|president|董事[长長]|[总總][经經]理|老板|創辦人|创办人|prezes zarządu|geschäftsführer(?:in)?)$/i,
   ],
   ['management', '董事会秘书处', /^(?:board secretariat|board office|董事会秘书处)$/i],
   [
@@ -61,7 +76,7 @@ const hiddenTags = new Set(['script', 'style', 'svg', 'template', 'noscript']);
 const marker = /^h[1-6]$|^(?:strong|b|p|dt|th|label)$/;
 const heading = /^h[1-6]$/;
 const personalTitle =
-  /\b(?:manager|director|officer|lead|representative|founder|owner|president|ceo|coo|head|advisor)\b|[经經]理|[总總][监監]|[负負][责責]人|董事[长長]|老板|[创創][办辦]人/i;
+  /\b(?:manager|director|officer|lead|representative|founder|owner|president|ceo|coo|head|advisor|prezes zarządu|geschäftsführer(?:in)?)\b|[经經]理|[总總][监監]|[负負][责責]人|董事[长長]|老板|[创創][办辦]人/i;
 const personName = /^(?:[\p{Lu}][\p{L}'’.-]+\s+){1,4}[\p{Lu}][\p{L}'’.-]+$/u;
 const isPersonName = (line) =>
   (personName.test(line) || /^\p{Script=Han}{2,4}$/u.test(line)) &&
