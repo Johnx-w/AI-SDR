@@ -72,64 +72,113 @@ const lead = {
     },
   ],
 };
-const render = (overrides = {}, editable = true) =>
+const render = (overrides = {}, directory) =>
   renderToStaticMarkup(
     React.createElement(ContactPanel, {
       lead: { ...lead, ...overrides },
-      ...(editable ? { onSaved() {} } : {}),
+      directory,
     }),
-  );
-const initialView = (html) =>
-  html.replace(/<details\b([^>]*)>([\s\S]*?)<\/details>/g, (all, attributes, content) =>
-    /\bopen(?:=|\s|$)/.test(attributes)
-      ? all
-      : content.match(/<summary\b[^>]*>[\s\S]*?<\/summary>/)?.[0] || '',
   );
 const hrefCount = (html, prefix) => (html.match(new RegExp('href="' + prefix, 'g')) || []).length;
 
-test('展示联系与修改入口，重复联系方式合并，分机不同仍各自保留', () => {
-  const html = initialView(
-    render({
-      contactEvidence: [
-        ...lead.contactEvidence,
-        ...['+1 9726960181', '+1 9726960181 ext. 4'].map((value) => ({
-          kind: 'phone',
-          value,
-          quote: 'Main office.',
-          source_url: 'https://buyer.example.org/contact',
-          responsibilities: [{ group: 'general', title: '总机' }],
-        })),
-      ],
-    }),
+test('社媒图标、邮箱、电话和未核实来源依次显示，合并重复渠道并区分分机', () => {
+  const html = render({
+    contactEvidence: [
+      ...lead.contactEvidence,
+      {
+        kind: 'form',
+        value: 'https://buyer.example.org/send',
+        source_url: 'https://buyer.example.org/send',
+      },
+      {
+        kind: 'phone',
+        value: '+1 9726960181',
+        responsibilities: [{ group: 'general', title: '总机' }],
+      },
+    ],
+  });
+  assert.match(
+    html,
+    /社交账号[\s\S]*aria-label="邮箱"[\s\S]*aria-label="电话"[\s\S]*未核实的联系方式/,
   );
-  assert.match(html, /aria-label="修改邮箱 Sales@buyer.example.org"/);
-  assert.match(html, /aria-label="添加电话"/);
+  assert.match(html, /aria-label="Facebook · Buyer"[^>]*target="_blank"[^>]*><svg/);
   assert.equal(hrefCount(html, 'mailto:'), 2);
   assert.equal(hrefCount(html, 'tel:'), 2);
   assert.match(html, /;ext=4/);
-  assert.equal((html.match(/href="https:\/\/www\.facebook\.com\/Buyer\/?"/g) || []).length, 1);
-});
-
-test('当前联系资料只出现一次，历史引文与采集网址不进入联系方式', () => {
-  const html = render();
+  assert.equal(hrefCount(html, 'https://www.facebook.com/Buyer'), 1);
+  assert.match(html, /总机/);
+  assert.match(html, /销售邮箱 · 推测/);
+  assert.match(html, /https:\/\/evidence\.example\.org\/team/);
   assert.doesNotMatch(
     html,
-    /来源证据|Email our company|Our sales mailbox|Telephone for the main office|The official Facebook page|Visit our showroom|evidence\.example\.org/,
+    /业务联系表单|buyer\.example\.org\/send|12 Buyer Road|Sydney Region|服务地区|企业地址/,
   );
-  assert.doesNotMatch(html, /12 Buyer Road|Sydney Region|企业地址|服务地区/);
+  assert.doesNotMatch(html, /<details open/);
 });
 
-test('多条联系方式先显示同一客户的前三项', () => {
-  const html = render({ email: 'a@buyer.org\nb@buyer.org\nc@buyer.org\nd@buyer.org', phone: '' });
-  assert.equal(hrefCount(html, 'mailto:'), 3);
-  assert.match(html, /展开其余 1 项/);
-  assert.doesNotMatch(html, /d@buyer.org/);
+test('复核和原始采集共用一条渠道，明确用途优先于邮箱名推测，旧官网不进入当前联系方式', () => {
+  const owner = {
+    name: 'Avery Smith',
+    title: 'Buyer',
+    channels: [
+      { type: 'email', value: 'sales@buyer.example.org', purpose: 'procurement', exclusion: '' },
+    ],
+  };
+  const html = render(
+    {},
+    {
+      owners: [owner],
+      archived_owners: [
+        { name: 'Old', channels: [{ type: 'email', value: 'old@buyer.example.org' }] },
+      ],
+    },
+  );
+  assert.equal(hrefCount(html, 'mailto:'), 2);
+  assert.match(html, /采购[\s\S]*Avery Smith · Buyer/);
+  assert.doesNotMatch(html, /销售邮箱 · 推测|mailto:old/);
+  assert.match(html, /未核实的联系方式[\s\S]*old@buyer.example.org/);
+});
+
+test('通用邮箱的复核分类保留官网明确标注的职责', () => {
+  const value = 'info@buyer.example.org';
+  const html = render(
+    {
+      email: value,
+      phone: '',
+      contact: '',
+      contactEvidence: [
+        {
+          kind: 'email',
+          value,
+          responsibilities: [{ group: 'management', title: '董事会秘书处' }],
+        },
+      ],
+    },
+    {
+      owners: [],
+      review: {
+        entries: [{ type: 'email', value, exclusion: '官网通用入口', purpose: 'unknown' }],
+      },
+    },
+  );
+  assert.match(html, /董事会秘书处/);
+  assert.doesNotMatch(html, /通用咨询|推测/);
+  assert.equal(hrefCount(html, 'mailto:'), 1);
+});
+
+test('长列表保留全部邮箱，默认折叠其余项', () => {
+  const html = render({
+    email: 'a@buyer.org\nb@buyer.org\nc@buyer.org\nd@buyer.org\ne@buyer.org',
+    phone: '',
+  });
+  assert.equal(hrefCount(html, 'mailto:'), 5);
+  assert.match(html, /其余 1 条邮箱[\s\S]*e@buyer.org/);
 });
 
 test('已清空的邮箱电话保持空值，历史采集记录不重新出现', () => {
   const html = render({ email: '', phone: '', social: [], locationEvidence: [] });
-  const visible = initialView(html);
-  assert.match(visible, /未记录邮箱或电话/);
+  const visible = html;
+  assert.match(visible, /暂无邮箱[\s\S]*暂无电话/);
   assert.doesNotMatch(visible, /sales@buyer\.example\.org|9726960181/);
   assert.equal(hrefCount(html, 'mailto:'), 0);
   assert.equal(hrefCount(html, 'tel:'), 0);
@@ -177,8 +226,8 @@ test('只读或资料为空时仍展示邮箱电话空态，不生成修改权�
       locationEvidence: [],
       contactEvidence: [],
     },
-    false,
+    undefined,
   );
-  assert.match(html, /未记录邮箱或电话/);
+  assert.match(html, /暂无邮箱[\s\S]*暂无电话/);
   assert.doesNotMatch(html, /aria-label="(?:添加|修改)|mailto:|tel:|已核实|已验证/);
 });

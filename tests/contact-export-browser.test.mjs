@@ -135,7 +135,7 @@ test(
     await page.goto(fixture.base);
     await page.locator('a[href="/leads"]:visible').first().click();
     const dialog = page.getByRole('dialog', { name: '客户档案' });
-    const result = dialog.getByRole('region', { name: '开发名单概况' });
+    const result = dialog.locator('.contact-channels');
     const add = dialog.getByRole('button', { name: '新增联系方式' });
     for (const [company, owner, count] of [
       ['Harbour Blinds', 'Alex Reeves', 2],
@@ -145,36 +145,80 @@ test(
       if (!count) await page.setViewportSize({ width: 390, height: 844 });
       await page.getByText(company, { exact: true }).first().click();
       await dialog.getByRole('button', { name: '联系方式', exact: true }).click();
-      await result.getByText(/尚未复核官网/).waitFor();
       await dialog.getByRole('button', { name: '复核官网' }).click();
-      await result.getByText('复核详情', { exact: true }).waitFor();
-      assert.doesNotMatch(await result.innerText(), /可先复核|个实时页面/);
-      await result.getByText('复核详情', { exact: true }).click();
-      await result.getByText(/个实时页面/).waitFor();
-      const expected = count ? `可开发渠道 ${count} 条` : '已复核官网，暂无可开发渠道';
-      assert.equal(await result.getByRole('status').innerText(), expected);
+      await dialog.getByText('已复核官网', { exact: true }).waitFor();
+      assert.doesNotMatch(await result.innerText(), /业务联系表单|开发名单|原始采集记录/);
+      const pending = result.locator('.contact-unverified');
+      assert.equal(await pending.evaluate((el) => el.open), false);
       if (owner) {
-        const card = dialog.getByRole('article', { name: owner });
-        assert.equal(await card.locator('.directory-channel').count(), count);
-        if (count === 1) assert.doesNotMatch(await result.innerText(), /未纳入原因/);
+        const rows = result.locator('.contact-line').filter({ hasText: owner });
+        assert.equal(await rows.count(), count);
+        assert.match(await rows.first().innerText(), count === 2 ? /采购/ : /供应商合作/);
+        if (count === 1) assert.match(await pending.innerText(), /（0）/);
       } else {
-        assert.equal(await dialog.locator('.directory-owner:visible').count(), 0);
-        await result.getByText('查看 1 条未纳入原因').click();
-        await result.getByText('官网通用入口').waitFor();
+        await result.getByRole('link', { name: 'info@plain.example.net' }).waitFor();
+        await pending.getByText('未核实的联系方式（1）').click();
+        await pending.getByText('官网通用入口').waitFor();
         assert.equal(
-          await result.getByRole('link', { name: '官网出处' }).getAttribute('href'),
+          await pending.getByRole('link', { name: '官网出处' }).getAttribute('href'),
           'https://plain.example.net/contact',
         );
-        await dialog.getByText('原始采集记录', { exact: true }).click();
-        await dialog
-          .getByRole('link', { name: 'info@plain.example.net', exact: true })
-          .first()
-          .waitFor();
       }
       await add.click();
-      await dialog.getByRole('button', { name: '先建联系人或部门' }).waitFor();
-      await dialog.getByRole('button', { name: '先录渠道' }).press('Escape');
-      assert.equal(await add.getAttribute('aria-expanded'), 'false');
+      const form = dialog.locator('form.contact-editor');
+      assert.deepEqual(await form.locator('label').allTextContents(), [
+        '名字',
+        '职位',
+        '邮箱',
+        '电话',
+        'WhatsApp',
+        '领英',
+      ]);
+      assert.equal(await form.locator('select').count(), 0);
+      if (count === 1) await form.getByRole('button', { name: '取消' }).click();
+      else {
+        const phone = count ? '+61 412345678' : '+64 212345678';
+        for (const [label, value] of Object.entries({
+          名字: 'Morgan Lee',
+          职位: 'Buyer',
+          邮箱: 'morgan@example.net',
+          电话: phone,
+          WhatsApp: 'https://wa.me/' + phone.replace(/\D/g, ''),
+          领英: 'https://www.linkedin.com/in/morgan-lee/',
+        }))
+          await form.getByLabel(label, { exact: true }).fill(value);
+        if (!count) {
+          await form.getByLabel('WhatsApp').fill('wa.me/123');
+          await form.getByRole('button', { name: '保存联系方式' }).click();
+          await dialog
+            .getByRole('alert')
+            .filter({ hasText: /有效的 wa.me 链接/ })
+            .waitFor();
+          assert.equal(await form.getByLabel('名字').inputValue(), 'Morgan Lee');
+          await form.getByLabel('WhatsApp').fill(phone);
+        }
+        await form.getByRole('button', { name: '保存联系方式' }).click();
+        await dialog.getByText('联系方式已保存').waitFor();
+        await dialog.getByRole('button', { name: '关闭弹窗' }).click();
+        await page.getByText(company, { exact: true }).first().click();
+        await dialog.getByRole('button', { name: '联系方式', exact: true }).click();
+        await result.getByRole('link', { name: 'morgan@example.net' }).waitFor();
+        const digits = phone.replace(/\D/g, '');
+        for (const target of [
+          'tel:+' + digits,
+          'https://wa.me/' + digits,
+          'https://www.linkedin.com/in/morgan-lee/',
+        ]) {
+          assert.equal(await result.locator('a[href="' + target + '"]').count(), 1);
+        }
+        assert.equal(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+        await result.getByRole('button', { name: '编辑 Morgan Lee 的morgan@example.net' }).click();
+        assert.equal(await form.getByLabel('职位').inputValue(), 'Buyer');
+        await form.getByLabel('职位').fill('Senior Buyer');
+        await form.getByRole('button', { name: '保存联系方式' }).click();
+        await result.getByText('Morgan Lee · Senior Buyer', { exact: true }).first().waitFor();
+        assert.equal(await result.locator('a[href="https://wa.me/' + digits + '"]').count(), 1);
+      }
       await dialog.getByRole('button', { name: '关闭弹窗' }).click();
     }
   },

@@ -10,7 +10,7 @@ export const contactPurposes: {
   unknown: string;
 };
 export const contactRoles: { buyer: string; facilitator: string; unknown: string };
-export const channelTypes: { email: string; phone: string; linkedin: string };
+export const channelTypes: { email: string; phone: string; linkedin: string; whatsapp: string };
 export const contactHandoffFormat: string;
 export const contactHandoff: string;
 export const contactReturnSchema: Record<string, unknown>;

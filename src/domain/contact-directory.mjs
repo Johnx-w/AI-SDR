@@ -16,7 +16,8 @@ export const contactRoles = {
   unknown: '角色待确认',
 };
 
-export const channelTypes = { email: '邮箱', phone: '电话', linkedin: 'LinkedIn 个人主页' };
+const researchChannels = { email: '邮箱', phone: '电话', linkedin: 'LinkedIn 个人主页' };
+export const channelTypes = { ...researchChannels, whatsapp: 'WhatsApp' };
 
 export const contactHandoffFormat = 'customer-contact-research.v1';
 
@@ -42,7 +43,7 @@ export const contactReturnSchema = {
     source_url: '证明任职或部门职责的链接',
     quote: '身份或职责的简短依据摘录',
     channels: {
-      type: Object.keys(channelTypes),
+      type: Object.keys(researchChannels),
       value: '工作邮箱、业务电话或 LinkedIn 个人主页',
       purpose: contactPurposes,
       source_url: '证明此渠道归属的链接',

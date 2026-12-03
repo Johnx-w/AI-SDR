@@ -17,7 +17,7 @@ import {
 } from '../services/contactDirectory';
 import { SearchableLocation } from './SearchableLocation';
 import { countryFilters } from '../domain/country-catalog';
-import { ContactSource } from './ContactDirectoryPanel';
+import { ContactSource } from './ContactPanel';
 import { Modal } from './ui';
 
 const statuses: Record<ContactChange['status'], string> = {

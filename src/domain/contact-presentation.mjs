@@ -6,7 +6,7 @@ const control = /[\u0000-\u001f\u007f]/;
 const emailPattern =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
 
-function emailIdentity(value) {
+export function emailIdentity(value) {
   const address = text(value)
     .trim()
     .replace(/^mailto:/i, '');
@@ -21,7 +21,7 @@ function emailIdentity(value) {
   };
 }
 
-function phoneIdentity(value) {
+export function phoneIdentity(value) {
   const raw = text(value).trim().replace(/^tel:/i, '');
   const extension = raw.match(/(?:;ext=|\bext\.?\s*|\bx\s*)(\d{1,6})\s*$/i);
   const base = (extension ? raw.slice(0, extension.index) : raw).trim();
@@ -42,7 +42,7 @@ function phoneIdentity(value) {
   };
 }
 
-function webIdentity(value) {
+export function webIdentity(value) {
   const raw = text(value).trim();
   try {
     if (/[\u0000-\u0020\u007f]/.test(raw)) throw new Error();

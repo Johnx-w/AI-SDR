@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  channelTypes,
   contactHandoff,
   contactHandoffFormat,
   contactPurposes,
@@ -58,6 +57,24 @@ export function directoryChannel(type, rawValue, market) {
   if (type === 'phone') {
     const phone = normalizePhone(value, market);
     if (phone) return { type, value: phone.value, key: 'phone:' + phone.normalized };
+  }
+  if (type === 'whatsapp') {
+    const link = URL.parse(sourceLink(/^wa\.me\//i.test(value) ? 'https://' + value : value));
+    let number = value;
+    if (link) {
+      const digits =
+        link.hostname === 'wa.me'
+          ? link.pathname.match(/^\/(\d+)\/?$/)?.[1]
+          : /^(?:api\.|www\.)?whatsapp\.com$/.test(link.hostname) &&
+              /^\/send\/?$/.test(link.pathname)
+            ? link.searchParams.get('phone')
+            : null;
+      if (!digits || !/^\+?\d+$/.test(digits)) return null;
+      number = '+' + digits.replace(/^\+/, '');
+    }
+    const phone = normalizePhone(number, market);
+    if (phone && !phone.normalized.includes(';'))
+      return { type, value: phone.normalized, key: 'whatsapp:' + phone.normalized };
   }
   if (type === 'linkedin') {
     const url = URL.parse(sourceLink(value));
@@ -125,6 +142,7 @@ function channelInQuote(owner, channel) {
 }
 
 function ineligible(owner, channel, lead) {
+  if (channel.type === 'whatsapp') return 'WhatsApp 号码归属待核实';
   if (!owner.source_url || !owner.quote || !channel.source_url || !channel.quote)
     return '缺少任职或渠道归属的来源和依据';
   if (owner.role === 'unknown') return '开发角色待确认';
@@ -193,6 +211,10 @@ function sanitizeOwner(raw, origin) {
 
 function sanitizeChannel(raw, lead, origin) {
   const channel = directoryChannel(raw?.type, raw?.value, lead.market);
+  if (raw?.type === 'whatsapp') {
+    if (origin !== 'manual') throw fail(400, 'WhatsApp 仅支持在客户档案中手动录入');
+    if (!channel) throw fail(400, '请填写带国家区号的 WhatsApp 号码或有效的 wa.me 链接');
+  }
   if (!channel || !Object.hasOwn(contactPurposes, raw.purpose)) {
     throw fail(400, '渠道类型、格式或用途有误。LinkedIn 请使用个人主页链接');
   }

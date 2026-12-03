@@ -1,374 +1,235 @@
-import { useState } from 'react';
-import { ArrowUpRight, ChevronDown, Mail, Pencil, Phone, Plus, UserRound } from 'lucide-react';
-import { buildContactPresentation } from '../domain/contact-presentation.mjs';
-import type { ContactResponsibility } from '../domain/contact-responsibilities.mjs';
+import {
+  ArrowUpRight,
+  Facebook,
+  Instagram,
+  Link2,
+  Linkedin,
+  Mail,
+  Pencil,
+  Phone,
+  Twitter,
+  Youtube,
+} from 'lucide-react';
+import { webIdentity } from '../domain/contact-presentation.mjs';
+import type { ContactOwner, Directory } from '../services/contactDirectory';
+import type { Prospect } from '../services/leadLibrary';
+import { contactRows, type ContactRow } from './contactRows';
 import './ContactPanel.css';
 
-interface Contact {
-  kind: string;
-  value: string;
-  normalized?: string;
-  quote: string;
-  source_url: string;
-  method?: string;
-  responsibilities?: ContactResponsibility[];
-}
-interface ContactLead {
-  id: string;
-  name: string;
-  contact: string;
-  email: string;
-  phone: string;
-  website: string;
-  contactEvidence: Contact[];
-  social?: { platform: string; url: string; quote: string; source_url: string }[];
-}
-const webUrl = (s: string) => {
-  try {
-    const u = new URL(s);
-    return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password
-      ? u.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
-type ContactValues = Pick<ContactLead, 'contact' | 'email' | 'phone'>;
-type Field = keyof ContactValues;
-type Entry = { value: string; href?: string };
-type Edit = {
-  field: Field;
-  index: number;
-  original: string[];
-  text: string;
-  expected: ContactValues;
-};
-const labels = { email: '邮箱', phone: '电话', contact: '联系人' };
-const icons = { email: Mail, phone: Phone, contact: UserRound };
-const previewCount = 3;
-function accountLabel(href: string) {
-  const url = new URL(href);
+export function ContactSource({
+  url,
+  quote,
+  label = '核实来源',
+}: {
+  url?: string;
+  quote?: string;
+  label?: string;
+}) {
+  const href = url && webIdentity(url).href;
+  if (!href) return null;
   return (
+    <div className="directory-source">
+      <a href={href} target="_blank" rel="noreferrer">
+        {label} <ArrowUpRight size={13} />
+      </a>
+      {quote && (
+        <details>
+          <summary>查看依据</summary>
+          <p>{quote}</p>
+        </details>
+      )}
+    </div>
+  );
+}
+
+const icons = {
+  facebook: Facebook,
+  instagram: Instagram,
+  linkedin: Linkedin,
+  youtube: Youtube,
+  twitter: Twitter,
+};
+function SocialIcon({ platform }: { platform: string }) {
+  if (platform === 'tiktok')
+    return (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M14 2h3.2a5.6 5.6 0 0 0 5.3 5.4V11a9.1 9.1 0 0 1-5.3-1.8v7a6.8 6.8 0 1 1-7.7-6.7v3.8a3.1 3.1 0 1 0 4 3V2z" />
+      </svg>
+    );
+  if (platform === 'whatsapp')
+    return (
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          stroke="currentColor"
+          strokeWidth="2"
+          fill="none"
+          d="M7 20.2 2 22l1.6-5A9.8 9.8 0 1 1 7 20.2Z"
+        />
+        <path
+          fill="currentColor"
+          d="M8.2 6.5q.8-.2 1.1.5l1.1 2.4c.3.7-.4 1.2-1 1.9a8 8 0 0 0 3.8 3.3l1.2-1.4q.3-.4.9-.1l2.3 1.1c.8.5-.2 3.4-2.6 3.2C10.5 17 6.1 11.5 6.4 9q.1-1.8 1.8-2.5Z"
+        />
+      </svg>
+    );
+  if (platform === 'pinterest')
+    return (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 1a11 11 0 0 0-4 21.25c-.13-1.5-.05-2.5.2-3.55l1.39-5.83a5.2 5.2 0 0 1-.35-1.9c0-1.8 1.04-3.15 2.36-3.15 1.11 0 1.65.84 1.65 1.84 0 1.13-.72 2.79-1.08 4.34-.31 1.3.65 2.34 1.93 2.34 2.31 0 3.92-3.02 3.92-6.2 0-2.81-1.93-4.94-5.36-4.94-3.9 0-6.3 2.92-6.3 6.1 0 1.2.36 2.08.94 2.75.26.3.3.44.21.79l-.29 1.17c-.09.37-.39.49-.72.35-1.92-.78-2.81-2.91-2.81-5.29 0-3.94 3.32-8.66 9.53-8.66 5.09 0 8.44 3.67 8.44 7.63 0 5.23-2.91 9.13-7.19 9.13-1.44 0-2.79-.78-3.25-1.66l-.89 3.52-.74 1.72A11 11 0 1 0 12 1Z" />
+      </svg>
+    );
+  const Icon = Object.hasOwn(icons, platform) ? icons[platform as keyof typeof icons] : Link2;
+  return <Icon size={20} aria-hidden="true" />;
+}
+
+function accountLabel(row: ContactRow) {
+  const url = new URL(row.href!);
+  return [
+    row.platform,
+    row.identity,
     url.searchParams.get('phone') ||
-    url.searchParams.get('id') ||
-    url.pathname.split('/').filter(Boolean).pop() ||
-    url.hostname
+      url.searchParams.get('id') ||
+      url.pathname.split('/').filter(Boolean).pop() ||
+      url.hostname,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+type Edit = (owner: ContactOwner) => void;
+function RowActions({ row, onEdit }: { row: ContactRow; onEdit?: Edit }) {
+  const owner = row.owner;
+  return (
+    <>
+      {!row.reason && row.sources.length > 0 && (
+        <details className="contact-proof">
+          <summary>来源</summary>
+          {row.sources.map((source, i) => (
+            <ContactSource key={i} {...source} />
+          ))}
+        </details>
+      )}
+      {owner && onEdit && (
+        <button
+          className="contact-edit"
+          type="button"
+          aria-label={'编辑 ' + owner.name + ' 的' + (row.platform || row.value)}
+          title={'编辑 ' + owner.name}
+          onClick={() => onEdit(owner)}
+        >
+          <Pencil size={14} />
+        </button>
+      )}
+    </>
+  );
+}
+
+function ContactList({
+  rows,
+  type,
+  onEdit,
+}: {
+  rows: ContactRow[];
+  type: 'email' | 'phone';
+  onEdit?: Edit;
+}) {
+  const label = type === 'email' ? '邮箱' : '电话';
+  const Icon = type === 'email' ? Mail : Phone;
+  const render = (row: ContactRow) => (
+    <div key={row.key} className="contact-line">
+      <div className="contact-purpose">{row.purpose || '用途待确认'}</div>
+      <div className="contact-value">
+        {row.href ? <a href={row.href}>{row.value}</a> : row.value}
+        {row.identity && <small>{row.identity}</small>}
+        {row.note && <small>{row.note}</small>}
+      </div>
+      <RowActions row={row} onEdit={onEdit} />
+    </div>
+  );
+  return (
+    <section className="contact-group" aria-label={label}>
+      <h3>
+        <Icon size={16} />
+        {label}
+        <span>{rows.length}</span>
+      </h3>
+      {rows.length ? (
+        rows.slice(0, 4).map(render)
+      ) : (
+        <span className="contact-empty">暂无{label}</span>
+      )}
+      {rows.length > 4 && (
+        <details className="contact-more">
+          <summary>
+            其余 {rows.length - 4} 条{label}
+          </summary>
+          {rows.slice(4).map(render)}
+        </details>
+      )}
+    </section>
   );
 }
 
 export function ContactPanel({
   lead,
-  onSaved,
+  directory,
+  onEdit,
 }: {
-  lead: ContactLead;
-  onSaved?: (saved: ContactValues & { fields: Record<string, string> }) => void;
+  lead: Prospect;
+  directory?: Directory;
+  onEdit?: Edit;
 }) {
-  const [edit, setEdit] = useState<Edit | null>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const presentation = buildContactPresentation(lead);
-  const channels: Record<Field, Entry[]> = {
-    email: presentation.emails,
-    phone: presentation.phones,
-    contact: lead.contact ? [{ value: lead.contact }] : [],
-  };
-  function start(field: Field, index: number) {
-    const original = channels[field].map((item) => item.value);
-    setEdit({
-      field,
-      index,
-      original,
-      text: original[index] || '',
-      expected: {
-        email: lead.email,
-        phone: lead.phone,
-        contact: lead.contact,
-      },
-    });
-    setError('');
-  }
-  async function save(remove = false) {
-    if (!edit || saving) return;
-    const { field, index, original, expected } = edit;
-    const entries = [...original];
-    if (remove) entries.splice(index, 1);
-    else entries[index] = edit.text.trim();
-    setSaving(true);
-    setError('');
-    try {
-      const response = await fetch(`/api/v1/leads/real/${encodeURIComponent(lead.id)}/contacts`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contacts: { [field]: entries.join('\n') }, expected }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '联系方式保存失败，请重试');
-      onSaved?.({ ...data.contacts, fields: data.lead.fields });
-      if (!remove && field !== 'contact')
-        setExpanded((prev) => ({ ...prev, ['unknown:all']: true, unknown: true }));
-      setEdit(null);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }
-  function editor(active: Edit) {
-    return (
-      <form
-        className="contact-inline-edit"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!saving) setEdit(null);
-          }
-        }}
-      >
-        <input
-          aria-label={labels[active.field]}
-          type={active.field === 'email' ? 'email' : active.field === 'phone' ? 'tel' : 'text'}
-          required
-          autoFocus
-          disabled={saving}
-          value={active.text}
-          maxLength={active.field === 'contact' ? 200 : 5000}
-          onChange={(event) => setEdit({ ...active, text: event.target.value })}
-        />
-        {error && (
-          <p role="alert" className="contact-edit-error">
-            {error}
-          </p>
-        )}
-        <div className="contact-edit-actions">
-          <button
-            className="btn primary"
-            disabled={
-              saving || !active.text.trim() || active.text.trim() === active.original[active.index]
-            }
-          >
-            {saving ? '保存中…' : '保存'}
-          </button>
-          <button
-            type="button"
-            className="btn secondary"
-            disabled={saving}
-            onClick={() => setEdit(null)}
-          >
-            取消
-          </button>
-          {active.index < active.original.length && (
-            <button
-              type="button"
-              className="contact-remove"
-              disabled={saving}
-              onClick={() => void save(true)}
-            >
-              移除这项
-            </button>
-          )}
-        </div>
-      </form>
-    );
-  }
-
-  function addButton(field: Field) {
-    const Icon = icons[field];
-    return (
-      onSaved && (
-        <button
-          type="button"
-          className="contact-add"
-          aria-label={'添加' + labels[field]}
-          disabled={!!edit}
-          onClick={() => start(field, channels[field].length)}
-        >
-          <Icon size={14} aria-hidden="true" /> <Plus size={13} aria-hidden="true" />
-          {labels[field]}
-        </button>
-      )
-    );
-  }
-  function entryLine(field: Field, item: Entry, index: number) {
-    const Icon = icons[field];
-    return (
-      <div className="contact-entry" key={field + item.value}>
-        {edit?.field === field && edit.index === index ? (
-          editor(edit)
-        ) : (
-          <>
-            <div className="contact-entry-value">
-              <Icon size={14} aria-hidden="true" />
-              {item.href ? <a href={item.href}>{item.value}</a> : <span>{item.value}</span>}
-            </div>
-            {onSaved && (
-              <button
-                type="button"
-                className="contact-icon"
-                title={'修改' + labels[field]}
-                aria-label={'修改' + labels[field] + ' ' + item.value}
-                disabled={!!edit}
-                onClick={() => start(field, index)}
-              >
-                <Pencil size={14} aria-hidden="true" />
-              </button>
-            )}
-          </>
-        )}
-      </div>
-    );
-  }
-  const hasKnownRoles = presentation.responsibilities.some((group) => group.group !== 'unknown');
-  function toggle(key: string) {
-    setExpanded((previous) => ({ ...previous, [key]: !previous[key] }));
-  }
-  const other = presentation.evidenceGroups.filter(
-    (group) =>
-      group.label === '传真' ||
-      (['业务联系表单', '官网咨询入口'].includes(group.label) && webUrl(group.value)),
-  );
+  const rows = contactRows(lead, directory);
+  const socials = rows.filter((row) => row.type === 'social' && row.href);
+  const pending = rows.filter((row) => row.reason);
   return (
-    <section className="contact-panel" aria-label="联系方式">
-      <section className="contact-responsibilities" aria-label="按职责查看">
-        <div className="contact-duty-toolbar">
-          <h3>按职责查看</h3>
-          <div>
-            {addButton('email')}
-            {addButton('phone')}
-          </div>
-        </div>
-        {edit &&
-          edit.field !== 'contact' &&
-          edit.index === channels[edit.field].length &&
-          editor(edit)}
-        {!presentation.responsibilities.length && <p className="contact-empty">未记录邮箱或电话</p>}
-        <div className="contact-duty-grid">
-          {presentation.responsibilities.map(({ group, label, cards }) => {
-            const collapsed = group === 'unknown' && hasKnownRoles && !expanded.unknown;
-            const allKey = group + ':all';
-            const visible = expanded[allKey] ? cards : cards.slice(0, previewCount);
-            return (
-              <section className="contact-channel contact-duty" aria-label={label} key={group}>
-                {group === 'unknown' && hasKnownRoles ? (
-                  <button
-                    type="button"
-                    className="contact-duty-disclosure"
-                    aria-expanded={!collapsed}
-                    disabled={!!edit}
-                    onClick={() => toggle(group)}
-                  >
-                    <span>{label}</span>
-                    <span>
-                      {cards.length} 项 <ChevronDown size={14} />
-                    </span>
-                  </button>
-                ) : (
-                  <h4>{label}</h4>
-                )}
-                {!collapsed && (
-                  <>
-                    <div className="contact-duty-cards">
-                      {visible.map((card) => (
-                        <article className="contact-duty-card" key={card.id}>
-                          {(card.name || card.title) && (
-                            <div className="contact-duty-caption">
-                              {card.name && <strong>{card.name}</strong>}
-                              {card.title && <span title={card.original_title}>{card.title}</span>}
-                              {card.scope && <span>{card.scope}</span>}
-                              {card.inferred && <small>按邮箱名归类</small>}
-                            </div>
-                          )}
-                          {card.entries.map((item) => entryLine(item.field, item, item.index))}
-                        </article>
-                      ))}
-                    </div>
-                    {cards.length > previewCount && (
-                      <button
-                        type="button"
-                        className="contact-expand"
-                        disabled={!!edit}
-                        aria-expanded={!!expanded[allKey]}
-                        onClick={() => toggle(allKey)}
-                      >
-                        <ChevronDown size={14} />
-                        {expanded[allKey]
-                          ? '收起'
-                          : '展开其余 ' + (cards.length - previewCount) + ' 项'}
-                      </button>
-                    )}
-                  </>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      </section>
-      {presentation.social.length > 0 && (
-        <section className="contact-social">
-          <h3>社交账号</h3>
-          <div className="contact-social-links">
-            {presentation.social.map((account) =>
-              account.href ? (
-                <a
-                  key={account.platform + account.url}
-                  href={account.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <strong>{account.platform}</strong>
-                  <span>{accountLabel(account.href)}</span>
-                  <ArrowUpRight size={14} />
-                </a>
-              ) : (
-                <span key={account.platform + account.url}>
-                  {account.platform} · {account.url}
-                </span>
-              ),
-            )}
-          </div>
-        </section>
-      )}
-
-      {(lead.contact || onSaved) && (
-        <section className="contact-channel" aria-label="联系人">
-          <div className="contact-manual-head">
-            <h3>联系人</h3>
-            {!lead.contact && addButton('contact')}
-          </div>
-          {lead.contact ? (
-            entryLine('contact', { value: lead.contact }, 0)
-          ) : edit?.field === 'contact' ? (
-            editor(edit)
-          ) : (
-            <p className="contact-empty">未记录联系人</p>
-          )}
-        </section>
-      )}
-
-      {other.length > 0 && (
-        <dl className="contact-facts">
-          {other.map((group) => (
-            <div key={group.id}>
-              <dt>{group.label}</dt>
-              <dd>
-                {group.label === '传真' ? (
-                  group.value
-                ) : (
-                  <a href={webUrl(group.value)} target="_blank" rel="noopener noreferrer">
-                    {group.value}
-                    <ArrowUpRight size={12} />
-                  </a>
-                )}
-              </dd>
+    <div className="contact-channels">
+      <section className="contact-social" aria-label="社交账号">
+        <h3>社交账号</h3>
+        {!socials.length && <span className="contact-empty">暂无社交账号</span>}
+        {socials.map((row) => {
+          const label = accountLabel(row);
+          const platform = row.platform!.toLowerCase();
+          return (
+            <div key={row.key} className="contact-account">
+              <a
+                aria-label={label}
+                title={label}
+                data-platform={platform}
+                href={row.href}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <SocialIcon platform={platform} />
+              </a>
+              {row.identity && <span>{row.identity}</span>}
+              <RowActions row={row} onEdit={onEdit} />
             </div>
-          ))}
-        </dl>
-      )}
-    </section>
+          );
+        })}
+      </section>
+      <ContactList rows={rows.filter((row) => row.type === 'email')} type="email" onEdit={onEdit} />
+      <ContactList rows={rows.filter((row) => row.type === 'phone')} type="phone" onEdit={onEdit} />
+      <details className="contact-unverified">
+        <summary>未核实的联系方式（{pending.length}）</summary>
+        {!pending.length && <span className="contact-empty">暂无未核实的联系方式</span>}
+        {pending.map((row) => (
+          <div className="contact-pending" key={row.key}>
+            <div>
+              <strong>
+                {row.platform && row.platform + ' · '}
+                {row.value}
+              </strong>
+              {row.identity && <span>{row.identity}</span>}
+              <span>{row.reason}</span>
+              {row.sources.map((source, i) => (
+                <ContactSource key={i} {...source} />
+              ))}
+              {!row.sources.length && <span>暂无核实来源</span>}
+            </div>
+            {row.type === 'contact' && <RowActions row={row} onEdit={onEdit} />}
+          </div>
+        ))}
+      </details>
+    </div>
   );
 }

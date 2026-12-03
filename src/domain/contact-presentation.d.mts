@@ -1,5 +1,10 @@
 import type { ContactResponsibility, ResponsibilityGroup } from './contact-responsibilities.mjs';
 
+type Identity = { key: string; href?: string };
+export function emailIdentity(value: string): Identity;
+export function phoneIdentity(value: string): Identity;
+export function webIdentity(value: string): Identity;
+
 export interface ContactPresentationRecord {
   label: string;
   value: string;

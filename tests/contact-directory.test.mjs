@@ -229,3 +229,35 @@ test('人工数据、批内争议、证据不足及过期预览分别处理，�
   await post(batch('confirm'), { file: { format, results: [wrongTitle] }, token: titleOnly.token });
   assert.deepEqual(await call(directory('named')), manual);
 });
+
+test('手动 WhatsApp 与电话可共用号码，链接规范化后独立保存，未核实渠道不进入 AI 导出', async (t) => {
+  const { call, post } = await setup(t);
+  const owner = { kind: 'person', name: 'Morgan Lee', role: 'unknown', title: 'Buyer' };
+  const put = (value, status = 200) =>
+    call(directory('named'), {
+      method: 'PUT',
+      status,
+      data: {
+        revision: 0,
+        owner: {
+          ...owner,
+          channels: [
+            { type: 'phone', value: '+61 412 345 678', purpose: 'unknown' },
+            { type: 'whatsapp', value, purpose: 'unknown' },
+          ],
+        },
+      },
+    });
+  await put('https://other.example.org/61412345678', 400);
+  await put('https://wa.me/123', 400);
+  await put('wa.me/61412345678');
+  const { owners } = await call(directory('named'));
+  assert.deepEqual(
+    owners[0].channels.map((channel) => channel.key),
+    ['phone:+61412345678', 'whatsapp:+61412345678'],
+  );
+  assert.match(owners[0].channels[1].exclusion, /待核实/);
+  const exported = await post(batch('export'), { ids: ['named'], limit: 1 });
+  assert.equal(exported.customers[0].verified_contacts.length, 0);
+  assert.doesNotMatch(JSON.stringify(exported.return_schema), /whatsapp/);
+});
