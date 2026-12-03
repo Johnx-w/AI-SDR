@@ -92,7 +92,7 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     });
     if (page.canManage)
       for (const number of page.inboxes)
-        if (number.transport === 'baileys') {
+        if (number.transport === 'baileys' && number.status !== 'disconnected') {
           const info = inbox.links.status(number.id);
           number.status = info.status === 'connected' ? 'connected' : 'authorization_required';
           number.issue = info.status === 'connected' ? '' : inbox.links.numberIssue(number.id);
@@ -119,7 +119,7 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     if (store.number(linked[1])?.transport !== 'baileys')
       throw whatsappError(404, '没有找到此扫码号码');
     if (method === 'GET') return reply(inbox.links.status(linked[1]));
-    if (method === 'POST') return reply(await inbox.links.connect(linked[1]));
+    if (method === 'POST') return reply(await inbox.connectLinkedNumber(linked[1]));
   }
   const session = /^sessions\/([a-f0-9-]{36})\/(assets|bind)$/.exec(path);
   if (session) {
@@ -128,10 +128,12 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     if (method === 'POST' && session[2] === 'bind')
       return reply({ inbox: await inbox.bind(session[1], await body(), user) });
   }
-  const number = /^inboxes\/([\w-]{1,80})$/.exec(path);
+  const number = /^inboxes\/([\w-]{1,80})(\/disconnect)?$/.exec(path);
   if (number && method === 'POST') {
     adminOnly(user);
-    return reply({ inbox: store.saveNumber(number[1], await body(), inbox.now()) });
+    const input = await body();
+    if (number[2]) return reply(await inbox.disconnectNumber(number[1], input?.version));
+    return reply({ inbox: store.saveNumber(number[1], input, inbox.now()) });
   }
   if (path === 'projects' && method === 'POST') {
     adminOnly(user);
@@ -153,11 +155,13 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
           row,
           integer(query.get('page') ?? '1'),
           inbox.now(),
-          account.transport === 'baileys'
-            ? inbox.links.numberIssue(row.phone)
-            : !metaAvailable(env)
-              ? 'Meta Cloud API 尚未配置'
-              : '',
+          account.disconnected
+            ? account.issue
+            : account.transport === 'baileys'
+              ? inbox.links.numberIssue(row.phone)
+              : !metaAvailable(env)
+                ? 'Meta Cloud API 尚未配置'
+                : '',
         ),
       );
     }

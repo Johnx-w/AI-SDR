@@ -4,7 +4,7 @@
 
 ## 号码接入
 
-在「渠道设置 → WhatsApp」选择接入方式。接入后编辑收件箱，绑定项目和选择 AI 模式。
+在「渠道设置 → WhatsApp」打开接入窗口。页面在检查服务配置后显示当前可用的方式。只有一种方式时直接进入对应表单，多种方式可切换。接入后编辑收件箱，绑定项目和选择 AI 模式。
 
 | 接入方式                | 前置条件                                                                                                           | 手机和页面同步                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
@@ -15,6 +15,8 @@
 Meta 通过管理接口核对号码和 WABA 归属、Cloud API 状态以及 `is_on_biz_app`，随后订阅已验证的 WABA。共存开通由有资格的 Solution Partner 或 Tech Provider 使用 Embedded Signup 完成。开通会解除已关联设备，受支持的设备可以重新关联。普通 WhatsApp 同号保留手机 App 可试用 Baileys，官方共存流程适用于 Business App。参考 [Meta 共存接入](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users)、[手机消息事件](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes)和 [WhatsApp App 切换说明](https://faq.whatsapp.com/663543925287107)。
 
 本次接入范围为接入后的一对一文本。媒体消息在会话中显示类别和可用说明，原件在手机查看。Meta 网页内自由文本依据最近一次通过 API 收到的客户消息计算 24 小时窗口，窗口结束后提示在手机处理。历史会话导入和 Meta 模板发送属于后续范围。[Meta 服务消息](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages)
+
+管理员可从「渠道设置 → 现有收件箱」断开连接。系统保留收件箱、项目设置和历史会话，清理本地连接凭据，暂停该号的收发并切回草稿模式。待扫码的收件箱也可断开。Baileys 在线时会向 WhatsApp 解除关联设备，远端结果无法确认时提示到手机核对。Meta 按号码停用，同一 WABA 下其他号码可继续接收事件。重新扫码或重新授权从原收件箱恢复。
 
 ### 实号盘点（2026-12-03）
 

@@ -156,8 +156,9 @@ test(
           const modal = page.getByRole('dialog');
           await modal.getByText('渠道连接服务暂不可用。', { exact: false }).waitFor();
           if (channel === 'WhatsApp') {
-            await modal.getByLabel('接入方式').selectOption('login');
-            await modal.getByRole('button', { name: '使用 Meta 登录' }).waitFor();
+            assert.equal(await modal.getByLabel('接入方式').count(), 0);
+            assert.equal(await modal.getByLabel('电话号码 ID').count(), 0);
+            assert.equal(await modal.locator('footer button').count(), 1);
           }
           if (channel === 'Facebook') {
             await modal.getByLabel('接入方式').selectOption('manual');
@@ -167,13 +168,14 @@ test(
             await modal.getByLabel('Oktopost API Key').waitFor();
             await modal.getByLabel('Oktopost 数据中心').selectOption('eu');
           }
-          assert.equal(
-            await modal
-              .locator('button[type="submit"],footer button:last-child')
-              .last()
-              .isDisabled(),
-            true,
-          );
+          if (channel !== 'WhatsApp')
+            assert.equal(
+              await modal
+                .locator('button[type="submit"],footer button:last-child')
+                .last()
+                .isDisabled(),
+              true,
+            );
           await modal.getByRole('button', { name: '关闭', exact: true }).click();
         }
         const assets = [
@@ -184,7 +186,13 @@ test(
           const req = route.request(),
             path = new URL(req.url()).pathname;
           if (path.endsWith('/workspace') || path.includes('/threads/')) return route.fallback();
-          if (path.endsWith('/availability')) return route.fulfill({ json: { available: true } });
+          if (path.endsWith('/availability'))
+            return route.fulfill({
+              json: {
+                available: true,
+                ...(path.includes('/whatsapp/') && { meta: true, baileys: false }),
+              },
+            });
           if (path.endsWith('/verify')) {
             assert.equal(req.postDataJSON().phoneNumberId, '12345');
             return route.fulfill({ json: { session: 's1' } });
@@ -208,36 +216,6 @@ test(
         await modal.getByRole('button', { name: '接入账号' }).click();
         await settings.getByText('WhatsApp · +12002').waitFor();
         assert.equal(await settings.getByText('WhatsApp · +44001').count(), 0);
-        await page.route('**/connections/whatsapp/availability', (r) =>
-          r.fulfill({
-            json: { available: true, appId: 'app', configId: 'config', version: 'v25.0' },
-          }),
-        );
-        await page.route('https://connect.facebook.net/en_US/sdk.js', (r) =>
-          r.fulfill({
-            contentType: 'application/javascript',
-            body: "window.FB={init(){},login(callback){callback({authResponse:{code:'temporary'}});window.dispatchEvent(new MessageEvent('message',{origin:'https://www.facebook.com',data:JSON.stringify({type:'WA_EMBEDDED_SIGNUP',event:'FINISH',data:{waba_id:'301',phone_number_id:'302'}})}));}};",
-          }),
-        );
-        let embedded = false;
-        await page.route('**/connections/whatsapp/embedded', (r) => {
-          assert.deepEqual(r.request().postDataJSON(), {
-            code: 'temporary',
-            businessAccountId: '301',
-            phoneNumberId: '302',
-          });
-          embedded = true;
-          return r.fulfill({ json: { session: 's1' } });
-        });
-        await settings
-          .locator('.social-platforms button')
-          .filter({ hasText: /^WhatsApp/ })
-          .click();
-        await modal.getByLabel('接入方式').selectOption('login');
-        await modal.getByRole('button', { name: '使用 Meta 登录' }).click();
-        await modal.getByLabel('已授权账号').waitFor();
-        assert.ok(embedded);
-        await modal.getByRole('button', { name: '关闭', exact: true }).click();
         for (const [channel, label, fields] of [
           ['Facebook', '验证公共主页', { pageId: '5821', accessToken: 'page-test' }],
           [

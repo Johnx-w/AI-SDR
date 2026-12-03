@@ -1,4 +1,3 @@
-import { prepareSignup, startSignup, type SignupConfig } from '../services/whatsappSignup';
 import { connectionRequest } from '../services/socialConnections';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -116,11 +115,10 @@ type Asset = {
   register?: boolean;
   coexistence?: boolean;
 };
+const whatsappMethods = { meta: 'Meta Cloud API', baileys: 'Baileys 扫码（非官方）' } as const;
+type WhatsAppMethod = keyof typeof whatsappMethods;
 const providers = {
-  whatsapp: {
-    label: 'WhatsApp Business',
-    detail: '选择扫码关联设备，或验证已经开通 Cloud API 的商务号码。',
-  },
+  whatsapp: { label: 'WhatsApp Business' },
   facebook: {
     label: 'Facebook',
     detail: '登录管理公共主页的 Facebook 账号，授权 Messenger 消息权限。',
@@ -147,36 +145,17 @@ function InboxDialog({
   const [name, setName] = useState(
     state.inbox?.name ?? state.linked?.name ?? state.reauthorize?.name ?? '',
   );
-  const [manual, setManual] = useState(channel === 'whatsapp');
-  const [baileys, setBaileys] = useState(Boolean(state.linked));
+  const [manual, setManual] = useState(false);
+  const [methods, setMethods] = useState<WhatsAppMethod[]>([]);
+  const [method, setMethod] = useState<WhatsAppMethod>();
   const [link, setLink] = useState(state.linked);
+  const baileys = Boolean(link) || method === 'baileys';
   const [linkInfo, setLinkInfo] = useState<{ status: string; qr?: string; issue?: string }>();
-  const [whatsappAvailability, setWhatsAppAvailability] = useState<{
-    meta: boolean;
-    baileys: boolean;
-  }>();
   const [project, setProject] = useState(state.inbox?.projectId ?? null);
   const [mode, setMode] = useState(state.inbox?.mode ?? 'draft');
   const [override, setOverride] = useState(typeof state.inbox?.instruction === 'string');
   const [instruction, setInstruction] = useState(state.inbox?.instruction ?? '');
   const whatsappSettings = state.inbox?.transport !== undefined;
-  const [signup, setSignup] = useState<SignupConfig | null>(null);
-  const [sdkReady, setSdkReady] = useState(false);
-  useEffect(() => {
-    let active = true;
-    setSdkReady(false);
-    if (signup && !manual)
-      prepareSignup(signup)
-        .then(() => {
-          if (active) setSdkReady(true);
-        })
-        .catch((e) => {
-          if (active) setError(e.message);
-        });
-    return () => {
-      active = false;
-    };
-  }, [signup, manual]);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -195,6 +174,10 @@ function InboxDialog({
     const controller = new AbortController();
     setReady(false);
     setError('');
+    if (channel === 'whatsapp' && !ticket) {
+      setMethods([]);
+      setMethod(undefined);
+    }
     void connectionRequest(
       ticket ? 'sessions/' + encodeURIComponent(ticket) + '/assets' : channel + '/availability',
       undefined,
@@ -225,13 +208,16 @@ function InboxDialog({
           setName(target?.name ?? choices[0]?.name ?? '');
           if (!choices.length)
             throw new Error(target ? '授权结果不包含原收件箱账号。' : '此授权下没有可接入的账号。');
-        } else if (channel === 'whatsapp' && typeof data.meta === 'boolean') {
-          setWhatsAppAvailability({ meta: data.meta, baileys: data.baileys === true });
-          if (data.meta !== true && data.baileys === true && !state.reauthorize) setBaileys(true);
+        } else if (channel === 'whatsapp') {
+          const enabled = (Object.keys(whatsappMethods) as WhatsAppMethod[]).filter(
+            (key) => data[key] === true && (key === 'meta' || !state.reauthorize),
+          );
+          if (!enabled.length) throw new Error('当前环境尚未配置可用的 WhatsApp 接入方式。');
+          setMethods(enabled);
+          setMethod(enabled[0]);
         } else if (data.available !== true) {
           throw new Error('该渠道尚未配置。');
         }
-        if (!ticket && channel === 'whatsapp' && data.configId) setSignup(data);
         setReady(true);
       })
       .catch((e) => {
@@ -296,7 +282,7 @@ function InboxDialog({
         onSave(inbox);
         return;
       }
-      if (baileys) {
+      if (baileys && !ticket) {
         if (linkInfo?.status === 'connected' && link) {
           onSave(link);
           return;
@@ -323,7 +309,10 @@ function InboxDialog({
             assetId: selected,
             name: name.trim(),
             pin: new FormData(form).get('pin'),
-            ...(state.reauthorize?.transport === 'meta' && { inboxId: state.reauthorize.id }),
+            ...(state.reauthorize?.transport === 'meta' && {
+              inboxId: state.reauthorize.id,
+              inboxVersion: state.reauthorize.version,
+            }),
           },
           controller.signal,
         );
@@ -341,14 +330,9 @@ function InboxDialog({
         channel === 'linkedin' ||
         (channel === 'facebook' && manual)
       ) {
-        const embedded = channel === 'whatsapp' && !manual;
-        if (embedded && !signup) throw new Error('管理员尚未配置 Meta 登录。');
-        const fields = embedded
-          ? await startSignup(signup!, controller.signal)
-          : Object.fromEntries(new FormData(form));
         const result = await connectionRequest(
-          channel + (embedded ? '/embedded' : '/verify'),
-          fields,
+          channel + '/verify',
+          Object.fromEntries(new FormData(form)),
           controller.signal,
         );
         if (controller.signal.aborted) return;
@@ -424,8 +408,7 @@ function InboxDialog({
               key={id}
               onClick={() => {
                 setChannel(id);
-                setManual(id === 'whatsapp');
-                setBaileys(false);
+                setManual(false);
               }}
             >
               <ChannelIcon channel={id} />
@@ -488,39 +471,55 @@ function InboxDialog({
               </label>
             ) : (
               <>
-                <p>
-                  {channel === 'facebook' && manual
-                    ? '使用具有 Messenger 消息权限的公共主页令牌。'
-                    : providers[channel].detail}
-                </p>
-                {(channel === 'whatsapp' || channel === 'facebook') && (
+                {channel !== 'whatsapp' && (
+                  <p>
+                    {channel === 'facebook' && manual
+                      ? '使用具有 Messenger 消息权限的公共主页令牌。'
+                      : providers[channel].detail}
+                  </p>
+                )}
+                {channel === 'whatsapp' && !ready && !error && (
+                  <p role="status">正在检查接入方式…</p>
+                )}
+                {channel === 'whatsapp' &&
+                  ready &&
+                  method &&
+                  (methods.length > 1 ? (
+                    <label>
+                      接入方式
+                      <select
+                        disabled={busy}
+                        value={method}
+                        onChange={(e) => {
+                          setMethod(e.target.value as WhatsAppMethod);
+                          setError('');
+                        }}
+                      >
+                        {methods.map((key) => (
+                          <option key={key} value={key}>
+                            {whatsappMethods[key]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <p>{whatsappMethods[method]}</p>
+                  ))}
+                {channel === 'facebook' && (
                   <label>
                     接入方式
                     <select
                       disabled={busy}
-                      value={baileys ? 'baileys' : manual ? 'manual' : 'login'}
+                      value={manual ? 'manual' : 'login'}
                       onChange={(e) => {
                         setManual(e.target.value === 'manual');
-                        setBaileys(e.target.value === 'baileys');
                         if (ready) setError('');
                       }}
                     >
-                      {(!whatsappAvailability || signup || channel !== 'whatsapp') && (
-                        <option value="login">
-                          {channel === 'whatsapp' ? 'Meta 登录' : 'Facebook 管理员登录'}
-                        </option>
-                      )}
-                      <option value="manual">
-                        {channel === 'whatsapp' ? 'Meta Cloud API' : '主页令牌接入'}
-                      </option>
-                      {channel === 'whatsapp' && !state.reauthorize && (
-                        <option value="baileys">Baileys 扫码（非官方）</option>
-                      )}
+                      <option value="login">Facebook 管理员登录</option>
+                      <option value="manual">主页令牌接入</option>
                     </select>
                   </label>
-                )}
-                {channel === 'whatsapp' && !manual && !baileys && !signup && ready && (
-                  <p>管理员尚未配置 WhatsApp Embedded Signup。</p>
                 )}
                 {channel === 'facebook' && manual && (
                   <>
@@ -553,15 +552,12 @@ function InboxDialog({
                     </label>
                   </>
                 )}
-                {channel === 'whatsapp' && manual && (
+                {channel === 'whatsapp' && ready && method === 'meta' && (
                   <>
                     <p>
                       先在 Meta 开通 Cloud API。希望保留手机 Business App
                       时，请先确认号码已开通同号共存。
                     </p>
-                    {whatsappAvailability?.meta === false && (
-                      <p role="status">管理员尚未配置 Meta Cloud API。</p>
-                    )}
                     <label>
                       WhatsApp Business Account ID
                       <input
@@ -596,16 +592,11 @@ function InboxDialog({
                     </label>
                   </>
                 )}
-                {channel === 'whatsapp' && baileys && (
-                  <>
-                    <p>
-                      用普通 WhatsApp 或 Business App 关联设备。该通道依赖 WhatsApp
-                      Web，可能断线或需要重新扫码。
-                    </p>
-                    {whatsappAvailability?.baileys === false && (
-                      <p role="status">管理员尚未安装 Baileys 运行组件。</p>
-                    )}
-                  </>
+                {channel === 'whatsapp' && ready && method === 'baileys' && (
+                  <p>
+                    用普通 WhatsApp 或 Business App 关联设备。该通道依赖 WhatsApp
+                    Web，可能断线或需要重新扫码。
+                  </p>
                 )}
               </>
             )}
@@ -629,7 +620,7 @@ function InboxDialog({
                   : 'Meta 显示此号码仅开通 Cloud API。手机 App 同号收发需要开通共存。'}
               </p>
             )}
-            {(state.inbox || ticket || (baileys && !link)) && (
+            {(state.inbox || ticket || (ready && method === 'baileys' && !link)) && (
               <label>
                 收件箱名称
                 <input
@@ -667,7 +658,9 @@ function InboxDialog({
                         onChange={(e) => setMode(e.target.value as 'draft' | 'auto')}
                       >
                         <option value="draft">AI 写草稿</option>
-                        <option value="auto">自动回复常规问题</option>
+                        {state.inbox?.status !== 'disconnected' && (
+                          <option value="auto">自动回复常规问题</option>
+                        )}
                       </select>
                     </label>
                     {mode === 'auto' && (
@@ -730,47 +723,41 @@ function InboxDialog({
             <button type="button" className="social-button" onClick={() => dialog.current?.close()}>
               取消
             </button>
-            <button
-              className="social-button social-primary"
-              disabled={
-                busy ||
-                (link
-                  ? !['disconnected', 'connected'].includes(linkInfo?.status || '')
-                  : state.inbox
-                    ? !name.trim() || (Boolean(project) && override && !instruction.trim())
-                    : !ready ||
-                      (!!ticket && (!selected || !name.trim())) ||
-                      (!ticket &&
-                        channel === 'whatsapp' &&
-                        (baileys
-                          ? !name.trim() || whatsappAvailability?.baileys !== true
-                          : manual
-                            ? whatsappAvailability?.meta === false
-                            : !sdkReady)))
-              }
-            >
-              {busy
-                ? '处理中…'
-                : link
-                  ? linkInfo?.status === 'connected'
-                    ? '完成'
-                    : '重新连接'
-                  : state.inbox
-                    ? '保存'
-                    : ticket
-                      ? '接入账号'
-                      : channel === 'linkedin'
-                        ? '读取公司主页'
-                        : channel === 'facebook' && manual
-                          ? '验证公共主页'
-                          : channel === 'whatsapp' && baileys
-                            ? '生成扫码二维码'
-                            : channel === 'whatsapp' && !manual
-                              ? '使用 Meta 登录'
+            {(channel !== 'whatsapp' || state.inbox || link || ticket || (ready && method)) && (
+              <button
+                className="social-button social-primary"
+                disabled={
+                  busy ||
+                  (link
+                    ? !['disconnected', 'connected'].includes(linkInfo?.status || '')
+                    : state.inbox
+                      ? !name.trim() || (Boolean(project) && override && !instruction.trim())
+                      : !ready ||
+                        (!!ticket && (!selected || !name.trim())) ||
+                        (!ticket && method === 'baileys' && !name.trim()))
+                }
+              >
+                {busy
+                  ? '处理中…'
+                  : link
+                    ? linkInfo?.status === 'connected'
+                      ? '完成'
+                      : '重新连接'
+                    : state.inbox
+                      ? '保存'
+                      : ticket
+                        ? '接入账号'
+                        : channel === 'linkedin'
+                          ? '读取公司主页'
+                          : channel === 'facebook' && manual
+                            ? '验证公共主页'
+                            : channel === 'whatsapp' && baileys
+                              ? '生成扫码二维码'
                               : channel === 'whatsapp'
                                 ? '验证商务号码'
                                 : '前往 ' + providers[channel].label + ' 授权'}
-            </button>
+              </button>
+            )}
           </footer>
         </form>
       )}
@@ -810,6 +797,7 @@ export default function SocialCommunicationPrototype() {
   const [loadingWorkspace, setLoadingWorkspace] = useState(true);
   const [revision, setRevision] = useState(0);
   const [sending, setSending] = useState(false);
+  const [disconnecting, setDisconnecting] = useState<string | null>(null);
   const [detail, setDetail] = useState<{
     id: number;
     messages: Message[];
@@ -1084,6 +1072,36 @@ export default function SocialCommunicationPrototype() {
     setFeedback(dialog?.reauthorize ? '已更新授权' : dialog?.inbox ? '已保存设置' : '已添加收件箱');
   }
 
+  async function disconnectInbox(inbox: Inbox) {
+    if (
+      disconnecting ||
+      !window.confirm(`断开「${inbox.name}」的连接？会话记录会保留，重新接入前暂停收发及自动回复。`)
+    )
+      return;
+    setDisconnecting(inbox.id);
+    try {
+      const result = await connectionRequest(
+        'inboxes/' + encodeURIComponent(inbox.id) + '/disconnect',
+        {
+          version: inbox.version,
+        },
+      );
+      if (
+        !isInbox(result.inbox) ||
+        result.inbox.id !== inbox.id ||
+        result.inbox.status !== 'disconnected'
+      )
+        throw new Error('无法确认收件箱已断开，请刷新后核对。');
+      setInboxes((items) => items.map((item) => (item.id === inbox.id ? result.inbox : item)));
+      setFeedback(result.inbox.issue || '号码已断开连接');
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : '断开连接失败，请重试。');
+    } finally {
+      setDisconnecting(null);
+      setRevision((n) => n + 1);
+    }
+  }
+
   return (
     <div className="social-page">
       <div
@@ -1236,7 +1254,8 @@ export default function SocialCommunicationPrototype() {
                               : 'Meta Cloud API')}
                       {inbox.transport && ' · ' + (inbox.projectName || '未绑定项目')}
                       {inbox.projectId && ' · ' + (inbox.mode === 'auto' ? '自动回复' : 'AI 草稿')}
-                      {inbox.transport === 'meta' &&
+                      {inbox.status !== 'disconnected' &&
+                        inbox.transport === 'meta' &&
                         inbox.coexistence &&
                         (inbox.hasPhoneEcho ? ' · 已收到手机回传' : ' · 待核对手机回传')}
                       {inbox.issue && ' · ' + inbox.issue}
@@ -1245,22 +1264,25 @@ export default function SocialCommunicationPrototype() {
                   {canManage && (
                     <div className="social-number-actions">
                       {inbox.transport === 'baileys' &&
-                        inbox.status === 'authorization_required' && (
+                        (inbox.status === 'authorization_required' ||
+                          inbox.status === 'disconnected') && (
                           <button
                             className="social-button"
                             onClick={() => setDialog({ channel: 'whatsapp', linked: inbox })}
                           >
-                            扫码连接
+                            {inbox.status === 'disconnected' ? '重新连接' : '扫码连接'}
                           </button>
                         )}
-                      {inbox.transport === 'meta' && inbox.status === 'authorization_required' && (
-                        <button
-                          className="social-button"
-                          onClick={() => setDialog({ channel: 'whatsapp', reauthorize: inbox })}
-                        >
-                          重新授权
-                        </button>
-                      )}
+                      {inbox.transport === 'meta' &&
+                        (inbox.status === 'authorization_required' ||
+                          inbox.status === 'disconnected') && (
+                          <button
+                            className="social-button"
+                            onClick={() => setDialog({ channel: 'whatsapp', reauthorize: inbox })}
+                          >
+                            重新授权
+                          </button>
+                        )}
                       <button
                         className="social-button"
                         aria-label={
@@ -1280,6 +1302,16 @@ export default function SocialCommunicationPrototype() {
                           ? '重新授权'
                           : '编辑'}
                       </button>
+                      {inbox.transport && inbox.status !== 'disconnected' && (
+                        <button
+                          className="social-button"
+                          aria-label={'断开连接 ' + inbox.name}
+                          disabled={disconnecting !== null}
+                          onClick={() => void disconnectInbox(inbox)}
+                        >
+                          {disconnecting === inbox.id ? '正在断开…' : '断开连接'}
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1634,7 +1666,7 @@ export default function SocialCommunicationPrototype() {
                             </p>
                           )}
                         <div className="social-whatsapp-actions">
-                          {whatsappDraft?.body && (
+                          {activeInbox.status !== 'disconnected' && whatsappDraft?.body && (
                             <button
                               type="button"
                               className="social-button"
@@ -1652,7 +1684,8 @@ export default function SocialCommunicationPrototype() {
                               使用草稿
                             </button>
                           )}
-                          {activeInbox.projectId &&
+                          {activeInbox.status !== 'disconnected' &&
+                            activeInbox.projectId &&
                             whatsapp?.pendingId &&
                             selected.status !== 'resolved' &&
                             whatsappDraft?.state !== 'queued' &&

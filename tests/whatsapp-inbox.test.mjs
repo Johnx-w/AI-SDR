@@ -360,6 +360,91 @@ test('素材冲突和待发期间资料变化转待人工确认，自动回复�
   assert.equal(f.sent.length, 0);
 });
 
+test('断开两种收件箱后停止收发并保留会话，重新连接原收件箱，从同一 WABA 读取的另一号码仍可收信', async (t) => {
+  const f = await startWhatsAppFixture({ autoDelayMs: 2500 });
+  t.after(f.close);
+  const meta = await f.connectMeta();
+  const sibling = await f.connectMeta(unboundPhone);
+  const linked = (await f.api('whatsapp/baileys', { body: { name: '扫码售后' } })).inbox;
+  await f.completeLink(linked.id);
+  await f.saveFaq(faqId(1), '周一 09:00–17:00');
+  const project = await f.addProject('售后', '', [faqId(1)]);
+  await f.saveNumber(linked.id, { projectId: project.id, mode: 'auto' });
+  await f.metaEvent(meta.id, 'meta-before-unlink', hours);
+  f.linkedEvent('baileys-before-unlink', hours);
+  await eventually(async () => (await f.threads()).length === 2);
+  const [beforeMeta] = await f.threads('scope=' + meta.id);
+  const [beforeLinked] = await f.threads('scope=' + linked.id);
+  await eventually(
+    async () => (await f.detail(beforeLinked.id)).whatsapp.draft?.state === 'scheduled',
+  );
+  const account = (await f.inboxes()).find((row) => row.id === linked.id);
+  const disconnect = (id, version, user = 'owner') =>
+    f.request(social + 'inboxes/' + id + '/disconnect', {
+      user,
+      body: { version },
+    });
+  assert.equal((await disconnect(linked.id, account.version, 'helper')).status, 403);
+  assert.equal((await disconnect(linked.id, account.version - 1)).status, 409);
+  assert.equal((await disconnect(linked.id, account.version)).status, 200);
+  assert.equal((await disconnect(linked.id, account.version)).status, 200);
+  assert.equal((await disconnect(meta.id, meta.version)).status, 200);
+  assert.equal(f.sockets[0].socket.loggedOut, true);
+  const cloudOpsBefore = f.graphCalls.length;
+  f.advance(5000);
+  await f.metaEvent(meta.id, 'meta-while-unlinked', '断开后云端来信');
+  await f.metaEvent(sibling.id, 'meta-sibling', '同 WABA 另一号码的来信');
+  f.linkedEvent('baileys-while-unlinked', '断开后扫码来信');
+  assert.equal(f.graphCalls.length, cloudOpsBefore);
+  const result = (await f.inboxes()).filter((row) => [linked.id, meta.id].includes(row.id));
+  assert.ok(result.every((row) => row.status === 'disconnected' && row.mode === 'draft'));
+  for (const thread of [beforeLinked, beforeMeta]) {
+    const history = await f.detail(thread.id);
+    assert.deepEqual(
+      history.messages.map((item) => item.text),
+      [hours],
+    );
+    assert.equal(history.whatsapp.canSend, false);
+    assert.equal(
+      (
+        await f.request(social + 'threads/' + thread.id + '/reply', {
+          body: {
+            message: '尝试在断开后发送',
+            clientId: 'disconnect-' + thread.id,
+            replyTo: history.whatsapp.pendingId,
+          },
+        })
+      ).status,
+      409,
+    );
+  }
+  assert.equal(
+    (await f.threads('scope=' + sibling.id))[0].messages[0].text,
+    '同 WABA 另一号码的来信',
+  );
+  assert.equal(f.sent.length, 0);
+  const db = new DatabaseSync(join(f.path, 'outreach.sqlite'), { readOnly: true });
+  assert.equal(db.prepare('SELECT secret FROM wa_numbers WHERE id=?').get(meta.id).secret, '');
+  assert.equal(
+    db.prepare('SELECT count(*) n FROM wa_baileys_auth WHERE phone=?').get(linked.id).n,
+    0,
+  );
+  db.close();
+
+  const restored = await f.connectMeta(
+    meta.id,
+    result.find((row) => row.id === meta.id),
+  );
+  assert.equal(restored.status, 'connected');
+  await f.api('whatsapp/baileys/' + linked.id, { body: {} });
+  await f.completeLink(linked.id);
+  await f.metaEvent(meta.id, 'meta-reconnected', '云端恢复后收到');
+  f.linkedEvent('baileys-reconnected', '扫码恢复后收到');
+  await eventually(async () => (await f.detail(beforeLinked.id)).messages.length === 2);
+  assert.equal((await f.detail(beforeMeta.id)).messages.at(-1).text, '云端恢复后收到');
+  assert.equal((await f.detail(beforeLinked.id)).messages.at(-1).text, '扫码恢复后收到');
+});
+
 test('按项目、权限和关键字在 SQLite 过滤后分页，代表规模下检查 HTTP 读路径', async (t) => {
   const fixture = await startWhatsAppFixture();
   const store = new WhatsAppStore(join(fixture.path, 'outreach.sqlite'));

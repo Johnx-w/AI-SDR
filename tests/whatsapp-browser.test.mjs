@@ -62,7 +62,40 @@ test(
         .click();
       return desktop.getByRole('dialog');
     }
+    await desktop.setViewportSize({ width: 547, height: 713 });
+    const available = Promise.withResolvers();
+    await desktop.route('**/whatsapp/availability', async (route) => {
+      await available.promise;
+      await route.fulfill({ json: { available: true, meta: false, baileys: true } });
+    });
+    let loadingDialog;
+    try {
+      loadingDialog = await add();
+      await loadingDialog.getByText('正在检查接入方式…').waitFor();
+      assert.equal(await loadingDialog.getByLabel('接入方式').count(), 0);
+      assert.equal(await loadingDialog.getByLabel('电话号码 ID').count(), 0);
+      assert.equal(await loadingDialog.getByLabel('收件箱名称').count(), 0);
+    } finally {
+      available.resolve();
+    }
+    await loadingDialog.getByLabel('收件箱名称').waitFor();
+    assert.equal(await loadingDialog.getByLabel('接入方式').count(), 0);
+    assert.equal(await loadingDialog.getByLabel('电话号码 ID').count(), 0);
+    assert.equal(await loadingDialog.getByText('Meta Cloud API', { exact: true }).count(), 0);
+    assert.ok(await loadingDialog.getByText('Baileys 扫码（非官方）', { exact: true }).isVisible());
+    if (process.env.WHATSAPP_CHECK_IMAGES)
+      await desktop.screenshot({
+        path: join(process.env.WHATSAPP_CHECK_IMAGES, 'baileys-only.png'),
+      });
+    await loadingDialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await desktop.unroute('**/whatsapp/availability');
+    await desktop.setViewportSize({ width: 1440, height: 900 });
     let dialog = await add();
+    await dialog.getByLabel('接入方式').selectOption('baileys');
+    assert.equal(await dialog.getByLabel('电话号码 ID').count(), 0);
+    await dialog.getByLabel('接入方式').selectOption('meta');
+    await dialog.getByLabel('电话号码 ID').waitFor();
+    assert.equal(await dialog.getByLabel('收件箱名称').count(), 0);
     await dialog.getByLabel('接入方式').selectOption('baileys');
     await dialog.getByLabel('收件箱名称').fill('手机售后');
     await dialog.getByRole('button', { name: '生成扫码二维码' }).click();
@@ -142,5 +175,18 @@ test(
     );
     assert.deepEqual(pageErrors, []);
     await eventually(() => f.sent.length === 1);
+    await desktop.getByRole('button', { name: '渠道设置' }).click();
+    const linkedRow = settings.locator('.social-settings-row').filter({ hasText: '手机售后' });
+    desktop.once('dialog', (confirm) => confirm.accept());
+    await linkedRow.getByRole('button', { name: '断开连接 手机售后' }).click();
+    await linkedRow.getByText(/号码已断开连接/).waitFor();
+    assert.equal(await linkedRow.getByRole('button', { name: /断开连接/ }).count(), 0);
+    if (process.env.WHATSAPP_CHECK_IMAGES)
+      await desktop.screenshot({
+        path: join(process.env.WHATSAPP_CHECK_IMAGES, 'disconnected.png'),
+      });
+    await linkedRow.getByRole('button', { name: '重新连接' }).click();
+    await desktop.getByRole('dialog').getByRole('button', { name: '重新连接' }).click();
+    await desktop.getByRole('img', { name: 'WhatsApp 关联设备二维码' }).waitFor();
   },
 );

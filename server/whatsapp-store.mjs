@@ -50,7 +50,8 @@ export class WhatsAppStore {
         transport TEXT NOT NULL DEFAULT 'meta',
         mode TEXT NOT NULL DEFAULT 'draft', instruction TEXT, version INTEGER NOT NULL DEFAULT 1,
         auto_since INTEGER NOT NULL DEFAULT 0, echo_at INTEGER NOT NULL DEFAULT 0,
-        delayed_at INTEGER NOT NULL DEFAULT 0, issue TEXT NOT NULL DEFAULT ''
+        delayed_at INTEGER NOT NULL DEFAULT 0, issue TEXT NOT NULL DEFAULT '',
+        disconnected INTEGER NOT NULL DEFAULT 0
       );
       CREATE UNIQUE INDEX IF NOT EXISTS wa_numbers_display ON wa_numbers(display) WHERE display<>'';
       CREATE INDEX IF NOT EXISTS wa_numbers_project ON wa_numbers(project,id);
@@ -91,6 +92,15 @@ export class WhatsAppStore {
         key TEXT NOT NULL, cipher TEXT NOT NULL, PRIMARY KEY (phone,category,key)
       ) WITHOUT ROWID;
     `);
+    this.atomic(() => {
+      if (
+        !this.db
+          .prepare('PRAGMA table_info(wa_numbers)')
+          .all()
+          .some((c) => c.name === 'disconnected')
+      )
+        this.db.exec('ALTER TABLE wa_numbers ADD COLUMN disconnected INTEGER NOT NULL DEFAULT 0');
+    });
   }
 
   atomic(action) {
@@ -215,7 +225,11 @@ export class WhatsAppStore {
       name: row.name,
       account: row.display || '待扫码',
       channel: 'whatsapp',
-      status: row.issue ? 'authorization_required' : 'connected',
+      status: row.disconnected
+        ? 'disconnected'
+        : row.issue
+          ? 'authorization_required'
+          : 'connected',
       issue: row.issue,
       projectId: row.project,
       projectName: row.project_name || '',
@@ -239,6 +253,7 @@ export class WhatsAppStore {
     return this.atomic(() => {
       const row = this.number(id);
       if (row.version !== input.version) throw whatsappError(409, '号码配置已更新，请重新读取');
+      if (row.disconnected && mode === 'auto') throw whatsappError(409, '请重新连接后开启自动回复');
       if (
         row.mode === 'auto' &&
         mode === 'draft' &&
@@ -298,7 +313,7 @@ export class WhatsAppStore {
     const args = user.admin ? [] : [user.name];
     const numbers = this.db
       .prepare(
-        `SELECT n.id,n.name,n.display,n.issue,n.coexistence,n.echo_at,
+        `SELECT n.id,n.name,n.display,n.issue,n.coexistence,n.echo_at,n.disconnected,
       n.mode,n.version,n.project,n.transport,${settings && user.admin ? 'n.instruction,' : ''}p.name AS project_name
       FROM wa_numbers n LEFT JOIN wa_projects p ON p.id=n.project WHERE ${permission}
       ORDER BY n.name,n.id`,
@@ -519,6 +534,7 @@ export class WhatsAppStore {
         id,
       );
     if (!pending) this.db.prepare('DELETE FROM wa_drafts WHERE thread=?').run(id);
-    else if (changed && account.project !== null) this.enqueue(this.thread(id), pending, now, auto);
+    else if (changed && account.project !== null && !account.disconnected)
+      this.enqueue(this.thread(id), pending, now, auto);
   }
 }

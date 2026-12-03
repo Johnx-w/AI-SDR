@@ -65,7 +65,9 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
         ev,
         user: { id: linkedNumber + ':1@s.whatsapp.net' },
         end() {},
-        async logout() {},
+        async logout() {
+          socket.loggedOut = true;
+        },
         async sendMessage(address, body, { messageId }) {
           sent.push({
             transport: 'baileys',
@@ -281,13 +283,17 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
       messages: [packet(id, body, outgoing, time, address)],
     });
   }
-  async function connectMeta(phone = metaPhone) {
+  async function connectMeta(phone = metaPhone, previous) {
     const { session } = await api('whatsapp/verify', {
       body: { businessAccountId: waba, phoneNumberId: phone, accessToken: 'fixture-token' },
     });
     return (
       await api('sessions/' + session + '/bind', {
-        body: { assetId: phone, name: providerName[phone] },
+        body: {
+          assetId: phone,
+          name: providerName[phone],
+          ...(previous && { inboxId: previous.id, inboxVersion: previous.version }),
+        },
       })
     ).inbox;
   }

@@ -172,6 +172,7 @@ export class WhatsAppLinkedDevice {
     if (this.closed) throw whatsappError(503, '收件箱正在关闭');
     const row = this.store.number(id);
     if (row?.transport !== 'baileys') throw whatsappError(404, '没有找到此扫码号码');
+    if (row.disconnected) throw whatsappError(409, '号码已断开连接');
     if (this.sessions.has(id)) return this.status(id);
     const session = { status: 'connecting', attempt };
     this.sessions.set(id, session);
@@ -341,7 +342,10 @@ export class WhatsAppLinkedDevice {
   recover() {
     if (!this.available) return;
     const rows = this.store.db
-      .prepare(`SELECT phone FROM wa_baileys_auth WHERE category='creds' AND key='main'`)
+      .prepare(
+        `SELECT a.phone FROM wa_baileys_auth a JOIN wa_numbers n ON n.id=a.phone
+        WHERE a.category='creds' AND a.key='main' AND n.disconnected=0`,
+      )
       .all();
     for (const { phone } of rows) void this.connect(phone).catch(() => {});
   }
@@ -350,6 +354,29 @@ export class WhatsAppLinkedDevice {
     if (this.sessions.get(id)?.status === 'connected') return '';
     if (!this.available) return 'Baileys 运行环境未配置';
     return this.store.number(id)?.issue || '扫码通道尚未连接';
+  }
+
+  async disconnect(id) {
+    const session = this.sessions.get(id);
+    this.sessions.delete(id);
+    clearTimeout(session?.timer);
+    const socket = session?.socket;
+    if (!socket) return false;
+    let timeout;
+    try {
+      if (session.status !== 'connected') return false;
+      return await Promise.race([
+        socket.logout().then(() => true),
+        new Promise((resolve) => {
+          timeout = setTimeout(() => resolve(false), 5000);
+        }),
+      ]);
+    } catch {
+      return false;
+    } finally {
+      socket.end();
+      clearTimeout(timeout);
+    }
   }
 
   prepare(id, address) {

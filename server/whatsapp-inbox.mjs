@@ -87,12 +87,14 @@ export class WhatsAppInbox {
         this.db &&
         this.db.isOpen &&
         this.store.atomic(() => {
+          if (this.store.number(id)?.disconnected) return;
           for (const event of messages) this.ingest(id, event, event.outgoing, live);
         }),
       onReceipt: (id, provider, status) =>
         this.store.atomic(() => this.receipt(id, provider, status)),
     });
     this.verifications = new Map();
+    this.disconnecting = new Set();
     this.db
       .prepare(
         `UPDATE wa_messages SET status='unknown',error='服务重启，发送结果待确认'
@@ -170,11 +172,14 @@ export class WhatsAppInbox {
     const session = this.verification(id, user);
     const asset = session.asset,
       name = text(input?.name, 60, true);
+    const version = this.store.number(asset.id)?.version;
     if (input.assetId !== asset.id || (input.inboxId != null && input.inboxId !== asset.id))
       throw whatsappError(400, '请选择本次已验证的号码');
     const verifyNew = () => {
       const match = this.db.prepare('SELECT id FROM wa_numbers WHERE display=?').get(asset.display);
       const existing = this.store.number(asset.id);
+      if (existing?.version !== version || (existing && input.inboxVersion !== version))
+        throw whatsappError(409, '号码连接状态已更新，请重新打开渠道设置');
       if (
         (match && match.id !== asset.id) ||
         (existing &&
@@ -195,7 +200,7 @@ export class WhatsAppInbox {
           .prepare(
             `INSERT INTO wa_numbers(id,waba,display,name,secret,coexistence)
           VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,secret=excluded.secret,
-          coexistence=excluded.coexistence,issue='',echo_at=0,auto_since=?,version=version+1`,
+          coexistence=excluded.coexistence,disconnected=0,issue='',echo_at=0,auto_since=?,version=version+1`,
           )
           .run(
             asset.id,
@@ -207,6 +212,7 @@ export class WhatsAppInbox {
             this.now(),
           );
         this.verifications.delete(id);
+        this.db.prepare('UPDATE wa_threads SET version=version+1 WHERE phone=?').run(asset.id);
         const row = this.store.number(asset.id);
         return this.store.publicNumber(
           { ...row, project_name: this.store.project(row.project)?.name },
@@ -233,6 +239,70 @@ export class WhatsAppInbox {
     return this.store.publicNumber(this.store.number(id), true);
   }
 
+  async connectLinkedNumber(id) {
+    if (this.disconnecting.has(id)) throw whatsappError(409, '号码正在断开连接，请稍后重试');
+    if (!this.links.available) throw whatsappError(503, 'Baileys 运行环境未配置');
+    this.db
+      .prepare(
+        `UPDATE wa_numbers SET disconnected=0,issue='等待扫码',version=version+1
+      WHERE id=? AND disconnected=1`,
+      )
+      .run(id);
+    return this.links.connect(id);
+  }
+
+  async disconnectNumber(id, version) {
+    const current = this.store.number(id);
+    if (!current) throw whatsappError(404, '号码不存在');
+    if (this.disconnecting.has(id)) throw whatsappError(409, '号码正在断开连接');
+    const saved = () => {
+      const row = this.store.number(id);
+      return {
+        inbox: this.store.publicNumber(
+          { ...row, project_name: this.store.project(row.project)?.name },
+          true,
+        ),
+      };
+    };
+    if (current.disconnected) return saved();
+    if (version !== current.version) throw whatsappError(409, '号码配置已更新，请重新读取');
+    this.disconnecting.add(id);
+    try {
+      const hadDevice = this.store.atomic(() => {
+        const auth = this.db
+          .prepare(
+            `SELECT 1 FROM wa_baileys_auth WHERE phone=? AND category='creds' AND key='main'`,
+          )
+          .get(id);
+        const changed = this.db
+          .prepare(
+            `UPDATE wa_numbers SET disconnected=1,secret='',mode='draft',
+          issue='号码已断开连接',echo_at=0,version=version+1 WHERE id=? AND version=?`,
+          )
+          .run(id, version);
+        if (!changed.changes) throw whatsappError(409, '号码配置已更新，请重新读取');
+        this.db.prepare('DELETE FROM wa_baileys_auth WHERE phone=?').run(id);
+        this.db
+          .prepare(
+            `UPDATE wa_drafts SET allow_auto=0,revision=revision+1,
+          state=CASE state WHEN 'scheduled' THEN 'ready' WHEN 'queued' THEN 'review' ELSE state END,
+          reason=CASE state WHEN 'queued' THEN '号码已断开连接' ELSE reason END
+          WHERE thread IN (SELECT id FROM wa_threads WHERE phone=?)`,
+          )
+          .run(id);
+        this.db.prepare('UPDATE wa_threads SET version=version+1 WHERE phone=?').run(id);
+        return Boolean(auth);
+      });
+      if (current.transport === 'baileys' && !(await this.links.disconnect(id)) && hadDevice)
+        this.db
+          .prepare('UPDATE wa_numbers SET issue=? WHERE id=?')
+          .run('号码已断开连接，请在手机的「已关联设备」中解除旧关联', id);
+      return saved();
+    } finally {
+      this.disconnecting.delete(id);
+    }
+  }
+
   receive(payload) {
     if (payload?.object !== 'whatsapp_business_account')
       throw whatsappError(400, 'Webhook 类型无效');
@@ -246,7 +316,7 @@ export class WhatsAppInbox {
             this.db
               .prepare(
                 `UPDATE wa_numbers SET issue=?,echo_at=0,version=version+1
-              WHERE transport='meta' AND waba=? AND (? IS NULL OR id=?)`,
+              WHERE transport='meta' AND disconnected=0 AND waba=? AND (? IS NULL OR id=?)`,
               )
               .run(
                 'Meta 号码连接发生变化，请重新核对授权',
@@ -259,7 +329,7 @@ export class WhatsAppInbox {
           const number = graphId(phone) && this.store.number(phone);
           if (!number || number.waba !== entry.id) continue;
           if (change.field === 'messages') {
-            for (const raw of array(value.messages)) {
+            for (const raw of number.disconnected ? [] : array(value.messages)) {
               const event = whatsappEvent(value, raw, false);
               if (event) this.ingest(phone, event, false, true);
             }
@@ -268,7 +338,7 @@ export class WhatsAppInbox {
                 this.receipt(phone, status.id, status.status, status.biz_opaque_callback_data);
             }
           }
-          if (change.field === 'smb_message_echoes' && number.coexistence) {
+          if (change.field === 'smb_message_echoes' && number.coexistence && !number.disconnected) {
             for (const raw of array(value.message_echoes)) {
               const event = whatsappEvent(value, raw, true);
               if (event) this.ingest(phone, event, true, true);
@@ -390,8 +460,9 @@ export class WhatsAppInbox {
   retryDraft(id, user) {
     return this.store.atomic(() => {
       const row = this.store.authorizedThread(id, user);
-      if (this.store.number(row.phone).project === null)
-        throw whatsappError(409, '请在渠道设置为号码绑定项目');
+      const number = this.store.number(row.phone);
+      if (number.disconnected) throw whatsappError(409, '号码已断开连接');
+      if (number.project === null) throw whatsappError(409, '请在渠道设置为号码绑定项目');
       if (!row.pending_id || row.status === 'resolved')
         throw whatsappError(409, '没有需要起草的来信');
       const previous = this.store.draft(id);
@@ -546,13 +617,14 @@ export class WhatsAppInbox {
       }
       if (issue?.authorization)
         this.db
-          .prepare('UPDATE wa_numbers SET issue=?,echo_at=0 WHERE id=?')
+          .prepare('UPDATE wa_numbers SET issue=?,echo_at=0 WHERE id=? AND disconnected=0')
           .run(issue.message, current.phone);
       return present(this.store.message(reservation.id));
     });
   }
 
   sendable(thread, number) {
+    if (number.disconnected) throw whatsappError(409, '号码已断开连接');
     const issue =
       number.transport === 'baileys'
         ? this.links.numberIssue(number.id)
@@ -570,6 +642,7 @@ export class WhatsAppInbox {
   }
 
   basis(thread, number) {
+    if (number.disconnected) return;
     const project = this.store.project(number.project);
     if (!project || !thread.pending_id) return;
     const messages = this.store.unanswered(thread.id).reverse();
