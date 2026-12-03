@@ -90,16 +90,46 @@ test(
       available.resolve();
     }
     await loadingDialog.getByLabel('收件箱名称').waitFor();
-    assert.equal(await loadingDialog.getByLabel('接入方式').count(), 0);
+    const methods = loadingDialog.getByLabel('接入方式');
+    assert.deepEqual(
+      await methods
+        .locator('option')
+        .evaluateAll((options) => options.map((option) => option.value)),
+      ['meta', 'baileys'],
+    );
+    assert.equal(await methods.inputValue(), 'baileys');
     assert.equal(await loadingDialog.getByLabel('电话号码 ID').count(), 0);
-    assert.equal(await loadingDialog.getByText('Meta Cloud API', { exact: true }).count(), 0);
-    assert.ok(await loadingDialog.getByText('Baileys 扫码（非官方）', { exact: true }).isVisible());
+    await methods.selectOption('meta');
+    assert.ok(await loadingDialog.getByText('管理员尚未配置 Meta Cloud API。').isVisible());
+    assert.ok(await loadingDialog.getByLabel('电话号码 ID').isDisabled());
+    assert.ok(await loadingDialog.getByRole('button', { name: '验证商务号码' }).isDisabled());
+    assert.equal(await loadingDialog.getByLabel('收件箱名称').count(), 0);
     if (process.env.WHATSAPP_CHECK_IMAGES)
       await desktop.screenshot({
-        path: join(process.env.WHATSAPP_CHECK_IMAGES, 'baileys-only.png'),
+        path: join(process.env.WHATSAPP_CHECK_IMAGES, 'meta-unconfigured.png'),
       });
+    await methods.selectOption('baileys');
+    await loadingDialog.getByLabel('收件箱名称').fill('核对扫码入口');
+    assert.ok(await loadingDialog.getByRole('button', { name: '生成扫码二维码' }).isEnabled());
     await loadingDialog.getByRole('button', { name: '关闭', exact: true }).click();
     await desktop.unroute('**/whatsapp/availability');
+
+    await desktop.route('**/whatsapp/availability', (route) =>
+      route.fulfill({ status: 503, json: { error: 'WhatsApp 收件箱尚未配置，请联系管理员' } }),
+    );
+    const unavailableDialog = await add();
+    await unavailableDialog.getByRole('button', { name: '重试' }).waitFor();
+    assert.equal(await unavailableDialog.getByLabel('接入方式').locator('option').count(), 2);
+    assert.equal(await unavailableDialog.getByLabel('电话号码 ID').count(), 0);
+    assert.equal(
+      await unavailableDialog.getByRole('button', { name: '生成扫码二维码' }).count(),
+      0,
+    );
+    await desktop.unroute('**/whatsapp/availability');
+    await unavailableDialog.getByRole('button', { name: '重试' }).click();
+    await unavailableDialog.getByLabel('电话号码 ID').waitFor();
+    await unavailableDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
     await desktop.setViewportSize({ width: 1440, height: 900 });
     let dialog = await add();
     await dialog.getByLabel('接入方式').selectOption('baileys');
