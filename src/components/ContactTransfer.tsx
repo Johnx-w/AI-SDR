@@ -201,14 +201,17 @@ export function ContactTransfer({
             </label>
             {!modeSelected && (
               <div className="directory-fields directory-export-fields">
-                <SearchableLocation
-                  id="contact-export-country"
-                  label="导出国家"
-                  options={countryFilters}
-                  value={market}
-                  onChange={setMarket}
-                  menuBoundary={body}
-                />
+                <div className="directory-export-country">
+                  <label htmlFor="contact-export-country">导出国家</label>
+                  <SearchableLocation
+                    id="contact-export-country"
+                    label="导出国家"
+                    options={countryFilters}
+                    value={market}
+                    onChange={setMarket}
+                    menuBoundary={body}
+                  />
+                </div>
                 <label>
                   最多导出家数
                   <input
@@ -222,19 +225,12 @@ export function ContactTransfer({
                 </label>
               </div>
             )}
-            <button className="btn primary" type="submit" disabled={busy}>
-              <ArrowDownToLine size={16} />
-              {busy ? '正在导出…' : '下载 UTF-8 JSON'}
-            </button>
-            <p className="muted">
-              把下载的 JSON 和下面的查找指令交给 AI。拿到返回文件后，从「回填联系人」上传。
-            </p>
-            <details className="directory-archive">
-              <summary>查找指令、字段说明与回填写法</summary>
-              <label>
-                可复制的查找指令
-                <textarea rows={6} readOnly value={contactHandoff} />
-              </label>
+            <div className="directory-export-actions">
+              <button className="btn primary" type="submit" disabled={busy}>
+                <ArrowDownToLine size={16} />
+                {busy ? '正在导出…' : '下载 UTF-8 JSON'}
+              </button>
+
               <button
                 type="button"
                 className="btn secondary"
@@ -249,6 +245,25 @@ export function ContactTransfer({
               >
                 <ClipboardCopy size={15} /> 复制查找指令
               </button>
+            </div>
+            {error && (
+              <p className="directory-error" role="alert">
+                {error}
+              </p>
+            )}
+            {message && (
+              <p className="muted" role="status">
+                {message}
+              </p>
+            )}
+            <p className="muted">
+              将 JSON 文件和查找指令一起交给 AI，再从客户库右上角的「回填联系人」上传返回文件。
+            </p>
+            <div className="directory-export-help">
+              <details>
+                <summary>查看查找指令</summary>
+                <textarea aria-label="查找指令" rows={7} readOnly value={contactHandoff} />
+              </details>
               <details>
                 <summary>返回字段说明</summary>
                 <pre>{JSON.stringify(contactReturnSchema, null, 2)}</pre>
@@ -257,7 +272,7 @@ export function ContactTransfer({
                 <summary>返回文件示例</summary>
                 <pre>{JSON.stringify(contactReturnExample(), null, 2)}</pre>
               </details>
-            </details>
+            </div>
           </form>
         ) : (
           <>
@@ -347,12 +362,12 @@ export function ContactTransfer({
             )}
           </>
         )}
-        {error && (
+        {mode === 'import' && error && (
           <p className="directory-error" role="alert">
             {error}
           </p>
         )}
-        {message && (
+        {mode === 'import' && message && (
           <p className="muted" role="status">
             {message}
           </p>

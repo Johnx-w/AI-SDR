@@ -3,7 +3,7 @@ import { SearchableLocation } from '../components/SearchableLocation';
 import { lazy, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  ArrowDownToLine,
+  ArrowUpFromLine,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
@@ -16,6 +16,7 @@ import { useWorkspace } from '../app/WorkspaceProvider';
 import { Badge, Empty, Modal } from '../components/ui';
 import { CompanyLogo } from '../components/CompanyLogo';
 import { ContactDirectoryPanel } from '../components/ContactDirectoryPanel';
+import { ContactActionMenu } from '../components/ContactActionMenu';
 import { ContactTransfer } from '../components/ContactTransfer';
 import { CustomerProfile } from '../components/CustomerProfile';
 import { SupplementPanel } from '../components/SupplementPanel';
@@ -285,14 +286,24 @@ export function LeadLibrary({
   return (
     <>
       <PageHeading eyebrow="CUSTOMER LIBRARY" title="客户库">
-        <button
-          className="btn secondary"
-          disabled={!filteredTotal || exporting}
-          onClick={() => void download()}
-        >
-          <ArrowDownToLine size={16} />
-          {exporting ? '正在导出' : '导出客户'}
-        </button>
+        <div className="library-transfer-actions">
+          <ContactActionMenu
+            label={exporting ? '正在导出' : '导出客户'}
+            disabled={exporting}
+            actions={[
+              { label: '导出客户 CSV', run: download, disabled: !filteredTotal },
+              { label: '导出给 AI', run: () => setTransfer('export') },
+            ]}
+          />
+          <button
+            className="btn secondary library-contact-import"
+            type="button"
+            onClick={() => setTransfer('import')}
+          >
+            <ArrowUpFromLine size={16} />
+            回填联系人
+          </button>
+        </div>
         <button
           className="btn primary"
           disabled={loading || remote?.sync.refreshing}
@@ -348,23 +359,11 @@ export function LeadLibrary({
               }}
             />
           </div>
-          <div className="library-contact-actions">
-            {contactSelection.length > 0 && (
-              <button
-                className="btn secondary"
-                type="button"
-                onClick={() => setContactSelection([])}
-              >
-                清除已选 {contactSelection.length} 家
-              </button>
-            )}
-            <button className="btn secondary" type="button" onClick={() => setTransfer('export')}>
-              导出给 AI
+          {contactSelection.length > 0 && (
+            <button className="btn secondary" type="button" onClick={() => setContactSelection([])}>
+              清除已选 {contactSelection.length} 家
             </button>
-            <button className="btn secondary" type="button" onClick={() => setTransfer('import')}>
-              回填联系人
-            </button>
-          </div>
+          )}
         </div>
         <div className="library-filters">
           <SearchableLocation

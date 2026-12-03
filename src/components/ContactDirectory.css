@@ -39,8 +39,7 @@
 }
 .directory-owner,
 .directory-editor,
-.directory-archive,
-.directory-empty,
+.directory-transfer .directory-archive,
 .directory-changes li {
   min-width: 0;
   padding: 12px 14px;
@@ -84,8 +83,52 @@
   overflow-wrap: anywhere;
 }
 .directory-archive summary,
+.directory-review summary,
+.directory-export-help summary,
 .directory-source summary {
   cursor: pointer;
+}
+.contact-directory {
+  gap: 18px;
+}
+.directory-result p {
+  margin: 0;
+}
+.directory-review {
+  color: var(--color-text-muted);
+  font-size: 13px;
+  margin-top: 6px;
+}
+.directory-review summary {
+  list-style: none;
+}
+.directory-review .text-link {
+  margin-left: 12px;
+}
+.directory-review p {
+  margin-top: 6px;
+}
+.directory-result > details.directory-archive {
+  margin-top: 12px;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.directory-result > details.directory-archive > summary {
+  color: var(--color-primary-text);
+  padding-block: 5px;
+}
+.directory-history {
+  border-top: 1px solid var(--color-border);
+  padding-top: 18px;
+  min-width: 0;
+}
+.directory-history h3 {
+  color: var(--color-text-muted);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.directory-history > details > summary {
+  padding-block: 6px;
 }
 .directory-archive[open] > summary {
   margin-bottom: 9px;
@@ -163,14 +206,59 @@
   display: flex;
   flex-direction: column;
   max-width: 720px;
+  height: 584px;
   max-height: 90dvh;
   overflow: hidden;
 }
 .directory-transfer--export {
   min-height: 0;
+  max-height: none;
+  flex: 1;
+  padding: 24px 28px;
+  align-content: start;
+}
+.directory-transfer--export .directory-editor {
+  border: 0;
+  padding: 0;
+  gap: 20px;
+}
+.directory-transfer--export label,
+.directory-export-country {
+  display: grid;
+  gap: 8px;
+}
+.directory-transfer--export select:not([class]),
+.directory-export-fields input[type='number'] {
+  min-height: 38px;
+  padding-inline: 10px;
+}
+.directory-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+.directory-export-help details {
+  border-top: 1px solid var(--color-border);
+}
+.directory-export-help summary {
+  padding: 15px 0;
+  font-weight: 500;
+}
+.directory-export-help pre,
+.directory-export-help textarea {
+  white-space: pre-wrap;
+  line-height: 1.7;
+  margin: 0 0 18px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
 }
 .directory-export-fields {
   grid-template-columns: minmax(0, 1fr) 120px;
+  row-gap: 18px;
+}
+.directory-export-country .location-select .geo__control {
+  min-height: 38px;
 }
 .directory-export-fields .geo__menu {
   min-width: 0;
@@ -188,13 +276,49 @@
 .directory-change-heading span {
   color: var(--color-text-muted);
 }
-.library-contact-actions {
-  display: flex;
+.library-transfer-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
 }
-.library-toolbar:has(.library-contact-actions) {
+.library-transfer-actions .library-contact-import {
+  padding-inline: 4px;
+}
+.contact-action-menu {
+  position: relative;
+}
+.contact-action-options {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 10;
+  min-width: 160px;
+  padding: 5px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  box-shadow: 0 6px 20px var(--color-shadow);
+}
+.library-transfer-actions .contact-action-options {
+  right: auto;
+  left: 0;
+}
+.contact-action-options button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 11px 12px;
+  color: var(--color-text);
+  border-radius: 6px;
+  font-size: 14px;
+}
+.contact-action-options button:is(:hover, :focus-visible):enabled {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+}
+.library-toolbar {
   flex-wrap: wrap;
 }
 .library-contact-checkbox {
@@ -209,8 +333,19 @@
   font-size: 13px;
 }
 @media (max-width: 620px) {
-  .library-contact-actions .btn {
-    min-height: 38px;
+  .modal.wide[open]:has(> .directory-transfer--export) {
+    height: 664px;
+  }
+  .contact-directory > .directory-toolbar > div {
+    justify-content: space-between;
+    width: 100%;
+  }
+  .contact-directory > .directory-toolbar .btn,
+  .directory-export-actions .btn {
+    padding-inline: 10px;
+  }
+  .directory-transfer.directory-transfer--export {
+    padding: 18px;
   }
   .directory-fields {
     grid-template-columns: minmax(0, 1fr);
@@ -220,7 +355,7 @@
   }
   .directory-owner,
   .directory-editor,
-  .directory-archive {
+  .directory-transfer .directory-archive {
     padding: 9px;
   }
   .directory-actions {

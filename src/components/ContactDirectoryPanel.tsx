@@ -9,6 +9,7 @@ import {
   type Directory,
 } from '../services/contactDirectory';
 import type { Prospect } from '../services/leadLibrary';
+import { ContactActionMenu } from './ContactActionMenu';
 import { ContactPanel } from './ContactPanel';
 import './ContactDirectory.css';
 
@@ -286,14 +287,7 @@ export function ContactDirectoryPanel({
     setError('');
     setNotice('');
     try {
-      const next = await contactDirectory.review(lead.id);
-      setDirectory(next);
-      const total = next.review?.entries.length || 0;
-      const accepted = next.review?.entries.filter((entry) => !entry.exclusion).length || 0;
-      const online = next.review?.pages.some((page) => page.live);
-      setNotice(
-        `${online ? '官网复核完成' : '官网暂时无法读取，已使用留存快照复核'}。核对 ${total} 条渠道，${accepted} 条符合开发条件。`,
-      );
+      setDirectory(await contactDirectory.review(lead.id));
     } catch (error) {
       setError((error as Error).message);
     } finally {
@@ -338,7 +332,22 @@ export function ContactDirectoryPanel({
     (owner) => !owner.channels.length || owner.channels.some((channel) => channel.exclusion),
   );
   const archived = directory?.archived_owners || [];
-  const reviewEntries = directory?.review?.entries.filter((entry) => entry.exclusion) || [];
+  const reviewed = directory?.former_website === undefined ? directory?.review : null;
+  const reviewEntries = reviewed?.entries.filter((entry) => entry.exclusion) || [];
+  const liveCount = reviewed?.pages.filter((page) => page.live).length || 0;
+  const reviewTime = reviewed && formatBeijingTime(reviewed.reviewed_at);
+  const reviewStatus = reviewed && (liveCount ? '已复核官网' : '已用留存页面复核');
+  const eligibleCount = eligible.reduce(
+    (count, owner) => count + owner.channels.filter((channel) => !channel.exclusion).length,
+    0,
+  );
+  const status = eligibleCount
+    ? `可开发渠道 ${eligibleCount} 条`
+    : reviewed
+      ? `${reviewStatus}，暂无可开发渠道`
+      : pending.length
+        ? '暂无可开发渠道，请补充下方联系方式的归属或核实依据。'
+        : '尚未复核官网。可先复核，或手动新增已核实的联系方式。';
   const cards = (items: ContactOwner[], pendingOnly = false) =>
     items.map((owner) => {
       const showIdentity = !pendingOnly || !eligible.includes(owner);
@@ -405,26 +414,17 @@ export function ContactDirectoryPanel({
             disabled={!directory || !!busy || !!editor}
           >
             <RefreshCw size={15} className={busy === 'reviewing' ? 'spin' : undefined} />
-            {busy === 'reviewing' ? '正在复核官网…' : '复核官网联系方式'}
+            {busy === 'reviewing' ? '正在复核官网…' : '复核官网'}
           </button>
-          <button
-            className="btn secondary"
-            type="button"
-            onClick={() => open('owner')}
+          <ContactActionMenu
+            primary
+            label="新增联系方式"
             disabled={!directory || !!busy || !!editor || directory.former_website !== undefined}
-          >
-            <Plus size={15} />
-            新增联系人或部门
-          </button>
-          <button
-            className="btn secondary"
-            type="button"
-            onClick={() => open('channel')}
-            disabled={!directory || !!busy || !!editor || directory.former_website !== undefined}
-          >
-            <Plus size={15} />
-            新增渠道
-          </button>
+            actions={[
+              { label: '先建联系人或部门', run: () => open('owner') },
+              { label: '先录渠道', run: () => open('channel') },
+            ]}
+          />
         </div>
       </div>
       {error && (
@@ -440,15 +440,49 @@ export function ContactDirectoryPanel({
           {notice}
         </p>
       )}
-      {!notice && directory?.review && (
-        <p className="muted">
-          最近复核 {formatBeijingTime(directory.review.reviewed_at)} ·{' '}
-          {directory.review.pages.filter((page) => page.live).length} 个实时页面，
-          {directory.review.pages.filter((page) => !page.live).length} 个留存页面
-        </p>
+      {directory && directory.former_website === undefined && (
+        <section className="directory-result" aria-label="开发名单概况">
+          <p role="status">{status}</p>
+          {reviewed && reviewTime && (
+            <details className="directory-review">
+              <summary>
+                {eligible.length > 0 && <span>{reviewStatus} · </span>}
+                {reviewTime.replace(/^\d{4}年|（北京时间）$/g, '')}
+                <span className="text-link">复核详情</span>
+              </summary>
+              <p>
+                {reviewTime} · {liveCount} 个实时页面，{reviewed.pages.length - liveCount}{' '}
+                个留存页面
+              </p>
+            </details>
+          )}
+          {!!reviewEntries.length && (
+            <details className="directory-archive">
+              <summary>查看 {reviewEntries.length} 条未纳入原因</summary>
+              <ul>
+                {reviewEntries.map((entry) => (
+                  <li key={entry.key || entry.value}>
+                    <strong>{entry.value}</strong>
+                    <p>{entry.exclusion}</p>
+                    <ContactSource
+                      url={entry.source_url}
+                      quote={entry.quote}
+                      label={entry.live ? '官网出处' : '官网出处（留存）'}
+                    />
+                    {entry.competing_sources
+                      ?.filter((url) => url !== entry.source_url)
+                      .map((url) => (
+                        <ContactSource key={url} url={url} label="其他归属来源" />
+                      ))}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
       )}
       {directory?.former_website !== undefined && (
-        <p className="muted">官网已变更，请先复核。原联系方式可在历史记录中追溯。</p>
+        <p className="muted">官网已变更，请先复核。原联系方式可在「历史来源」中追溯。</p>
       )}
       {busy === 'reading' && (
         <p className="muted" role="status">
@@ -568,11 +602,6 @@ export function ContactDirectoryPanel({
           </div>
         </form>
       )}
-      {!!directory && !eligible.length && (
-        <p className="directory-empty">
-          暂无符合开发条件的渠道。可先复核官网，或添加已核实的联系人。
-        </p>
-      )}
       {cards(eligible)}
       {!!pending.length && (
         <section className="directory-pending" aria-label="待补充的联系方式">
@@ -580,57 +609,37 @@ export function ContactDirectoryPanel({
           {cards(pending, true)}
         </section>
       )}
-      {!!reviewEntries.length && (
+      <section className="directory-history">
+        <h3>历史来源</h3>
         <details className="directory-archive">
-          <summary>未纳入开发名单的官网渠道（{reviewEntries.length}）</summary>
-          <ul>
-            {reviewEntries.map((entry) => (
-              <li key={entry.key || entry.value}>
-                <strong>{entry.value}</strong>
-                <p>{entry.exclusion}</p>
-                <ContactSource
-                  url={entry.source_url}
-                  quote={entry.quote}
-                  label={entry.live ? '官网出处' : '官网出处（留存）'}
-                />
-                {entry.competing_sources
-                  ?.filter((url) => url !== entry.source_url)
-                  .map((url) => (
-                    <ContactSource key={url} url={url} label="其他归属来源" />
+          <summary>原始采集记录</summary>
+          {originalLoading ? (
+            <p className="muted">正在读取原始记录…</p>
+          ) : (
+            <ContactPanel lead={lead} />
+          )}
+          {!!archived.length && (
+            <details>
+              <summary>旧官网的联系人和渠道</summary>
+              {archived.map((owner, index) => (
+                <article className="directory-owner" key={index}>
+                  <strong>
+                    {owner.name} · {owner.title}
+                  </strong>
+                  <ContactSource url={owner.source_url} quote={owner.quote} />
+                  {owner.channels.map((channel) => (
+                    <div className="directory-channel" key={channel.key}>
+                      <ChannelLink channel={channel} />
+                      <p>{contactPurposes[channel.purpose]}</p>
+                      <ContactSource url={channel.source_url} quote={channel.quote} />
+                    </div>
                   ))}
-              </li>
-            ))}
-          </ul>
+                </article>
+              ))}
+            </details>
+          )}
         </details>
-      )}
-      <details className="directory-archive">
-        <summary>原始采集记录</summary>
-        {originalLoading ? (
-          <p className="muted">正在读取原始记录…</p>
-        ) : (
-          <ContactPanel lead={lead} />
-        )}
-        {!!archived.length && (
-          <details>
-            <summary>旧官网的联系人和渠道</summary>
-            {archived.map((owner, index) => (
-              <article className="directory-owner" key={index}>
-                <strong>
-                  {owner.name} · {owner.title}
-                </strong>
-                <ContactSource url={owner.source_url} quote={owner.quote} />
-                {owner.channels.map((channel) => (
-                  <div className="directory-channel" key={channel.key}>
-                    <ChannelLink channel={channel} />
-                    <p>{contactPurposes[channel.purpose]}</p>
-                    <ContactSource url={channel.source_url} quote={channel.quote} />
-                  </div>
-                ))}
-              </article>
-            ))}
-          </details>
-        )}
-      </details>
+      </section>
     </div>
   );
 }
