@@ -29,9 +29,14 @@ test('明确标注 Fax 的 tel 链接和可见号码不进入电话字段，保�
   }
 });
 
-test('Shadeotech 页尾受支持社媒、地图地址和明确城市列表均可提取；忽略 WhatsApp、Houzz 和后续商品列表', () => {
+test('Shadeotech 页尾受支持社媒、地图地址和明确城市列表均可提取；保留 WhatsApp、Houzz 并排除后续商品列表', () => {
   const e = combineWebsiteEvidence([{ url, content: fixture }]);
-  assert.deepEqual(e.social.map((s) => s.platform).sort(), ['Facebook', 'Instagram']);
+  assert.deepEqual(e.social.map((s) => s.platform).sort(), [
+    'Facebook',
+    'Houzz',
+    'Instagram',
+    'WhatsApp',
+  ]);
   const a = e.addresses[0];
   assert.equal(a.street, '3235 Skylane Dr. Unit 111');
   assert.equal(a.city, 'Carrollton');

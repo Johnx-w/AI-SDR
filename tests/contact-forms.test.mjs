@@ -117,3 +117,19 @@ test('官网综合证据保留form而邮箱电话字段提取仍分别处理', (
   assert.equal(evidence.contacts[0].kind, 'form');
   assert.equal(evidence.contacts[0].quote, form());
 });
+
+test('动态咨询页可人工打开；同页的邮件订阅不作为咨询入口', () => {
+  const widget = (fields) =>
+    '<script class="sqs-form-block-context" type="application/json">' +
+    JSON.stringify({ formFields: fields, formSubmitButtonText: 'Submit' }) +
+    '</script>';
+  const email = { type: 'email', title: 'Email' };
+  const project = widget([email, { type: 'textarea', title: 'Tell us about your project' }]);
+  const newsletter = widget([email]);
+  const result = extractContacts({ content: project + newsletter, sourceUrl });
+  assert.deepEqual(
+    result.map((c) => [c.kind, c.value, c.action_url]),
+    [['enquiry_page', sourceUrl, undefined]],
+  );
+  assert.deepEqual(extractContacts({ content: newsletter, sourceUrl }), []);
+});

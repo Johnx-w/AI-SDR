@@ -1,10 +1,12 @@
+import { mailboxResponsibility, responsibilityGroups } from './contact-responsibilities.mjs';
+
 const text = (value) => (value === undefined || value === null ? '' : String(value));
 const keyText = (value) => text(value).trim().toLowerCase().replace(/\s+/g, ' ');
 const control = /[\u0000-\u001f\u007f]/;
 const emailPattern =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
 
-function emailIdentity(value) {
+export function emailIdentity(value) {
   const address = text(value)
     .trim()
     .replace(/^mailto:/i, '');
@@ -19,7 +21,7 @@ function emailIdentity(value) {
   };
 }
 
-function phoneIdentity(value) {
+export function phoneIdentity(value) {
   const raw = text(value).trim().replace(/^tel:/i, '');
   const extension = raw.match(/(?:;ext=|\bext\.?\s*|\bx\s*)(\d{1,6})\s*$/i);
   const base = (extension ? raw.slice(0, extension.index) : raw).trim();
@@ -40,7 +42,7 @@ function phoneIdentity(value) {
   };
 }
 
-function webIdentity(value) {
+export function webIdentity(value) {
   const raw = text(value).trim();
   try {
     if (/[\u0000-\u0020\u007f]/.test(raw)) throw new Error();
@@ -76,12 +78,19 @@ function stableId(value) {
 }
 const recordKey = (record) =>
   JSON.stringify([record.label, record.value, record.quote, record.source_url]);
-const contactLabels = { email: '邮箱', phone: '电话', form: '业务联系表单' };
+const contactLabels = {
+  email: '邮箱',
+  phone: '电话',
+  fax: '传真',
+  enquiry_page: '官网咨询入口',
+  form: '业务联系表单',
+};
 
 // Presentation only: saved contact strings remain untouched for edit/version checks.
 export function buildContactPresentation(lead = {}) {
   lead ??= {};
   const groups = new Map();
+  const rolesByValue = new Map();
   const addEvidence = (key, label, value, record) => {
     let group = groups.get(key);
     if (!group) {
@@ -108,6 +117,14 @@ export function buildContactPresentation(lead = {}) {
             ? webIdentity(value)
             : { key: keyText(value) };
     const emptyKey = !value.trim() ? JSON.stringify([quote, source_url]) : identity.key;
+    if (['email', 'phone'].includes(kind) && Array.isArray(entry.responsibilities)) {
+      const key = kind + ':' + identity.key;
+      const roles = entry.responsibilities.filter(
+        (role) =>
+          role && Object.hasOwn(responsibilityGroups, role.group) && typeof role.title === 'string',
+      );
+      rolesByValue.set(key, [...(rolesByValue.get(key) || []), ...roles]);
+    }
     addEvidence(JSON.stringify(['contact', kind, emptyKey]), label, value.trim(), {
       label,
       value,
@@ -158,9 +175,58 @@ export function buildContactPresentation(lead = {}) {
     });
   }
 
+  const emails = currentValues(lead.email, 'email');
+  const phones = currentValues(lead.phone, 'phone');
+  const responsibilityCards = new Map();
+  for (const [field, values, identify] of [
+    ['email', emails, emailIdentity],
+    ['phone', phones, phoneIdentity],
+  ]) {
+    values.forEach((entry, index) => {
+      const key = field + ':' + identify(entry.value).key;
+      const candidates = rolesByValue.get(key) || [];
+      const names = new Set(candidates.map((role) => keyText(role.name)).filter(Boolean));
+      const conflict = names.size > 1 || new Set(candidates.map((role) => role.group)).size > 1;
+      const named = candidates.find(({ name }) => name);
+      const shared = candidates[0] && {
+        ...candidates[0],
+        title: [...new Set(candidates.map(({ title }) => title))].join('／'),
+        original_title: [
+          ...new Set(candidates.map(({ original_title }) => original_title).filter(Boolean)),
+        ].join(' / '),
+      };
+      const responsibility = conflict
+        ? { group: 'unknown', title: '官网标注待核实' }
+        : named ||
+          shared ||
+          (field === 'email' && entry.href && mailboxResponsibility(entry.value)) || {
+            group: 'unknown',
+            title: '',
+          };
+      const cardKey =
+        responsibility.inferred || responsibility.group === 'unknown'
+          ? key
+          : JSON.stringify([
+              responsibility.group,
+              responsibility.title,
+              responsibility.name,
+              responsibility.scope,
+            ]);
+      if (!responsibilityCards.has(cardKey))
+        responsibilityCards.set(cardKey, { id: cardKey, ...responsibility, entries: [] });
+      responsibilityCards.get(cardKey).entries.push({ ...entry, field, index });
+    });
+  }
+  const responsibilities = Object.entries(responsibilityGroups).flatMap(([group, label]) => {
+    const cards = [...responsibilityCards.values()]
+      .filter((card) => card.group === group)
+      .sort((a, b) => Number(Boolean(b.name)) - Number(Boolean(a.name)));
+    return cards.length ? [{ group, label, cards }] : [];
+  });
   return {
-    emails: currentValues(lead.email, 'email'),
-    phones: currentValues(lead.phone, 'phone'),
+    emails,
+    phones,
+    responsibilities,
     social: [...socials.values()],
     evidenceGroups: [...groups.values()],
   };

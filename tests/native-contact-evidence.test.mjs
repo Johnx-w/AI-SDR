@@ -30,9 +30,10 @@ test('客户证据查询使用索引定位当前企业，避免每位客户扫�
     if (sql.includes('FROM acquisition_operations')) evidenceQuery = sql;
     return prepare(sql);
   };
-  assert.deepEqual(store.researchEmailEvidence('customer-1', 'https://customer.example/'), [
-    evidence,
-  ]);
+  assert.deepEqual(
+    store.researchContactEvidence('customer-1', 'https://customer.example/').contacts,
+    [evidence],
+  );
   const plan = prepare('EXPLAIN QUERY PLAN ' + evidenceQuery).all('project/table', 'customer-1');
   assert.match(plan.map((row) => row.detail).join('\n'), /USING INDEX/);
   assert.doesNotMatch(plan.map((row) => row.detail).join('\n'), /SCAN acquisition_operations/);
@@ -138,4 +139,24 @@ test('manual removal or replacement never resurrects old email addresses or unsu
   assert.deepEqual(project().contactEvidence, []);
   store.saveContactCorrections(lead.id, { email: { value: email.toUpperCase() } });
   assert.deepEqual(project({ ...lead, contactEvidence: [evidence] }).contactEvidence, [evidence]);
+});
+
+test('获客操作保存的企业社媒、传真和表单在对应档案中可见', (t) => {
+  const { add, project, lead } = fixture(t);
+  const social = {
+    platform: 'WhatsApp',
+    url: 'https://wa.me/6596218188',
+    source_url: lead.website,
+    quote: 'WhatsApp',
+  };
+  const fax = {
+    kind: 'fax',
+    value: '+1 2025550183',
+    quote: 'Fax +1 2025550183',
+    source_url: lead.website,
+  };
+  add({ evidence: { social: [social], contacts: [fax] } });
+  assert.deepEqual(project().social, [social]);
+  assert.deepEqual(project().contactEvidence, [fax]);
+  assert.deepEqual(project({ ...lead, id: 'other' }).social, []);
 });

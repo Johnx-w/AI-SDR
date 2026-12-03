@@ -1,3 +1,4 @@
+import { mergeWebsiteSocial } from './website-metadata.mjs';
 import { normalizePhone, normalizePhoneLines } from './phone-format.mjs';
 import { formatRelatedProducts } from './product-format.mjs';
 import { readAssessmentSummary } from './customer-assessment.mjs';
@@ -63,11 +64,19 @@ export function mapFeishuRecord(record) {
     city: '',
     address: read('详细地址'),
     serviceAreas: read('服务地区'),
-    social: ['Facebook', 'Instagram', 'LinkedIn'].flatMap((platform) =>
-      read(platform)
-        .split('\n')
-        .filter(Boolean)
-        .map((url) => ({ platform, url, source_url: read('来源链接'), quote: '官网公开链接' })),
+    social: mergeWebsiteSocial(
+      ['Facebook', 'Instagram', 'LinkedIn'].flatMap((platform) =>
+        read(platform)
+          .split('\n')
+          .filter(Boolean)
+          .map((url) => ({
+            platform,
+            url,
+            source_url: read('来源链接'),
+            quote: '官网公开链接',
+          })),
+      ),
+      profile.website_metadata?.social,
     ),
     locationEvidence: [
       ...(profile.website_metadata?.addresses || []),

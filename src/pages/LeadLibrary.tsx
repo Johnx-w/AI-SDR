@@ -3,18 +3,21 @@ import { SearchableLocation } from '../components/SearchableLocation';
 import { lazy, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  ArrowDownToLine,
+  ArrowUpFromLine,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   RefreshCw,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { PageHeading } from '../components/PageHeading';
 import { useWorkspace } from '../app/WorkspaceProvider';
 import { Badge, Empty, Modal } from '../components/ui';
 import { CompanyLogo } from '../components/CompanyLogo';
-import { ContactPanel } from '../components/ContactPanel';
+import { ContactDirectoryPanel } from '../components/ContactDirectoryPanel';
+import { ContactActionMenu } from '../components/ContactActionMenu';
+import { ContactTransfer } from '../components/ContactTransfer';
 import { CustomerProfile } from '../components/CustomerProfile';
 import { SupplementPanel } from '../components/SupplementPanel';
 import type { SupplementContext } from '../services/leadSupplements';
@@ -86,7 +89,12 @@ export function LeadLibrary({
   const [detailError, setDetailError] = useState('');
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [, setCacheVersion] = useState(0);
+  const [deleteTarget, setDeleteTarget] = useState<Prospect | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [transfer, setTransfer] = useState<'export' | 'import'>();
+  const [contactSelection, setContactSelection] = useState<string[]>([]);
   const [query, setQuery] = useState(params.get('q') || '');
   const [market, setMarket] = useState('');
   const [grade, setGrade] = useState('');
@@ -157,6 +165,14 @@ export function LeadLibrary({
   const selectedVersion =
     remote?.leads.find((lead) => lead.id === selectedId)?.version || remote?.sync.revision;
   const viewed = leadLibrary.cachedDetail(selectedId);
+  const discoveryPosts = [
+    ...new Set(
+      (viewed?.socialPostUrls || []).flatMap((url) => {
+        const link = safeUrl(url);
+        return link ? [link] : [];
+      }),
+    ),
+  ];
   useEffect(() => {
     setDetailError('');
     if (!selectedId) return;
@@ -165,7 +181,7 @@ export function LeadLibrary({
       return;
     }
     let active = true;
-    void leadLibrary.detail(selectedId, true).catch((e: Error) => {
+    void leadLibrary.detail(selectedId, true, true).catch((e: Error) => {
       if (active) setDetailError(e.message);
     });
     return () => {
@@ -214,6 +230,23 @@ export function LeadLibrary({
   };
   const warmDossier = (id: string) => void leadLibrary.detail(id, true).catch(() => {});
   const close = () => setParams({ dataset: 'real' });
+  const remove = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await leadLibrary.remove(deleteTarget.id);
+      setDeleteTarget(null);
+      close();
+      setContactSelection((current) => current.filter((id) => id !== deleteTarget.id));
+      notify('已从客户库删除 ' + deleteTarget.name);
+      await load();
+    } catch (error) {
+      setDeleteError((error as Error).message);
+    } finally {
+      setDeleting(false);
+    }
+  };
   const download = async () => {
     setExporting(true);
     try {
@@ -254,14 +287,24 @@ export function LeadLibrary({
   return (
     <>
       <PageHeading eyebrow="CUSTOMER LIBRARY" title="客户库">
-        <button
-          className="btn secondary"
-          disabled={!filteredTotal || exporting}
-          onClick={() => void download()}
-        >
-          <ArrowDownToLine size={16} />
-          {exporting ? '正在导出' : '导出客户'}
-        </button>
+        <div className="library-transfer-actions">
+          <ContactActionMenu
+            label={exporting ? '正在导出' : '导出客户'}
+            disabled={exporting}
+            actions={[
+              { label: '导出客户 CSV', run: download, disabled: !filteredTotal },
+              { label: '导出给 AI', run: () => setTransfer('export') },
+            ]}
+          />
+          <button
+            className="btn secondary library-contact-import"
+            type="button"
+            onClick={() => setTransfer('import')}
+          >
+            <ArrowUpFromLine size={16} />
+            回填联系人
+          </button>
+        </div>
         <button
           className="btn primary"
           disabled={loading || remote?.sync.refreshing}
@@ -317,6 +360,11 @@ export function LeadLibrary({
               }}
             />
           </div>
+          {contactSelection.length > 0 && (
+            <button className="btn secondary" type="button" onClick={() => setContactSelection([])}>
+              清除已选 {contactSelection.length} 家
+            </button>
+          )}
         </div>
         <div className="library-filters">
           <SearchableLocation
@@ -427,7 +475,28 @@ export function LeadLibrary({
             <table className="reference-lead-table">
               <thead>
                 <tr>
-                  <th>公司名称／来源</th>
+                  <th>
+                    <label className="library-contact-selection">
+                      <input
+                        className="library-contact-checkbox"
+                        type="checkbox"
+                        aria-label="选择本页客户"
+                        checked={rows.every(({ id }) => contactSelection.includes(id))}
+                        disabled={
+                          !rows.every(({ id }) => contactSelection.includes(id)) &&
+                          new Set([...contactSelection, ...rows.map(({ id }) => id)]).size > 100
+                        }
+                        onChange={(event) =>
+                          setContactSelection(
+                            event.target.checked
+                              ? [...new Set([...contactSelection, ...rows.map(({ id }) => id)])]
+                              : contactSelection.filter((id) => !rows.some((row) => row.id === id)),
+                          )
+                        }
+                      />
+                      公司名称／来源
+                    </label>
+                  </th>
                   <th>国家与客户类型</th>
                   <th>客户评级</th>
                   <th>联系准备</th>
@@ -449,6 +518,23 @@ export function LeadLibrary({
                   >
                     <td>
                       <div className="company-cell">
+                        <input
+                          className="library-contact-checkbox"
+                          type="checkbox"
+                          aria-label={`选择 ${l.name}`}
+                          checked={contactSelection.includes(l.id)}
+                          disabled={
+                            contactSelection.length >= 100 && !contactSelection.includes(l.id)
+                          }
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={(event) =>
+                            setContactSelection((current) =>
+                              event.target.checked
+                                ? [...current, l.id]
+                                : current.filter((id) => id !== l.id),
+                            )
+                          }
+                        />
                         <CompanyLogo id={l.id} name={l.name} website={l.website} />
                         <div>
                           <strong>{l.name}</strong>
@@ -573,42 +659,17 @@ export function LeadLibrary({
                   </div>
                 )}
                 <div className="prospect-title">
-                  <CompanyLogo
-                    key={viewed.id}
-                    id={viewed.id}
-                    name={viewed.name}
-                    website={viewed.website}
-                  />
-                  <div>
-                    <h2>{viewed.name}</h2>
-                    <p>
-                      {safeUrl(viewed.website) ? (
-                        <a
-                          className="prospect-website-link"
-                          href={new URL(safeUrl(viewed.website)!).origin + '/'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {viewed.domain || new URL(safeUrl(viewed.website)!).hostname}{' '}
-                          <ArrowUpRight size={12} />
-                        </a>
-                      ) : (
-                        viewed.domain
-                      )}{' '}
-                      · {marketLabel(viewed.market)}
-                      {viewed.socialPostUrls
-                        ?.filter((url) => safeUrl(url))
-                        .map((url) => (
-                          <span key={url}>
-                            {' '}
-                            ·{' '}
-                            <a href={url} target="_blank" rel="noopener noreferrer">
-                              {new URL(url).hostname.replace(/^www\./, '')} 原帖
-                            </a>
-                          </span>
-                        ))}
-                    </p>
-                  </div>
+                  <h2>{viewed.name}</h2>
+                  <button
+                    className="btn secondary prospect-remove"
+                    onClick={() => {
+                      setDeleteError('');
+                      setDeleteTarget(viewed);
+                    }}
+                  >
+                    <Trash2 size={15} />
+                    删除客户
+                  </button>
                 </div>
                 {supplement ? (
                   <SupplementPanel<Prospect>
@@ -673,22 +734,39 @@ export function LeadLibrary({
                     )}
                     {tab === '官网证据' && (
                       <WebsiteEvidencePanel
-                        facts={viewed.facts}
-                        identityEvidence={viewed.companyIdentity?.evidence}
+                        cards={viewed.websiteProductEvidence}
+                        loading={!viewed.contactResponsibilitiesLoaded && !detailError}
                       />
                     )}
                     {tab === '联系方式' && (
-                      <ContactPanel
+                      <ContactDirectoryPanel
                         key={viewed.id}
                         lead={viewed}
-                        onSaved={(saved) => {
-                          updateDetail(viewed.id, saved);
-                          notify('联系方式已保存');
-                        }}
+                        originalLoading={!viewed.contactResponsibilitiesLoaded && !detailError}
                       />
                     )}
                     {tab === '沟通与跟进' && (
                       <CustomerBusinessSummary key={viewed.id} customerId={viewed.id} />
+                    )}
+                    {tab === '原始字段' && discoveryPosts.length > 0 && (
+                      <details className="raw-field">
+                        <summary>发现原帖</summary>
+                        <ul className="raw-field-sources">
+                          {discoveryPosts.map((url) => (
+                            <li key={url}>
+                              <a
+                                className="prospect-website-link"
+                                href={url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                {new URL(url).hostname.replace(/^www\./, '')} 原帖
+                                <ArrowUpRight size={12} aria-hidden="true" />
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
                     )}
                     {tab === '原始字段' &&
                       Object.entries(viewed.fields).map(([k, v]) => (
@@ -705,6 +783,43 @@ export function LeadLibrary({
                 )}
               </>
             )}
+          </div>
+        </Modal>
+      )}
+      {transfer && (
+        <ContactTransfer
+          mode={transfer}
+          country={market}
+          selected={contactSelection}
+          onClose={() => setTransfer(undefined)}
+        />
+      )}
+      {deleteTarget && (
+        <Modal
+          title="删除客户"
+          onClose={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+        >
+          <div className="modal-body customer-delete-confirmation">
+            <p>从客户库删除「{deleteTarget.name}」？已有沟通记录和飞书记录将保留。</p>
+            {deleteError && (
+              <p className="contact-edit-error" role="alert">
+                {deleteError}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button
+                className="btn secondary"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+              >
+                取消
+              </button>
+              <button className="btn danger" disabled={deleting} onClick={() => void remove()}>
+                {deleting ? '正在删除…' : '确认删除'}
+              </button>
+            </div>
           </div>
         </Modal>
       )}

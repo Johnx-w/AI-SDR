@@ -175,6 +175,7 @@ test('展示归并不修改已有保存值、证据或输入对象，空输入�
     assert.deepEqual(buildContactPresentation(input), {
       emails: [],
       phones: [],
+      responsibilities: [],
       social: [],
       evidenceGroups: [],
     });

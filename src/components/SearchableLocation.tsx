@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useState, type RefObject } from 'react';
 import Select, { createFilter, type Theme } from 'react-select';
 import './SearchableLocation.css';
 export type LocationOption = { value: string; label: string; keywords?: string };
@@ -10,13 +11,54 @@ type LocationProps = {
   options: readonly LocationOption[];
   disabled?: boolean;
   placeholder?: string;
+  menuBoundary?: RefObject<HTMLElement | null>;
 } & (
   | { multiple?: false; value: string; onChange: (value: string) => void }
   | { multiple: true; value: string[]; onChange: (value: string[]) => void }
 );
 
 export function SearchableLocation(props: LocationProps) {
-  const { id, label, options, disabled } = props;
+  const { id, label, options, disabled, menuBoundary } = props;
+  const [menu, setMenu] = useState<{ placement: 'top' | 'bottom'; height: number }>();
+  const menuOpen = !!menu;
+  const measureMenu = useCallback(() => {
+    const control = document.getElementById(id)?.closest('.geo__control')?.getBoundingClientRect();
+    const bounds = menuBoundary?.current?.getBoundingClientRect();
+    if (!control || !bounds) return;
+    const viewport = window.visualViewport;
+    const viewportTop = viewport?.offsetTop || 0;
+    const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
+    // Leave room for the menu's gutter and shadow inside the scroll container.
+    const above = control.top - Math.max(bounds.top, viewportTop) - 10;
+    const below = Math.min(bounds.bottom, viewportBottom) - control.bottom - 10;
+    const placement = below < 128 && above > below ? 'top' : 'bottom';
+    const height = Math.floor(Math.max(0, Math.min(300, placement === 'top' ? above : below)));
+    setMenu((previous) =>
+      previous?.placement === placement && previous.height === height
+        ? previous
+        : { placement, height },
+    );
+  }, [id, menuBoundary]);
+
+  useEffect(() => {
+    const boundary = menuBoundary?.current;
+    if (!menuOpen || !boundary) return;
+    const observer = new ResizeObserver(measureMenu);
+    observer.observe(boundary);
+    const viewport = window.visualViewport;
+    boundary.addEventListener('scroll', measureMenu);
+    window.addEventListener('resize', measureMenu);
+    viewport?.addEventListener('resize', measureMenu);
+    viewport?.addEventListener('scroll', measureMenu);
+    return () => {
+      observer.disconnect();
+      boundary.removeEventListener('scroll', measureMenu);
+      window.removeEventListener('resize', measureMenu);
+      viewport?.removeEventListener('resize', measureMenu);
+      viewport?.removeEventListener('scroll', measureMenu);
+    };
+  }, [measureMenu, menuBoundary, menuOpen]);
+
   const shared = {
     instanceId: id,
     inputId: id,
@@ -27,7 +69,7 @@ export function SearchableLocation(props: LocationProps) {
     options,
     filterOption,
     noOptionsMessage: () => '没有匹配的选项',
-    menuPlacement: 'auto' as const,
+    menuPlacement: menu?.placement ?? ('auto' as const),
     theme: (theme: Theme) => ({
       ...theme,
       colors: {
@@ -53,6 +95,26 @@ export function SearchableLocation(props: LocationProps) {
   return (
     <Select<LocationOption, false>
       {...shared}
+      {...(menuBoundary && {
+        onMenuOpen: measureMenu,
+        onMenuClose: () => setMenu(undefined),
+        menuShouldScrollIntoView: false,
+        ...(menu && {
+          maxMenuHeight: menu.height,
+          styles: {
+            menu: (base) => ({
+              ...base,
+              top: menu.placement === 'bottom' ? '100%' : 'auto',
+              bottom: menu.placement === 'top' ? '100%' : 'auto',
+            }),
+            menuList: (base) => ({
+              ...base,
+              maxHeight: menu.height,
+              overscrollBehavior: 'contain',
+            }),
+          },
+        }),
+      })}
       placeholder={'请选择' + label}
       value={options.find((item) => item.value === props.value) || null}
       onChange={(option) => option && props.onChange(option.value)}

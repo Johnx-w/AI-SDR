@@ -1,0 +1,274 @@
+.directory-transfer,
+.directory-pending,
+.directory-editor {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.directory-transfer h3,
+.directory-editor p,
+.directory-transfer p {
+  margin: 0;
+}
+.directory-actions,
+.directory-change-heading,
+.directory-source {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.directory-actions .btn,
+.directory-editor > .btn,
+.directory-transfer > .btn {
+  justify-self: start;
+}
+.directory-editor,
+.directory-transfer .directory-archive,
+.directory-changes li {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+.directory-source details,
+.directory-archive li p {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+.directory-source {
+  margin-top: 5px;
+  font-size: 13px;
+}
+.directory-source a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.directory-source p {
+  max-width: 64ch;
+  overflow-wrap: anywhere;
+}
+.directory-archive summary,
+.directory-export-help summary,
+.directory-source summary {
+  cursor: pointer;
+}
+.directory-archive[open] > summary {
+  margin-bottom: 9px;
+}
+.directory-archive ul,
+.directory-changes {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.directory-archive li {
+  padding: 7px 0;
+}
+.directory-archive li + li {
+  border-top: 1px solid var(--color-border);
+}
+.directory-archive pre {
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.directory-fields {
+  display: grid;
+  gap: 9px 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+}
+.directory-fields > *,
+.directory-editor label,
+.directory-upload {
+  min-width: 0;
+}
+.directory-editor label,
+.directory-upload {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.directory-editor input,
+.directory-editor select:not([class]),
+.directory-editor textarea,
+.directory-upload input {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+.directory-actions {
+  justify-content: flex-end;
+}
+.directory-error {
+  color: var(--color-danger, #b42318);
+}
+.directory-transfer {
+  padding: 14px 18px 18px;
+  max-height: min(74vh, 860px);
+  overflow: auto;
+}
+.modal.wide[open]:has(> .directory-transfer--export) {
+  display: flex;
+  flex-direction: column;
+  max-width: 720px;
+  height: 584px;
+  max-height: 90dvh;
+  overflow: hidden;
+}
+.directory-transfer--export {
+  min-height: 0;
+  max-height: none;
+  flex: 1;
+  padding: 24px 28px;
+  align-content: start;
+}
+.directory-transfer--export .directory-editor {
+  border: 0;
+  padding: 0;
+  gap: 20px;
+}
+.directory-transfer--export label,
+.directory-export-country {
+  display: grid;
+  gap: 8px;
+}
+.directory-transfer--export select:not([class]),
+.directory-export-fields input[type='number'] {
+  min-height: 38px;
+  padding-inline: 10px;
+}
+.directory-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+.directory-export-help details {
+  border-top: 1px solid var(--color-border);
+}
+.directory-export-help summary {
+  padding: 15px 0;
+  font-weight: 500;
+}
+.directory-export-help pre,
+.directory-export-help textarea {
+  white-space: pre-wrap;
+  line-height: 1.7;
+  margin: 0 0 18px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.directory-export-fields {
+  grid-template-columns: minmax(0, 1fr) 120px;
+  row-gap: 18px;
+}
+.directory-export-country .location-select .geo__control {
+  min-height: 38px;
+}
+.directory-export-fields .geo__menu {
+  min-width: 0;
+}
+.directory-changes {
+  max-height: 380px;
+  overflow: auto;
+}
+.directory-changes li {
+  padding: 10px 12px;
+}
+.directory-change-heading strong {
+  font-size: 13px;
+}
+.directory-change-heading span {
+  color: var(--color-text-muted);
+}
+.library-transfer-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.library-transfer-actions .library-contact-import {
+  padding-inline: 4px;
+}
+.contact-action-menu {
+  position: relative;
+}
+.contact-action-options {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 10;
+  min-width: 160px;
+  padding: 5px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  box-shadow: 0 6px 20px var(--color-shadow);
+}
+.library-transfer-actions .contact-action-options {
+  right: auto;
+  left: 0;
+}
+.contact-action-options button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 11px 12px;
+  color: var(--color-text);
+  border-radius: 6px;
+  font-size: 14px;
+}
+.contact-action-options button:is(:hover, :focus-visible):enabled {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+}
+.library-toolbar {
+  flex-wrap: wrap;
+}
+.library-contact-checkbox {
+  vertical-align: middle;
+  margin: 0 8px 0 0;
+  flex: none;
+}
+.library-contact-selection {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+@media (max-width: 620px) {
+  .modal.wide[open]:has(> .directory-transfer--export) {
+    height: 664px;
+  }
+  .directory-export-actions .btn {
+    padding-inline: 10px;
+  }
+  .directory-transfer.directory-transfer--export {
+    padding: 18px;
+  }
+  .directory-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .directory-transfer {
+    padding: 10px;
+  }
+  .directory-editor,
+  .directory-transfer .directory-archive {
+    padding: 9px;
+  }
+  .directory-actions {
+    justify-content: flex-start;
+  }
+}

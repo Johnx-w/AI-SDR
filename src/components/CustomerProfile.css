@@ -67,6 +67,16 @@
   gap: 8px;
   max-width: 100%;
 }
+.profile-locations {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--color-border);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.profile-locations dd > span {
+  display: block;
+}
 .profile-facts dt {
   flex-shrink: 0;
 }
@@ -256,16 +266,10 @@
   color: var(--color-primary-text);
 }
 .profile-manual-priority,
-.profile-opportunity-limitation,
-.profile-assessment-record {
+.profile-opportunity-limitation {
   font-size: 12px;
   line-height: 1.8;
 }
 .profile-manual-priority .badge {
   margin-right: 10px;
-}
-.profile-assessment-record pre {
-  font: inherit;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }

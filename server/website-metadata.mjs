@@ -2,6 +2,37 @@ import { countryFor } from '../src/domain/country-catalog.ts';
 import { extractContacts } from './contact-extractor.mjs';
 import { normalizePhoneLines } from './phone-format.mjs';
 import { productsRelevant } from './relevance.mjs';
+
+const withoutHiddenLinks = (html) =>
+  html.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+const linksIn = (html) =>
+  html.matchAll(
+    /<a\b[^>]*?\s+href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))[^>]*>([\s\S]*?)<\/a>/gi,
+  );
+const footersIn = (html) =>
+  [...html.matchAll(/<footer\b[^>]*>[\s\S]*?<\/footer>/gi)].map(([part]) => part).join('\n');
+export function mergeWebsiteSocial(...groups) {
+  const accounts = new Map();
+  for (const group of groups) {
+    if (!Array.isArray(group)) continue;
+    for (const account of group) {
+      if (account?.platform && account.url) {
+        const key = JSON.stringify([account.platform, account.url]);
+        const previous = accounts.get(key);
+        if (!previous || (previous.method !== 'footer_link' && account.method !== 'json_ld'))
+          accounts.set(key, account);
+      }
+    }
+  }
+  const values = [...accounts.values()];
+  const linked = new Set(
+    values
+      .filter(({ method }) => ['footer_link', 'website_link'].includes(method))
+      .map(({ platform }) => platform),
+  );
+  return values.filter(({ method, platform }) => method !== 'json_ld' || !linked.has(platform));
+}
+
 export function websiteTextExcerpt(content, limit = 12000) {
   const text = String(content || '')
     .replace(/!\[[^\]]*\]\(\s*data:[^)]*\)/gi, '')
@@ -101,7 +132,10 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
     if (
       host === 'facebook.com' &&
       parts.length &&
-      !/^(sharer|share|dialog|plugins|tr|login|help|watch)$/i.test(parts[0])
+      (parts.length === 1 || /^(pages|p)$/.test(parts[0])) &&
+      !/^(sharer(?:\.php)?|share(?:\.php)?|dialog|plugins|tr|login|help|watch|reel|events|marketplace|permalink\.php|photo\.php|story\.php|facebook\.php)$/i.test(
+        parts[0],
+      )
     ) {
       platform = 'Facebook';
       if (parts[0] === 'profile.php') {
@@ -112,14 +146,14 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
         url = 'https://www.facebook.com/' + parts[0];
     } else if (
       host === 'instagram.com' &&
-      parts.length &&
+      parts.length === 1 &&
       !/^(p|reel|reels|stories|explore|accounts|direct|about)$/i.test(parts[0])
     ) {
       platform = 'Instagram';
       url = 'https://www.instagram.com/' + parts[0];
     } else if (
       /(^|\.)linkedin\.com$/.test(host) &&
-      /^(company|in|school)$/.test(parts[0]) &&
+      /^(company|school|showcase)$/.test(parts[0]) &&
       parts[1]
     ) {
       platform = 'LinkedIn';
@@ -133,6 +167,62 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
       platform = 'X';
       url = 'https://x.com/' + parts[0].toLowerCase();
     }
+    if (
+      host === 'youtube.com' &&
+      ((/^(channel|user|c)$/.test(parts[0]) && /^[\w.-]+$/.test(parts[1] || '')) ||
+        (/^@[\p{L}\p{N}_.%-]+$/u.test(parts[0]) &&
+          (parts.length === 1 ||
+            /^(videos|featured|about|shorts|streams|playlists)$/.test(parts[1]))) ||
+        (parts.length === 1 &&
+          /^[\w.-]+$/.test(parts[0]) &&
+          !/^(watch|embed|shorts|live|playlist|feed|results|redirect|account|premium|gaming|trending|upload|channel|user|c|oembed)$/i.test(
+            parts[0],
+          )))
+    ) {
+      platform = 'YouTube';
+      url =
+        'https://www.youtube.com/' +
+        (parts[0].startsWith('@') ? parts[0] : parts.slice(0, 2).join('/'));
+    }
+    if (
+      host === 'wa.me' ||
+      (['api.whatsapp.com', 'web.whatsapp.com', 'whatsapp.com'].includes(host) &&
+        u.path.replace(/\/$/, '') === '/send')
+    ) {
+      const number = host === 'wa.me' ? parts[0] : new URL(u.url).searchParams.get('phone');
+      if (/^\+?[1-9]\d{6,14}$/.test(number || '') && (host !== 'wa.me' || parts.length === 1)) {
+        platform = 'WhatsApp';
+        url = 'https://wa.me/' + number.replace(/^\+/, '');
+      } else if (
+        host === 'wa.me' &&
+        parts.length === 2 &&
+        parts[0] === 'message' &&
+        /^[a-z0-9]+$/i.test(parts[1])
+      ) {
+        platform = 'WhatsApp';
+        url = 'https://wa.me/message/' + parts[1];
+      }
+    }
+    if (
+      /^(?:[a-z]{2}\.)?pinterest\.com$/.test(host) &&
+      (parts.length === 1 || (parts.length === 2 && parts[1] === 'pins')) &&
+      /^[\w.-]+$/.test(parts[0]) &&
+      !/^(pin|search|ideas|business|today|login|settings|explore|pin-builder)$/i.test(parts[0])
+    ) {
+      platform = 'Pinterest';
+      url = 'https://www.pinterest.com/' + parts[0];
+    }
+    if (host === 'tiktok.com' && parts.length === 1 && /^@[\w.-]+$/.test(parts[0])) {
+      platform = 'TikTok';
+      url = 'https://www.tiktok.com/' + parts[0];
+    }
+    if (
+      /^houzz\.(com|com\.au|co\.nz|co\.uk)$/.test(host) &&
+      /^(pro|professionals)$/.test(parts[0]) &&
+      parts[1]
+    ) {
+      platform = 'Houzz';
+    }
     if (platform)
       social.push({
         platform,
@@ -143,9 +233,18 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
         status: '公开未验证',
       });
   };
-  for (const m of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>[\s\S]*?<\/a>/gi))
-    addSocial(m[1], 'website_link', m[0]);
-  for (const m of html.matchAll(/\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/gi))
+  const visibleLinks = withoutHiddenLinks(html);
+  const footer = footersIn(visibleLinks);
+  for (const [section, method] of [
+    [footer, 'footer_link'],
+    [visibleLinks, 'website_link'],
+  ])
+    for (const m of linksIn(section)) {
+      const href = m[1] || m[2] || m[3];
+      if (method === 'website_link' && footer.includes(m[0])) continue;
+      addSocial(href, method, m[0]);
+    }
+  for (const m of visibleLinks.matchAll(/\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/gi))
     addSocial(m[1], 'markdown_link', m[0]);
   const addAddress = (address, method, quote, owner = '', mapUrl = null) => {
     if (!address || typeof address !== 'object' || Array.isArray(address)) return;
@@ -296,7 +395,7 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
   const uniq = (items, key) =>
     items.filter((item, i) => items.findIndex((x) => key(x) === key(item)) === i);
   return {
-    social: uniq(social, (x) => x.platform + ':' + x.url).slice(0, 30),
+    social: mergeWebsiteSocial(social),
     addresses: uniq(
       addresses.sort((a, b) => (b.method === 'json_ld') - (a.method === 'json_ld')),
       (x) => [x.country, x.region, x.city, x.street, x.postal_code].join('|'),
@@ -313,12 +412,45 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
 const imprint = /\/(?:impressum|imprint|legal[-_]notice)\/?$/i;
 const legalPage =
   /\/(?:privacy(?:[-_/](?:policy|notice|statement))?|terms(?:[-_/](?:and|conditions|of|service|use))*|legal|impressum)\/?$/i;
-const contactPage = /\/contact(?:[-_]us)?(?:\.html?)?\/?$/i;
+const contactPage = /\/contact(?:us|[-_][a-z]{2,24})?(?:\.html?)?\/?$/i;
 const locationsPage = /\/(?:our[-_])?locations\/?$/i;
 const aboutPage = /\/about(?:[-_]us)?(?:\.html?)?\/?$/i;
 const productDetail = /\/motorized-shad(?:es|ing)(?:\.html?)?\/?$/i;
 const productIndex =
   /\/(?:products?|collections?|shop|services?|blinds(?:-range)?|shutters|curtains|awnings)\/?$/i;
+const contactPath =
+  /(?:^|[\s/_-])(?:contacts?(?:us|o)?|kontakt|contatti|contacto|showrooms?|locations?|stores?|branches|stockists?)(?=$|[\s/_.-])/i;
+
+export function planWebsiteContactPages(sourceUrl, content, { withTeam = false } = {}) {
+  const source = websiteScope(sourceUrl);
+  if (!source) return [];
+  const html = withoutHiddenLinks(String(content || ''));
+  const candidates = new Set();
+  for (const section of [footersIn(html), html]) {
+    for (const [, quoted, single, bare, label] of linksIn(section)) {
+      const href = quoted ?? single ?? bare;
+      if (!href || /["'<>\\]|&(?:quot|apos|#(?:34|39|x22|x27));/i.test(href)) continue;
+      const next = websiteScope(href, source.url);
+      if (
+        next?.domain !== source.domain ||
+        /\/(?:wp-content|wp-includes|wp-json|policies)\/|\.(?:pdf|jpe?g|png|gif|svg|zip)$/i.test(
+          next.path,
+        )
+      )
+        continue;
+      if (
+        contactPath.test(next.path) ||
+        contactPath.test(label.replace(/<[^>]*>/g, ' ')) ||
+        (withTeam &&
+          /\/(?:about(?:[-_]us)?|(?:our[-_])?team|leadership|management|suppliers?|vendor[-_]registration)\/?$/i.test(
+            next.path,
+          ))
+      )
+        candidates.add(next.url);
+    }
+  }
+  return [...candidates];
+}
 
 function productIndexPath(path) {
   return path.replace(/\/page\/\d+\/?$/i, '');
@@ -380,11 +512,13 @@ export function planWebsitePages(
       .trim();
     const matchedProduct =
       includeProducts &&
-      target?.product_scope === 'specific' &&
       next?.domain === base.domain &&
       /\/(?:products?|collections?)\/[^/]/i.test(next.path) &&
       label.length <= 100 &&
-      productsRelevant([label], target) === 'matched';
+      (target?.product_scope === 'specific'
+        ? productsRelevant([label], target) === 'matched'
+        : target?.product_scope === 'all' &&
+          /(?:^|[\s/_-])(?:blinds|shutters|curtains|drapes|awnings)(?:[\s/_-]|$)/i.test(next.path));
     if (
       next &&
       next.domain === base.domain &&
@@ -484,7 +618,7 @@ export function combineWebsiteEvidence(pages, country = '') {
   return {
     version: 'website-evidence-v4',
     products: unique(products, (x) => x.value.toLowerCase()),
-    social: unique(social, (x) => x.platform + ':' + x.url),
+    social: mergeWebsiteSocial(social),
     addresses: unique(
       addresses.sort((a, b) => addressRank(a) - addressRank(b)),
       (x) => [x.country, x.region, x.city, x.street].join('|'),
@@ -516,10 +650,7 @@ export function enrichmentFields(profile, evidence, existing = {}) {
     );
   const old = profile.website_metadata || {};
   const unique = (items, key) => [...new Map(items.map((item) => [key(item), item])).values()];
-  const social = unique(
-    [...(old.social || []), ...evidence.social],
-    (x) => x.platform + ':' + x.url,
-  );
+  const social = mergeWebsiteSocial(old.social, evidence.social);
   const contacts = unique(
     [...(profile.latest_research?.contact_evidence || []), ...evidence.contacts],
     (x) =>

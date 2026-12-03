@@ -46,9 +46,13 @@ function opportunityAnalysis(opportunity: AssessmentOpportunity, facts: Assessme
 function Opportunity({
   opportunity,
   assessment,
+  profileValues,
+  showHeading = true,
 }: {
   opportunity: AssessmentOpportunity;
   assessment: AssessmentSummary;
+  profileValues: string[];
+  showHeading?: boolean;
 }) {
   const main =
     opportunity.direction === assessment.direction && opportunity.product === assessment.product;
@@ -57,9 +61,22 @@ function Opportunity({
     dimensions: opportunity.dimensions || (main ? assessment.dimensions : undefined),
   });
   const facts = opportunity.facts?.length ? opportunity.facts : dimensions.flatMap((d) => d.facts);
+  const keyText = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+  const seen = new Set(profileValues.map(keyText));
   const reasons = dimensions
     .filter((d) => d.facts.length && !d.conflict)
     .sort((a, b) => ['P', 'R', 'V', 'D'].indexOf(a.key) - ['P', 'R', 'V', 'D'].indexOf(b.key))
+    .map((dimension) => {
+      const values = [...new Map(dimension.facts.map(({ value }) => [keyText(value), value]))]
+        .filter(([key]) => key && !seen.has(key))
+        .slice(0, 2);
+      for (const [key] of values) seen.add(key);
+      return { ...dimension, values: values.map(([, value]) => value) };
+    })
+    .filter(
+      (dimension) =>
+        dimension.values.length || dimension.facts.some(({ origin }) => origin === 'manual'),
+    )
     .slice(0, 3);
   const direction =
     opportunity.relationship === 'potential_input'
@@ -70,41 +87,41 @@ function Opportunity({
   const product = opportunity.targetProduct || opportunity.product || '产品待核实';
   return (
     <article className="profile-opportunity" aria-label={`供货机会：${direction} · ${product}`}>
-      <div className="profile-opportunity-heading">
-        <h4>
-          {direction} · {product}
-        </h4>
-      </div>
+      {showHeading && (
+        <div className="profile-opportunity-heading">
+          <h4>
+            {direction} · {product}
+          </h4>
+        </div>
+      )}
       <p className="profile-opportunity-analysis">
         <strong>供货分析：</strong>
         {opportunityAnalysis(opportunity, facts)}
       </p>
-      <ul className="profile-opportunity-reasons">
-        {reasons.map((dimension) => (
-          <li key={dimension.key}>
-            <p>
-              <strong>
-                {['P', 'R'].includes(dimension.key) ? dimension.conclusion : '补充经营特征'}
-              </strong>
-              ：
-              {formatBeijingText(
-                dimension.facts
-                  .slice(0, 2)
-                  .map((f) => f.value)
-                  .join('；'),
+      {reasons.length > 0 && (
+        <ul className="profile-opportunity-reasons">
+          {reasons.map((dimension) => (
+            <li key={dimension.key}>
+              {dimension.values.length > 0 && (
+                <p>
+                  <strong>
+                    {['P', 'R'].includes(dimension.key) ? dimension.conclusion : '补充经营特征'}
+                  </strong>
+                  ：{formatBeijingText(dimension.values.join('；'))}
+                </p>
               )}
-            </p>
-            {dimension.facts
-              .filter((fact) => fact.origin === 'manual')
-              .map((fact, index) => (
-                <small className="profile-manual-source" key={index}>
-                  人工确认{fact.confirmedBy && ' · ' + fact.confirmedBy}
-                  {fact.confirmedAt && ' · ' + formatBeijingTime(fact.confirmedAt)}
-                </small>
-              ))}
-          </li>
-        ))}
-      </ul>
+              {dimension.facts
+                .filter((fact) => fact.origin === 'manual')
+                .map((fact, index) => (
+                  <small className="profile-manual-source" key={index}>
+                    人工确认{fact.confirmedBy && ' · ' + fact.confirmedBy}
+                    {fact.confirmedAt && ' · ' + formatBeijingTime(fact.confirmedAt)}
+                  </small>
+                ))}
+            </li>
+          ))}
+        </ul>
+      )}
       {opportunity.missing
         ?.filter((item) => /冲突|强制|不一致|必需/.test(item))
         .map((item) => (
@@ -116,7 +133,13 @@ function Opportunity({
   );
 }
 
-export function ProfileOpportunities({ assessment }: { assessment: AssessmentSummary }) {
+export function ProfileOpportunities({
+  assessment,
+  profileValues,
+}: {
+  assessment: AssessmentSummary;
+  profileValues: string[];
+}) {
   const opportunities: AssessmentOpportunity[] = assessment.opportunities?.length
     ? [...assessment.opportunities]
     : [assessment];
@@ -146,6 +169,7 @@ export function ProfileOpportunities({ assessment }: { assessment: AssessmentSum
                   : undefined),
             }}
             assessment={assessment}
+            profileValues={profileValues}
           />
         ) : (
           <details
@@ -163,7 +187,12 @@ export function ProfileOpportunities({ assessment }: { assessment: AssessmentSum
                 {opportunity.matchLevel && ' · ' + opportunity.matchLevel}
               </span>
             </summary>
-            <Opportunity opportunity={opportunity} assessment={assessment} />
+            <Opportunity
+              opportunity={opportunity}
+              assessment={assessment}
+              profileValues={profileValues}
+              showHeading={false}
+            />
           </details>
         ),
       )}
@@ -190,20 +219,4 @@ export function assessmentLimitations(assessment?: AssessmentSummary | null) {
         .filter(Boolean),
     ),
   ];
-}
-
-export function InitialAssessmentRecord({ assessment }: { assessment?: AssessmentSummary | null }) {
-  if (!assessment) return null;
-  return (
-    <details className="profile-more-details profile-assessment-record">
-      <summary>初评记录</summary>
-      <p>
-        评估编号：{assessment.id} · 规则版本：{assessment.ruleVersion}
-      </p>
-      {assessmentLimitations(assessment).map((item) => (
-        <p key={item}>研究限制：{formatBeijingText(item)}</p>
-      ))}
-      {assessment.evidenceReason && <pre>{formatBeijingText(assessment.evidenceReason)}</pre>}
-    </details>
-  );
 }
