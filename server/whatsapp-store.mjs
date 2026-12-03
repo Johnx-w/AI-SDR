@@ -14,6 +14,7 @@ export const text = (v, max, required = false) => {
 };
 const pageSize = 30;
 const threadSize = 40;
+const contactDisplayName = (row) => row.contact_alias || row.name || row.customer || row.bsuid;
 const formatTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
   month: 'numeric',
@@ -62,10 +63,12 @@ export class WhatsAppStore {
         status TEXT NOT NULL DEFAULT 'open', activity INTEGER NOT NULL DEFAULT 0,
         version INTEGER NOT NULL DEFAULT 1, pending_id INTEGER, last_in INTEGER NOT NULL DEFAULT 0,
         snippet TEXT NOT NULL DEFAULT '', snippet_kind TEXT NOT NULL DEFAULT 'incoming',
-        avatar_url TEXT NOT NULL DEFAULT ''
+        avatar_url TEXT NOT NULL DEFAULT '', name_rank INTEGER NOT NULL DEFAULT 0,
+        contact_alias TEXT NOT NULL DEFAULT ''
       );
       CREATE UNIQUE INDEX IF NOT EXISTS wa_threads_bsuid ON wa_threads(phone,bsuid) WHERE bsuid<>'';
       CREATE INDEX IF NOT EXISTS wa_threads_customer ON wa_threads(phone,customer) WHERE customer<>'';
+      CREATE INDEX IF NOT EXISTS wa_threads_address ON wa_threads(phone,address);
       CREATE INDEX IF NOT EXISTS wa_threads_all ON wa_threads(activity DESC,id DESC);
       CREATE INDEX IF NOT EXISTS wa_threads_number ON wa_threads(phone,activity DESC,id DESC);
       CREATE TABLE IF NOT EXISTS wa_messages(
@@ -94,7 +97,8 @@ export class WhatsAppStore {
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS wa_baileys_contacts(
         phone TEXT NOT NULL REFERENCES wa_numbers(id), jid TEXT NOT NULL,
-        name TEXT NOT NULL, avatar_url TEXT NOT NULL, PRIMARY KEY (phone,jid)
+        name TEXT NOT NULL, avatar_url TEXT NOT NULL, name_rank INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (phone,jid)
       ) WITHOUT ROWID;
     `);
     this.atomic(() => {
@@ -105,13 +109,22 @@ export class WhatsAppStore {
           .some((c) => c.name === 'disconnected')
       )
         this.db.exec('ALTER TABLE wa_numbers ADD COLUMN disconnected INTEGER NOT NULL DEFAULT 0');
+      const threadColumns = this.db.prepare('PRAGMA table_info(wa_threads)').all();
+      if (!threadColumns.some((column) => column.name === 'avatar_url'))
+        this.db.exec("ALTER TABLE wa_threads ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
+      if (!threadColumns.some((column) => column.name === 'name_rank'))
+        this.db.exec('ALTER TABLE wa_threads ADD COLUMN name_rank INTEGER NOT NULL DEFAULT 0');
+      if (!threadColumns.some((column) => column.name === 'contact_alias'))
+        this.db.exec("ALTER TABLE wa_threads ADD COLUMN contact_alias TEXT NOT NULL DEFAULT ''");
       if (
         !this.db
-          .prepare('PRAGMA table_info(wa_threads)')
+          .prepare('PRAGMA table_info(wa_baileys_contacts)')
           .all()
-          .some((c) => c.name === 'avatar_url')
+          .some((column) => column.name === 'name_rank')
       )
-        this.db.exec("ALTER TABLE wa_threads ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
+        this.db.exec(
+          'ALTER TABLE wa_baileys_contacts ADD COLUMN name_rank INTEGER NOT NULL DEFAULT 0',
+        );
     });
   }
 
@@ -163,6 +176,18 @@ export class WhatsAppStore {
     if (!thread || !this.permitted(this.number(thread.phone)?.project, user))
       throw whatsappError(404, '没有找到此会话');
     return thread;
+  }
+
+  setContactAlias(id, user, input) {
+    return this.atomic(() => {
+      const row = this.authorizedThread(id, user);
+      const contactAlias = text(input, 100);
+      if (row.contact_alias !== contactAlias)
+        this.db
+          .prepare('UPDATE wa_threads SET contact_alias=?,version=version+1 WHERE id=?')
+          .run(contactAlias, id);
+      return { contactAlias, name: contactDisplayName({ ...row, contact_alias: contactAlias }) };
+    });
   }
 
   projects(user, settings) {
@@ -359,7 +384,8 @@ export class WhatsAppStore {
     }
     if (q) {
       where.push(
-        'instr(lower(t.name || char(10) || t.customer || char(10) || t.bsuid || char(10) || t.snippet),lower(?))>0',
+        `instr(lower(t.contact_alias || char(10) || t.name || char(10) || t.customer || char(10) ||
+          t.bsuid || char(10) || t.snippet),lower(?))>0`,
       );
       args.push(q);
     }
@@ -376,7 +402,8 @@ export class WhatsAppStore {
       conversations: rows.map((row) => ({
         id: row.id,
         inbox: row.phone,
-        name: row.name || row.customer || row.bsuid,
+        name: contactDisplayName(row),
+        ...(row.contact_alias && { contactAlias: row.contact_alias }),
         ...(row.avatar_url && { avatarUrl: row.avatar_url }),
         handle: row.customer ? '+' + row.customer : row.bsuid,
         company: '',
@@ -447,36 +474,33 @@ export class WhatsAppStore {
       .get(id);
   }
 
-  saveLinkedContact(phone, address, name, avatarUrl) {
+  saveLinkedContact(phone, address, name, avatarUrl, nameRank = 0) {
     const customer = address.endsWith('@s.whatsapp.net') ? address.split('@')[0] : '';
+    const values = { phone, address, name, nameRank, avatarUrl: avatarUrl ?? null };
     this.db
       .prepare(
-        `INSERT INTO wa_baileys_contacts VALUES(?,?,?,?)
-      ON CONFLICT(phone,jid) DO UPDATE SET
-        name=COALESCE(NULLIF(excluded.name,''),wa_baileys_contacts.name),
-        avatar_url=COALESCE(?,wa_baileys_contacts.avatar_url)`,
+        `INSERT INTO wa_baileys_contacts(phone,jid,name,avatar_url,name_rank)
+        VALUES(:phone,:address,:name,COALESCE(:avatarUrl,''),:nameRank)
+        ON CONFLICT(phone,jid) DO UPDATE SET
+          name=CASE WHEN :name<>'' AND :nameRank>=name_rank THEN :name ELSE name END,
+          name_rank=MAX(name_rank,:nameRank), avatar_url=COALESCE(:avatarUrl,avatar_url)`,
       )
-      .run(phone, address, name, avatarUrl ?? '', avatarUrl ?? null);
+      .run(values);
     this.db
       .prepare(
-        `UPDATE wa_threads SET name=COALESCE(NULLIF(?,''),name),
-      avatar_url=COALESCE(?,avatar_url),version=version+1
-      WHERE phone=? AND (address=? OR bsuid=? OR (?<>'' AND customer=?))
-      AND ((?<>'' AND name<>?) OR (? IS NOT NULL AND avatar_url<>?))`,
+        `UPDATE wa_threads SET
+          name=CASE WHEN :name<>'' AND :nameRank>=name_rank THEN :name ELSE name END,
+          name_rank=MAX(name_rank,:nameRank), avatar_url=COALESCE(:avatarUrl,avatar_url), version=version+1
+        WHERE id IN (
+          SELECT id FROM wa_threads WHERE phone=:phone AND address=:address
+          UNION SELECT id FROM wa_threads WHERE phone=:phone AND bsuid=:address AND bsuid<>''
+          UNION SELECT id FROM wa_threads WHERE phone=:phone AND customer=:customer AND customer<>''
+        ) AND (
+          (:name<>'' AND :nameRank>=name_rank AND (name<>:name OR name_rank<>:nameRank))
+          OR (:avatarUrl IS NOT NULL AND avatar_url<>:avatarUrl)
+        )`,
       )
-      .run(
-        name,
-        avatarUrl ?? null,
-        phone,
-        address,
-        address,
-        customer,
-        customer,
-        name,
-        name,
-        avatarUrl ?? null,
-        avatarUrl ?? null,
-      );
+      .run({ ...values, customer });
   }
 
   findCustomer(phone, customer, bsuid, name, address = '') {
@@ -485,10 +509,16 @@ export class WhatsAppStore {
       .filter(Boolean)
       .map((key) =>
         this.db
-          .prepare('SELECT name,avatar_url FROM wa_baileys_contacts WHERE phone=? AND jid=?')
+          .prepare(
+            'SELECT name,avatar_url,name_rank FROM wa_baileys_contacts WHERE phone=? AND jid=?',
+          )
           .get(phone, key),
       );
-    const contactName = contacts.find((c) => c?.name)?.name;
+    const contactName = contacts
+      .filter((c) => c?.name)
+      .sort((a, b) => b.name_rank - a.name_rank)[0];
+    const candidate = contactName?.name || name;
+    const rank = contactName?.name_rank ?? 0;
     const avatarUrl = contacts.find((c) => c?.avatar_url)?.avatar_url;
     let thread =
       bsuid &&
@@ -506,16 +536,18 @@ export class WhatsAppStore {
       thread = matches[0];
     }
     if (thread) {
+      const updateName = candidate && rank >= thread.name_rank;
       this.db
         .prepare(
-          `UPDATE wa_threads SET customer=?,bsuid=?,name=?,address=?,avatar_url=? WHERE id=?`,
+          `UPDATE wa_threads SET customer=?,bsuid=?,name=?,address=?,avatar_url=?,name_rank=? WHERE id=?`,
         )
         .run(
           customer || thread.customer,
           bsuid || thread.bsuid,
-          contactName || name || thread.name,
+          updateName ? candidate : thread.name,
           address || thread.address,
           avatarUrl || thread.avatar_url,
+          updateName ? rank : thread.name_rank,
           thread.id,
         );
       return thread.id;
@@ -523,10 +555,10 @@ export class WhatsAppStore {
     return Number(
       this.db
         .prepare(
-          `INSERT INTO wa_threads(phone,customer,bsuid,name,address,avatar_url)
-      VALUES(?,?,?,?,?,?)`,
+          `INSERT INTO wa_threads(phone,customer,bsuid,name,address,avatar_url,name_rank)
+      VALUES(?,?,?,?,?,?,?)`,
         )
-        .run(phone, customer, bsuid, contactName || name, address, avatarUrl || '').lastInsertRowid,
+        .run(phone, customer, bsuid, candidate, address, avatarUrl || '', rank).lastInsertRowid,
     );
   }
 

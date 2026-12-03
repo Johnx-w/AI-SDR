@@ -200,6 +200,12 @@ test(
     });
     await thread.getByText('扫描前的来信', { exact: true }).waitFor();
     await thread.getByText('扫描前的手机回复', { exact: true }).waitFor();
+    const desktopContact = desktop.getByRole('complementary', { name: '联系人详情' });
+    await desktopContact.getByRole('button', { name: '设置备注名' }).click();
+    await desktopContact.getByRole('textbox', { name: '联系人备注名' }).fill('已核对的客户');
+    await desktopContact.getByRole('button', { name: '保存备注名' }).click();
+    await list.getByRole('button', { name: /已核对的客户.*手机售后/ }).waitFor();
+    await thread.getByRole('heading', { name: '已核对的客户' }).waitFor();
     await list.getByRole('button', { name: /北美销售/ }).click();
     await thread.getByRole('button', { name: 'AI 起草', exact: true }).waitFor();
     await thread.getByRole('button', { name: '使用草稿' }).click();
@@ -225,6 +231,14 @@ test(
     assert.equal(await mobileList.getByRole('button', { name: /接待备用号/ }).count(), 0);
     await mobileList.getByRole('button', { name: /手机售后/ }).click();
     const mobileThread = mobile.getByRole('region', { name: '会话内容' });
+    await mobileThread.getByRole('heading', { name: '已核对的客户' }).waitFor();
+    await mobileThread.getByRole('button', { name: '打开联系人详情' }).click();
+    const mobileContact = mobile.getByRole('complementary', { name: '联系人详情' });
+    await mobileContact.getByRole('button', { name: '编辑备注名' }).click();
+    await mobileContact.getByRole('textbox', { name: '联系人备注名' }).fill('');
+    await mobileContact.getByRole('button', { name: '保存备注名' }).click();
+    await mobileContact.getByRole('button', { name: '返回对话' }).click();
+    await mobileThread.getByRole('heading', { name: '手机通讯录联系人' }).waitFor();
     await mobileThread.getByRole('button', { name: 'AI 起草', exact: true }).waitFor();
     const mobileIdentity = mobileThread.locator('.social-thread-whatsapp-account');
     assert.match(await mobileIdentity.innerText(), /\+86\d+ · 共同项目/);

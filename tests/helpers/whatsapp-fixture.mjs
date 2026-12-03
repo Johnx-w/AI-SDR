@@ -52,7 +52,9 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
     modelCalls = [],
     graphCalls = [],
     sockets = [],
-    historyRequests = [];
+    historyRequests = [],
+    contactSyncs = [],
+    savedContacts = [];
   let offset = 0,
     version = 0;
   const now = () => Date.now() + offset;
@@ -72,6 +74,10 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
         async fetchMessageHistory(count, key, time) {
           historyRequests.push({ count, key, time });
           return 'history-request';
+        },
+        async resyncAppState(collections, initial) {
+          contactSyncs.push({ collections, initial });
+          if (savedContacts.length) ev.emit('contacts.upsert', savedContacts);
         },
         async profilePictureUrl(address) {
           if (address === customer + '@s.whatsapp.net')
@@ -285,11 +291,21 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
   function linkedEvent(
     id,
     body,
-    { outgoing = false, time = now(), history = false, address, name = '同一客户' } = {},
+    {
+      outgoing = false,
+      time = now(),
+      history = false,
+      address,
+      addressAlt,
+      name = '同一客户',
+      verifiedName,
+    } = {},
   ) {
+    const message = packet(id, body, outgoing, time, address);
+    if (addressAlt) message.key.remoteJidAlt = addressAlt;
     sockets.at(-1).socket.ev.emit('messages.upsert', {
       type: history ? 'append' : 'notify',
-      messages: [{ ...packet(id, body, outgoing, time, address), pushName: name }],
+      messages: [{ ...message, pushName: name, verifiedBizName: verifiedName }],
     });
   }
   async function connectMeta(phone = metaPhone, previous) {
@@ -377,6 +393,8 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
     graphCalls,
     sockets,
     historyRequests,
+    contactSyncs,
+    savedContacts,
     packet,
     now,
     path,

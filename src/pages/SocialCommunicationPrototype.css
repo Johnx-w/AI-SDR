@@ -699,6 +699,26 @@
   color: var(--social-muted);
   font-size: 11px;
 }
+.social-contact-alias,
+.social-contact-alias label {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  text-align: left;
+}
+.social-contact-alias {
+  color: var(--social-muted);
+  font-size: 12px;
+}
+.social-contact-alias input {
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--social-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--social-ink);
+  font: inherit;
+}
 .social-contact-fields {
   display: grid;
   gap: 13px;

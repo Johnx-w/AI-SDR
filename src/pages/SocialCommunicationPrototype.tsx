@@ -109,6 +109,82 @@ function Avatar({ conversation, brand }: { conversation: Conversation; brand?: C
   );
 }
 
+function ContactAliasEditor({
+  conversation,
+  onSave,
+}: {
+  conversation: Conversation;
+  onSave: (changes: Pick<Conversation, 'name' | 'contactAlias'>) => void;
+}) {
+  const [value, setValue] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (value === undefined || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await connectionRequest('threads/' + conversation.id + '/contact-name', {
+        name: value,
+      });
+      if (typeof result.name !== 'string' || typeof result.contactAlias !== 'string')
+        throw new Error('无法确认备注名是否已保存。');
+      onSave({ name: result.name, contactAlias: result.contactAlias });
+      setValue(undefined);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '无法保存备注名，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (value === undefined)
+    return (
+      <button
+        type="button"
+        className="social-button"
+        onClick={() => setValue(conversation.contactAlias ?? '')}
+      >
+        {conversation.contactAlias ? '编辑备注名' : '设置备注名'}
+      </button>
+    );
+
+  return (
+    <form className="social-contact-alias" onSubmit={save}>
+      <label>
+        联系人备注名
+        <input
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          maxLength={100}
+          disabled={busy}
+          autoFocus
+        />
+      </label>
+      <small>留空可恢复默认显示。</small>
+      {error && <small role="alert">{error}</small>}
+      <div className="social-whatsapp-actions">
+        <button type="submit" className="social-button social-primary" disabled={busy}>
+          保存备注名
+        </button>
+        <button
+          type="button"
+          className="social-button"
+          disabled={busy}
+          onClick={() => {
+            setError('');
+            setValue(undefined);
+          }}
+        >
+          取消
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function Empty({ title, description }: { title: string; description: string }) {
   return (
     <div className="social-empty">
@@ -1945,7 +2021,18 @@ export default function SocialCommunicationPrototype() {
                 <div className="social-contact-person">
                   <Avatar conversation={selected} />
                   <strong>{selected.name}</strong>
-                  <span>{selected.company}</span>
+                  {activeInbox.transport ? (
+                    <ContactAliasEditor
+                      key={selected.id}
+                      conversation={selected}
+                      onSave={(changes) => {
+                        updateConversation(selected.id, changes);
+                        setRevision((value) => value + 1);
+                      }}
+                    />
+                  ) : (
+                    <span>{selected.company}</span>
+                  )}
                 </div>
                 <dl className="social-contact-fields">
                   {activeInbox.transport ? (

@@ -79,6 +79,7 @@ export type Conversation = {
   id: number;
   inbox: string;
   name: string;
+  contactAlias?: string;
   avatarUrl?: string;
   company: string;
   region: string;
@@ -132,6 +133,7 @@ export function isConversation(value: unknown): value is Conversation {
       Number.isSafeInteger(item.unread) &&
       typeof item.status === 'string' &&
       Object.hasOwn(statuses, item.status) &&
+      (item.contactAlias == null || typeof item.contactAlias === 'string') &&
       (item.avatarUrl == null || typeof item.avatarUrl === 'string') &&
       [item.inbox, item.name, item.company, item.region, item.handle, item.tone, item.label].every(
         (field) => typeof field === 'string',

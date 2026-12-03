@@ -145,7 +145,8 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     const id = store.saveProject(input);
     return reply({ project: store.projects(user, true).find((p) => p.id === id) });
   }
-  const thread = /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile|history))?$/.exec(path);
+  const thread =
+    /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile|history|contact-name))?$/.exec(path);
   if (thread) {
     const id = integer(thread[1]),
       action = thread[2];
@@ -177,6 +178,7 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
       if (action === 'draft') return reply(inbox.retryDraft(id, user));
       if (action === 'reconcile') return reply(inbox.clearUncertain(id, user, input));
       if (action === 'history') return reply(await inbox.syncThreadHistory(id, user));
+      if (action === 'contact-name') return reply(store.setContactAlias(id, user, input?.name));
     }
   }
   throw whatsappError(404, '接口不存在');

@@ -15,6 +15,90 @@ import {
   social,
 } from './helpers/whatsapp-fixture.mjs';
 
+test('扫码后同步手机通讯录，补到的姓名能更新已有会话且按来源优先', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const linked = await f.api('whatsapp/baileys', { body: { name: '商务号' } });
+  const savedJid = customer + '@s.whatsapp.net';
+  const address = '186849002101010@lid';
+  const verifiedCustomer = '12025550125';
+  const unnamedCustomer = '12025550126';
+  f.savedContacts.push({ id: savedJid, name: '通讯录里的客户甲' });
+  await f.completeLink(linked.id);
+  f.linkedEvent('named-contact', '客户甲来信', {
+    address,
+    addressAlt: savedJid,
+    name: '客户的公开昵称',
+  });
+  f.linkedEvent('verified-contact', '客户乙来信', {
+    address: verifiedCustomer + '@s.whatsapp.net',
+    name: '',
+  });
+  f.linkedEvent('unnamed-contact', '没有姓名资料的来信', {
+    address: unnamedCustomer + '@s.whatsapp.net',
+    name: '',
+  });
+  await eventually(async () => (await f.threads()).length === 3);
+  assert.deepEqual(f.contactSyncs, [{ collections: ['critical_unblock_low'], initial: false }]);
+  f.sockets[0].socket.ev.emit('contacts.update', [{ id: address, notify: '客户自行设置的新昵称' }]);
+  f.linkedEvent('verified-contact', '客户乙来信', {
+    address: verifiedCustomer + '@s.whatsapp.net',
+    name: '',
+    verifiedName: '企业客户乙',
+  });
+  await eventually(
+    async () => (await f.threads('q=企业客户乙')).length === 1,
+    '已有会话更新企业显示名',
+  );
+  const rows = Object.fromEntries((await f.threads()).map((row) => [row.handle, row]));
+  assert.equal(rows['+' + customer].name, '通讯录里的客户甲');
+  assert.equal(rows['+' + verifiedCustomer].name, '企业客户乙');
+  assert.equal(rows['+' + unnamedCustomer].name.replace(/^\+/, ''), unnamedCustomer);
+  assert.equal((await f.detail(rows['+' + verifiedCustomer].id)).messages.length, 1);
+});
+
+test('项目成员可保存和清除备注名，同一客户的另一号码与无权限成员隔离', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const first = await f.connectMeta();
+  const second = await f.connectMeta(unboundPhone);
+  const project = await f.addProject('项目', '', []);
+  await f.saveNumber(first.id, { projectId: project.id });
+  assert.equal((await f.metaEvent(first.id, 'alias-demo', '甲会话')).status, 200);
+  assert.equal((await f.metaEvent(second.id, 'alias-demo', '乙会话')).status, 200);
+  const [mine] = await f.threads('scope=' + first.id, 'helper');
+  const [other] = await f.threads('scope=' + second.id);
+  const path = 'threads/' + mine.id + '/contact-name';
+  assert.equal(
+    (await f.request(social + path, { user: 'outside', body: { name: '错归' } })).status,
+    404,
+  );
+  assert.equal(
+    (
+      await f.request(social + 'threads/' + other.id + '/contact-name', {
+        user: 'helper',
+        body: { name: '错归' },
+      })
+    ).status,
+    404,
+  );
+  assert.deepEqual(await f.api(path, { user: 'helper', body: { name: ' 客户甲的备注名 ' } }), {
+    name: '客户甲的备注名',
+    contactAlias: '客户甲的备注名',
+  });
+  assert.equal((await f.metaEvent(first.id, 'alias-update', '补一条消息')).status, 200);
+  const [saved] = await f.threads('q=客户甲的备注名');
+  assert.equal(saved.id, mine.id);
+  assert.equal(saved.name, '客户甲的备注名');
+  assert.equal(saved.handle, other.handle);
+  assert.equal((await f.threads('scope=' + second.id))[0].name, '同一客户');
+  assert.deepEqual(await f.api(path, { user: 'helper', body: { name: '' } }), {
+    name: '同一客户',
+    contactAlias: '',
+  });
+  assert.deepEqual(await f.threads('q=客户甲的备注名'), []);
+});
+
 test('扫码后才新增收件箱，取消待扫码连接不影响已连接号码', async (t) => {
   const f = await startWhatsAppFixture();
   t.after(f.close);

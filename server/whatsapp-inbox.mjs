@@ -90,7 +90,17 @@ export class WhatsAppInbox {
           const account = this.store.number(id);
           if (!account?.display || account.disconnected) return;
           const imported = historical ? new Set() : null;
-          for (const event of messages) this.ingest(id, event, event.outgoing, live, imported);
+          for (const event of messages) {
+            if (event.name)
+              this.store.saveLinkedContact(
+                id,
+                event.address,
+                event.name,
+                undefined,
+                event.nameRank,
+              );
+            this.ingest(id, event, event.outgoing, live, imported);
+          }
           if (imported)
             for (const thread of imported)
               this.store.refresh(thread, this.now(), false, false, true);

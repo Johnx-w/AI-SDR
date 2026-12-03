@@ -5,6 +5,16 @@ import { whatsappError } from './whatsapp-api.mjs';
 
 export const baileysMessageId = (id) => typeof id === 'string' && /^[\w+/=-]{5,150}$/.test(id);
 const jid = (v) => (typeof v === 'string' && /^\d+@(s\.whatsapp\.net|lid)$/.test(v) ? v : '');
+
+function contactName(saved, verified, profile) {
+  const names = [profile, verified, saved];
+  for (let index = names.length - 1; index >= 0; index--) {
+    const value = names[index];
+    if (typeof value === 'string' && value.trim())
+      return { name: value.trim().slice(0, 150), nameRank: index + 1 };
+  }
+  return { name: '', nameRank: 0 };
+}
 function profileUrl(value) {
   if (typeof value !== 'string' || value.length > 2048) return;
   try {
@@ -87,7 +97,11 @@ export function baileysMessage(sdk, message) {
     customer: phoneJid?.split('@')[0] ?? '',
     bsuid: lid,
     address,
-    name: key.fromMe ? '' : String(message.pushName || '').slice(0, 150),
+    ...contactName(
+      null,
+      key.fromMe ? null : message.verifiedBizName,
+      key.fromMe ? null : message.pushName,
+    ),
     type,
     time,
     body: String(body || '').slice(0, 4096),
@@ -195,11 +209,11 @@ export class WhatsAppLinkedDevice {
     if (!Array.isArray(contacts) || !contacts.length) return;
     this.store.atomic(() => {
       for (const item of contacts) {
-        const name =
-          [item?.name, item?.notify, item?.verifiedName, item?.username]
-            .find((value) => typeof value === 'string' && value.trim())
-            ?.trim()
-            .slice(0, 150) || '';
+        const { name, nameRank } = contactName(
+          item?.name,
+          item?.verifiedName,
+          item?.notify || item?.username,
+        );
         const image = item?.imgUrl;
         const avatarUrl = image === null || image === 'removed' ? '' : profileUrl(image);
         if (!name && avatarUrl === undefined && image !== 'changed') continue;
@@ -212,7 +226,7 @@ export class WhatsAppLinkedDevice {
         if (image === 'changed') this.refreshAvatar(id, addresses.values().next().value, true);
         if (name || avatarUrl !== undefined)
           for (const address of addresses)
-            this.store.saveLinkedContact(id, address, name, avatarUrl);
+            this.store.saveLinkedContact(id, address, name, avatarUrl, nameRank);
       }
     });
   }
@@ -433,6 +447,10 @@ export class WhatsAppLinkedDevice {
       session.qr = '';
       session.attempt = 0;
       for (const consume of session.initial.splice(0)) consume();
+      if (socket.resyncAppState && !session.contactSyncStarted) {
+        session.contactSyncStarted = true;
+        void socket.resyncAppState(['critical_unblock_low'], false).catch(() => {});
+      }
     }
     if (update.connection === 'close') {
       this.sessions.delete(id);
