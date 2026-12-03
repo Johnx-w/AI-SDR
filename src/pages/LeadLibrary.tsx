@@ -21,7 +21,6 @@ import { ContactTransfer } from '../components/ContactTransfer';
 import { CustomerProfile } from '../components/CustomerProfile';
 import { SupplementPanel } from '../components/SupplementPanel';
 import type { SupplementContext } from '../services/leadSupplements';
-import { WebsiteEvidencePanel } from '../components/WebsiteEvidencePanel';
 import { CustomerBusinessSummary } from '../components/CustomerBusinessSummary';
 import { leadLibrary as defaultLibrary, startLeadLibraryPolling } from '../services/leadLibrary';
 import type { Prospect } from '../services/leadLibrary';
@@ -642,7 +641,7 @@ export function LeadLibrary({
                 <div className="library-loading" role="status">
                   <RefreshCw className="spin" size={25} />
                   <h3>正在读取客户档案</h3>
-                  <p>加载客户画像与官网证据…</p>
+                  <p>加载客户画像与相关资料…</p>
                 </div>
               )
             ) : (
@@ -698,23 +697,11 @@ export function LeadLibrary({
                   />
                 ) : (
                   <>
-                    {tab === '客户画像' &&
-                      (SourceEvidence ? (
-                        <SourceEvidence key={viewed.id} id={viewed.id} />
-                      ) : (
-                        <section className="src-evidence" aria-label="来源摘要">
-                          <h3>来源摘要</h3>
-                          {viewed.source && <p>发现来源 · {viewed.source}</p>}
-                          <details>
-                            <summary>海关与名录记录</summary>
-                            <p>此客户档案没有已关联的海关提单、参展或名录导入记录。</p>
-                          </details>
-                        </section>
-                      ))}
                     <div className="detail-tabs">
-                      {['客户画像', '官网证据', '联系方式', '沟通与跟进', '原始字段'].map((t) => (
+                      {['客户画像', '联系方式', '沟通与跟进', '原始字段'].map((t) => (
                         <button
                           className={tab === t ? 'active' : ''}
+                          aria-pressed={tab === t}
                           onClick={() => {
                             setFocusOpportunity(false);
                             setTab(t);
@@ -727,15 +714,13 @@ export function LeadLibrary({
                     </div>
                     {tab === '客户画像' && (
                       <CustomerProfile
+                        key={viewed.id}
                         lead={viewed}
                         typeLabel={typeNames[viewed.type] || viewed.type}
                         onSupplement={setSupplement}
-                      />
-                    )}
-                    {tab === '官网证据' && (
-                      <WebsiteEvidencePanel
-                        cards={viewed.websiteProductEvidence}
-                        loading={!viewed.contactResponsibilitiesLoaded && !detailError}
+                        onRetryTrade={() => leadLibrary.retryTradeRecords(viewed.id)}
+                        detailLoading={!viewed.contactResponsibilitiesLoaded && !detailError}
+                        sourceDetails={SourceEvidence && <SourceEvidence id={viewed.id} />}
                       />
                     )}
                     {tab === '联系方式' && (

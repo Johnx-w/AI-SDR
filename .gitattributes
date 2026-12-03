@@ -8,5 +8,8 @@ tests/cloud-source-preview.test.mjs export-ignore
 # WhatsApp 本机验收替身和测试凭据不随应用发布。
 tests/helpers/whatsapp-fixture.mjs export-ignore
 tests/whatsapp-*.test.mjs export-ignore
+# 客户画像本地验收数据和浏览器验收脚本不随应用发布。
+scripts/acceptance-customer-profile.mjs export-ignore
+scripts/verify-customer-profile-browser.mjs export-ignore
 tests/fixtures/*.pdf binary
 vendor/docling/** -text

@@ -27,6 +27,35 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test('贸易重试只替换当前客户资料，其他主体及旧连接的结果不可归入客户', async () => {
+  const pending = deferred();
+  let retry = pending.promise;
+  const failedLead = { ...lead, tradeRecords: { status: 'failed' } };
+  const client = new LeadLibraryClient(async (url, { method }) => {
+    assert.equal(url, '/api/v1/leads/real/customer-1/trade-records/retry');
+    assert.equal(method, 'POST');
+    return retry;
+  });
+  client.prime('', snapshot(), { ...detail('one', 1, failedLead), version: 'revision:1' });
+  const result = { ...snapshot(), leadId: lead.id, tradeRecords: { status: 'no_match' } };
+  const request = client.retryTradeRecords(lead.id);
+  pending.resolve(Response.json(result));
+  await request;
+  assert.deepEqual(client.cachedDetail(lead.id), { ...lead, tradeRecords: result.tradeRecords });
+
+  retry = Promise.resolve(Response.json({ ...result, leadId: 'other-company' }));
+  await assert.rejects(client.retryTradeRecords(lead.id), /未收到此客户/);
+
+  const outdated = deferred();
+  retry = outdated.promise;
+  const oldRequest = client.retryTradeRecords(lead.id);
+  client.reset();
+  client.prime('', snapshot('two'), { ...detail('two', 1, failedLead), version: 'revision:1' });
+  outdated.resolve(Response.json(result));
+  await assert.rejects(oldRequest, /未收到此客户/);
+  assert.deepEqual(client.cachedDetail(lead.id), failedLead);
+});
+
 test('点击已预载的客户档案时单独读回官网职责，并复用完整结果', async () => {
   const ready = { ...lead, contactResponsibilitiesLoaded: true };
   const calls = [];

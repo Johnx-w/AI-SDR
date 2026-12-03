@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { buildProductWebsiteEvidence } from '../server/product-website-evidence.mjs';
 import { loadModule } from './helpers/modules.mjs';
 
-const { WebsiteEvidencePanel } = loadModule(
+const { ProfileProducts, WebsiteEvidencePanel } = loadModule(
   new URL('../src/components/WebsiteEvidencePanel.tsx', import.meta.url),
 );
 const website = 'https://windowshop.example.org/';
@@ -18,8 +18,10 @@ const product = (value, quote, source_url = catalog) => ({
 });
 const render = (cards) =>
   renderToStaticMarkup(React.createElement(WebsiteEvidencePanel, { cards }));
+const preview = (products, cards) =>
+  renderToStaticMarkup(React.createElement(ProfileProducts, { products, cards }));
 
-test('共享换季文案的品类各保留标题，官网图与发布页对应，页面仅展示摘要和来源配图', () => {
+test('共享换季文案的品类各保留标题，画像图片按品类关联，原文在完整官网资料中展开', () => {
   const promo = "It's all about colour this season with bold patterns, metallics...";
   const cards = buildProductWebsiteEvidence(
     {
@@ -50,16 +52,23 @@ test('共享换季文案的品类各保留标题，官网图与发布页对应�
       [website + 'Roman-Blinds.png', '罗马帘', catalog],
     ],
   );
+  assert.deepEqual(cards[0].products, [
+    { name: '卷帘', services: [], imageUrl: website + 'Roller-Blinds.jpg' },
+    { name: '罗马帘', services: [], imageUrl: website + 'Roman-Blinds.png' },
+  ]);
   const html = render(cards);
   assert.match(html, /官网列出卷帘和罗马帘。.*官网出处.*<img/);
-  assert.doesNotMatch(
-    html,
-    /<details|查看原文|<blockquote|colour this season|dummy\.png|logo\.png/,
-  );
+  assert.match(html, /<details[^>]*><summary>查看原文<\/summary><blockquote>Roller Blinds/);
+  assert.doesNotMatch(html, /colour this season|dummy\.png|logo\.png/);
   assert.match(
     html,
-    /<a href="https:\/\/windowshop\.example\.org\/Roller-Blinds\.jpg" target="_blank"/,
+    /<a[^>]* href="https:\/\/windowshop\.example\.org\/Roller-Blinds\.jpg" target="_blank"/,
   );
+  const outline = preview(['卷帘', 'Roman Blinds', '其他品类'], cards);
+  assert.match(outline, /放大图片 · 卷帘.*卷帘 · 官网出处/);
+  assert.match(outline, /放大图片 · 罗马帘.*Roman Blinds · 官网出处/);
+  assert.match(outline, /其他品类/);
+  assert.doesNotMatch(outline, /<blockquote|查看原文|官网列出卷帘和罗马帘/);
 });
 
 test('配套服务只归到原文明确对应的产品，保留必要片段', () => {
@@ -96,6 +105,26 @@ test('配套服务只归到原文明确对应的产品，保留必要片段', ()
   );
   assert.deepEqual(cards[1].quotes, ['we measure and install Roman Blinds.']);
   assert.ok(cards.every(({ images }) => !images.length));
+  const outline = preview(['卷帘', '罗马帘'], cards);
+  assert.match(outline, /罗马帘 · 官网出处[^<]+<svg.*?<small>量尺、安装<\/small>/);
+  assert.doesNotMatch(outline, /<img|放大图片|官网列出/);
+  assert.doesNotMatch(outline.split('罗马帘 · 官网出处')[0], /量尺|安装/);
+});
+
+test('品类名称与图片文件名冲突时保留官网明确写出的图片品类', () => {
+  const cards = buildProductWebsiteEvidence(
+    {
+      website,
+      facts: [product('Roman Blinds', 'Roman Blinds'), product('Roller Blinds', 'Roller Blinds')],
+    },
+    [{ url: catalog, content: '<img alt="Roller Blinds" src="/Roman-Blinds.jpg">' }],
+  );
+  assert.deepEqual(cards[0].products, [
+    { name: '罗马帘', services: [] },
+    { name: '卷帘', services: [], imageUrl: website + 'Roman-Blinds.jpg' },
+  ]);
+  assert.match(preview(['罗马帘', '卷帘'], cards), /放大图片 · 卷帘/);
+  assert.doesNotMatch(preview(['罗马帘', '卷帘'], cards), /放大图片 · 罗马帘/);
 });
 
 test('已存官网目录标题可单独证实品类，图片可缺省', () => {
@@ -111,6 +140,7 @@ test('已存官网目录标题可单独证实品类，图片可缺省', () => {
       summary: '官网列出罗马帘。',
       quotes: ['Roman Blinds'],
       images: [],
+      products: [{ name: '罗马帘', services: [] }],
     },
   ]);
 });
@@ -128,7 +158,7 @@ test('无匹配依据或第三方来源的宣传不能生成卡片', () => {
     [{ url: catalog, content: '<h1>Get ready for summer</h1><p>Shop now!</p>' }],
   );
   assert.deepEqual(cards, []);
-  assert.match(render(cards), /尚无可核对的官网产品证据/);
+  assert.match(render(cards), /尚无可核对的官网产品资料/);
   assert.doesNotMatch(render(cards), /查看原文|<a\b|<img/);
 });
 

@@ -9,6 +9,12 @@
   border-radius: 12px;
   background: var(--color-surface-muted);
 }
+.profile-discovery {
+  margin: 12px 0 0;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
 .profile-overview-heading {
   display: flex;
   align-items: center;
@@ -97,19 +103,6 @@
   font-size: 13px;
   font-weight: 600;
 }
-.profile-product-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.profile-product-tags > span {
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: var(--color-surface-muted);
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
 .profile-business-card {
   padding: 16px;
   border: 1px solid var(--color-border);
@@ -159,8 +152,7 @@
   font-size: 11px;
   line-height: 1.7;
 }
-.profile-more-details,
-.profile-more-products {
+.profile-more-details {
   font-size: 12px;
 }
 .profile-more-products {
@@ -175,8 +167,46 @@
   border-top: 1px solid var(--color-border);
   padding-top: 16px;
 }
-.profile-more-products .profile-product-tags {
+.profile-more > details,
+.profile-more > .src-evidence {
+  margin-top: 12px;
+}
+.profile-more > details > summary {
+  width: fit-content;
+}
+.profile-more > details > .website-evidence-list,
+.profile-more > .profile-updated {
   margin-top: 10px;
+}
+.profile-trade-status {
+  margin-top: 10px;
+  line-height: 1.7;
+}
+.profile-trade-status p {
+  margin: 0 0 3px;
+  overflow-wrap: anywhere;
+}
+.profile-trade-record {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  scroll-margin: 12px;
+}
+.profile-trade-record:focus {
+  outline: 2px solid var(--color-primary-text);
+  outline-offset: -2px;
+}
+.profile-trade-record .profile-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 16px;
+}
+.profile-trade-record .profile-facts > div:first-child {
+  grid-column: 1 / -1;
+}
+.profile-trade-record > a {
+  margin-top: 8px;
 }
 .profile-extra-fields {
   display: grid;
@@ -194,6 +224,9 @@
   .profile-overview {
     padding: 16px;
   }
+  .profile-trade-record .profile-facts {
+    grid-template-columns: 1fr;
+  }
 }
 .profile-opportunities {
   display: grid;
@@ -209,6 +242,29 @@
 .profile-opportunity h4 {
   margin: 0;
   font-size: 13px;
+}
+.profile-opportunity-rating {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+.profile-trade-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 10px 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.profile-trade-evidence span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.profile-next-question {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
 }
 .profile-opportunity-analysis {
   padding: 12px 14px;
