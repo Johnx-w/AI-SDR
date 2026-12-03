@@ -1,4 +1,5 @@
 import { useLocation, useSearchParams } from 'react-router-dom';
+import { CustomsConnectionPage } from '../components/CustomsConnectionPage';
 import { SectionWorkspace } from '../components/SectionWorkspace';
 import { lazy, useEffect, useState } from 'react';
 import {
@@ -25,13 +26,13 @@ import {
 } from '../domain/connection-settings.mjs';
 import type { ConnectionFormAction } from '../domain/connection-settings.mjs';
 
-const CustomsPage =
+const DemoCustomsPage =
   import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources'
     ? lazy(() => import('../demo/CustomsConnectionPage'))
     : null;
 const connectionViews = [
   { id: 'search', label: '搜索 API', icon: Globe2 },
-  ...(CustomsPage ? [{ id: 'customs', label: '海关数据', icon: Ship }] : []),
+  { id: 'customs', label: '海关数据', icon: Ship },
   { id: 'feishu', label: '飞书同步', icon: Database },
   { id: 'models', label: '大语言模型 API', icon: Sparkles },
 ];
@@ -91,7 +92,7 @@ export function ApiConnections() {
   const [params, setParams] = useSearchParams();
   const view =
     connectionViews.find((item) => item.id === params.get('tab')) ||
-    (CustomsPage ? connectionViews.find((item) => item.id === 'customs')! : connectionViews[0]);
+    (DemoCustomsPage ? connectionViews.find((item) => item.id === 'customs')! : connectionViews[0]);
   const { notify } = useWorkspace();
   const [settings, setSettings] = useState<ConnectionSettings | null>(null);
   const [form, setForm] = useState(createConnectionForm);
@@ -327,7 +328,15 @@ export function ApiConnections() {
       }}
     >
       <div className="section-page">
-        {view.id === 'customs' && CustomsPage ? <CustomsPage /> : settingsForm()}
+        {view.id === 'customs' ? (
+          DemoCustomsPage ? (
+            <DemoCustomsPage />
+          ) : (
+            <CustomsConnectionPage />
+          )
+        ) : (
+          settingsForm()
+        )}
       </div>
     </SectionWorkspace>
   );

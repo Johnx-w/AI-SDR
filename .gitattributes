@@ -1,4 +1,12 @@
 # 历史文档保留在 Git，排除出云端发布包。
 docs/archive export-ignore
+# 多来源获客的本地模拟、凭据和夹具不随应用发布。
+src/demo export-ignore
+tests/fixtures/acquisition-sources export-ignore
+tests/local-source-preview.test.mjs export-ignore
+tests/cloud-source-preview.test.mjs export-ignore
+# WhatsApp 本机验收替身和测试凭据不随应用发布。
+tests/helpers/whatsapp-fixture.mjs export-ignore
+tests/whatsapp-*.test.mjs export-ignore
 tests/fixtures/*.pdf binary
 vendor/docling/** -text

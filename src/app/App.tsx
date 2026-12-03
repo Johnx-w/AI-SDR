@@ -2,23 +2,17 @@ import { createPortal } from 'react-dom';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
-  ArrowUpRight,
   Bell,
   Building2,
   MessagesSquare,
   Check,
   ChevronDown,
-  ChevronRight,
   ClipboardList,
-  Command,
-  Globe2,
   LayoutDashboard,
   MessageSquare,
   FolderOpen,
   Menu,
-  Search,
   Settings2,
-  Sparkles,
   UsersRound,
   X,
   Zap,
@@ -30,6 +24,7 @@ import { OverviewReminders } from '../components/OverviewReminders';
 import type { InitialPage } from './initialPage';
 import { leadLibrary as defaultLibrary, type LeadLibraryClient } from '../services/leadLibrary';
 import { outreachApi, type OutreachState } from '../outreachApi';
+import { AccountMenu, type WorkspaceAccount } from './AccountMenu';
 const routeLoaders = {
   '/': () => import('../pages/Dashboard').then(({ Dashboard }) => ({ default: Dashboard })),
   '/automation': () =>
@@ -105,8 +100,7 @@ function WorkspaceNavigation({ onNavigate }: { onNavigate: () => void }) {
   }, [hint]);
   return (
     <>
-      {' '}
-      <nav>
+      <nav aria-label="主导航">
         {nav.map(({ path, name, icon: Icon }) => (
           <NavLink
             key={path}
@@ -152,10 +146,12 @@ export function App({
   library,
   initial,
   pageComponents,
+  account,
 }: {
   library?: LeadLibraryClient;
   initial?: InitialPage;
   pageComponents?: PageComponents;
+  account?: WorkspaceAccount;
 } = {}) {
   const Dashboard = pageComponents?.['/'] ?? LazyDashboard;
   const Automation = pageComponents?.['/automation'] ?? LazyAutomation;
@@ -166,33 +162,34 @@ export function App({
   const Materials = pageComponents?.['/materials'] ?? LazyMaterials;
   const ApiConnections = pageComponents?.['/settings'] ?? LazyApiConnections;
   const { toast, notify } = useWorkspace();
-  const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', listener);
-    return () => window.removeEventListener('keydown', listener);
-  }, []);
   const location = useLocation();
   const taskBehindSettings =
-    import.meta.env?.DEV &&
-    import.meta.env?.MODE === 'local-sources' &&
-    location.pathname === '/settings' &&
-    location.state?.sourceTask?.pathname === '/automation'
+    location.pathname === '/settings' && location.state?.sourceTask?.pathname === '/automation'
       ? location.state.sourceTask
       : undefined;
   const navigate = useNavigate();
-  const [search, setSearch] = useState('');
   const [mobile, setMobile] = useState(false);
   const [notifications, setNotifications] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  function closeNavigation() {
+    setMobile(false);
+    setNotifications(false);
+  }
+  useEffect(() => {
+    if (!mobile) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || notifications) return;
+      setMobile(false);
+      menuButton.current?.focus();
+    };
+    document.addEventListener('keydown', dismiss);
+    return () => document.removeEventListener('keydown', dismiss);
+  }, [mobile, notifications]);
   const notificationButton = useRef<HTMLButtonElement>(null);
   const notificationPanel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!notifications) return;
+    notificationPanel.current?.focus();
     const dismiss = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
@@ -258,7 +255,6 @@ export function App({
       document.removeEventListener('visibilitychange', refresh);
     };
   }, []);
-  const current = nav.find((item) => item.path === location.pathname);
   const boot = useRef(initial);
   const initialLocationKey = useRef(location.key);
   const initialPage = location.key === initialLocationKey.current ? boot.current : undefined;
@@ -305,10 +301,16 @@ export function App({
   return (
     <div className="app-shell workspace-shell">
       {mobile && (
-        <button className="sidebar-shade" aria-label="关闭导航" onClick={() => setMobile(false)} />
+        <button className="sidebar-shade" aria-label="关闭导航" onClick={closeNavigation} />
       )}
-      <aside className={`sidebar ${mobile ? 'open' : ''}`}>
-        <NavLink className="brand" to="/" aria-label="ShadeFlow 首页" title="ShadeFlow 首页">
+      <aside id="workspace-navigation" className={`sidebar ${mobile ? 'open' : ''}`}>
+        <NavLink
+          className="brand"
+          to="/"
+          aria-label="ShadeFlow 首页"
+          title="ShadeFlow 首页"
+          onClick={closeNavigation}
+        >
           <span className="brand-mark">
             <span />
             <span />
@@ -320,7 +322,13 @@ export function App({
             <small>外贸窗饰获客工作台</small>
           </span>
         </NavLink>
-        <button className="workspace-switch" onClick={() => navigate('/settings')}>
+        <button
+          className="workspace-switch"
+          onClick={() => {
+            closeNavigation();
+            navigate('/settings');
+          }}
+        >
           <span className="workspace-logo">
             <Building2 size={20} />
           </span>
@@ -330,115 +338,62 @@ export function App({
           </span>
           <ChevronDown size={14} />
         </button>
-        <div className="nav-caption">WORKSPACE</div>
-        <WorkspaceNavigation onNavigate={() => setMobile(false)} />
-        <div className="sidebar-market">
-          <span className="tiny-label">获客范围</span>
-          <div>
-            <Globe2 size={16} />
-            <span>按任务与计划设置</span>
-          </div>
-          <p>从发现潜客，到持续跟进。</p>
-        </div>
+        <WorkspaceNavigation onNavigate={closeNavigation} />
         <div className="sidebar-bottom">
-          <div className="assistant-card">
-            <div>
-              <Sparkles size={16} />
-              <strong>让 AI 帮你多走一步</strong>
-            </div>
-            <p>
-              发现客户、研究画像，
-              <br />
-              把精力留给有价值的沟通。
-            </p>
-            <button onClick={() => navigate('/automation')}>
-              创建获客任务 <ArrowUpRight size={15} />
-            </button>
-          </div>
-          <div className="sidebar-footer">
-            <span className="team-avatar">J</span> 外贸团队 <ChevronDown size={14} />
-          </div>
+          <button
+            ref={notificationButton}
+            type="button"
+            className="workspace-account-trigger notification-button"
+            aria-label="通知"
+            title="通知"
+            aria-expanded={notifications}
+            aria-controls={notifications ? 'notification-panel' : undefined}
+            onClick={() => setNotifications(!notifications)}
+          >
+            <span className="team-avatar" aria-hidden="true">
+              <Bell size={17} />
+              {reminderCount > 0 && <i />}
+            </span>
+            <span className="workspace-account-label">通知</span>
+          </button>
+          <AccountMenu account={account} />
         </div>
       </aside>
+      {notifications && (
+        <div
+          ref={notificationPanel}
+          id="notification-panel"
+          className="workspace-notification-popup"
+          role="region"
+          aria-label="待处理提醒"
+          tabIndex={-1}
+        >
+          <OverviewReminders
+            data={reminders}
+            loading={reminderLoading}
+            error={reminderError}
+            onOpen={(to) => {
+              closeNavigation();
+              navigate(to);
+            }}
+          />
+        </div>
+      )}
       <div className="main-shell">
-        <header className="topbar">
-          <div className="breadcrumb">
-            <button
-              className="icon-button mobile-menu"
-              aria-label="展开导航"
-              onClick={() => setMobile(true)}
-            >
-              <Menu size={20} />
-            </button>
-            <span>工作空间</span>
-            <ChevronRight size={14} />
-            <strong>{current?.name || '工作空间'}</strong>
-          </div>
-          <div className="topbar-right">
-            <form
-              className="global-search"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const query = new URLSearchParams({ q: search });
-                if (location.search.includes('dataset=real')) query.set('dataset', 'real');
-                navigate(`/leads?${query}`);
-              }}
-            >
-              <Search size={15} />
-              <input
-                ref={searchRef}
-                aria-label="搜索客户"
-                placeholder="搜索客户、公司、邮箱或关键词…"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-              <kbd>
-                <Command size={10} /> K
-              </kbd>
-            </form>
-            <button
-              ref={notificationButton}
-              className="icon-button notification-button"
-              aria-label="通知"
-              aria-expanded={notifications}
-              aria-controls="notification-panel"
-              onClick={() => setNotifications(!notifications)}
-            >
-              <Bell size={18} />
-              {reminderCount > 0 && <i />}
-            </button>
-            <div className="topbar-divider" />
-            <button
-              className="user-avatar"
-              aria-label="工作区设置"
-              onClick={() => navigate('/settings')}
-            >
-              J
-            </button>
-          </div>
-        </header>
-        {notifications && (
-          <div ref={notificationPanel} id="notification-panel">
-            <OverviewReminders
-              data={reminders}
-              loading={reminderLoading}
-              error={reminderError}
-              onOpen={(to) => {
-                setNotifications(false);
-                navigate(to);
-              }}
-            />
-          </div>
-        )}
+        <button
+          ref={menuButton}
+          type="button"
+          className="icon-button mobile-menu workspace-menu-button"
+          aria-label="展开导航"
+          aria-expanded={mobile}
+          aria-controls="workspace-navigation"
+          onClick={() => (mobile ? closeNavigation() : setMobile(true))}
+        >
+          <Menu size={20} />
+        </button>
         <main>
           <Suspense fallback={<p role="status">正在读取页面…</p>}>
-            <Routes
-              location={
-                import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources'
-                  ? taskBehindSettings || location
-                  : undefined
-              }
-            >
+            <Routes location={taskBehindSettings || location}>
               <Route path="/" element={<Dashboard />} />
               <Route
                 path="/leads"
@@ -462,13 +417,12 @@ export function App({
               <Route
                 path="/automation"
                 element={
-                  import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources' ? (
-                    <div style={{ display: taskBehindSettings ? 'none' : 'contents' }}>
-                      <Automation />
-                    </div>
-                  ) : (
+                  <div
+                    hidden={!!taskBehindSettings}
+                    style={!taskBehindSettings ? { display: 'contents' } : undefined}
+                  >
                     <Automation />
-                  )
+                  </div>
                 }
               />
               <Route path="/reports" element={<Navigate to="/" replace />} />

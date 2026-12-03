@@ -33,6 +33,7 @@ import {
   marketLabel,
 } from '../domain/lead-library-filters';
 import './LeadLibrary.css';
+import '../components/acquisition-sources.css';
 
 const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources';
 const SourceEvidence = localDemo
@@ -697,9 +698,19 @@ export function LeadLibrary({
                   />
                 ) : (
                   <>
-                    {SourceEvidence && tab === '客户画像' && (
-                      <SourceEvidence key={viewed.id} id={viewed.id} />
-                    )}
+                    {tab === '客户画像' &&
+                      (SourceEvidence ? (
+                        <SourceEvidence key={viewed.id} id={viewed.id} />
+                      ) : (
+                        <section className="src-evidence" aria-label="来源摘要">
+                          <h3>来源摘要</h3>
+                          {viewed.source && <p>发现来源 · {viewed.source}</p>}
+                          <details>
+                            <summary>海关与名录记录</summary>
+                            <p>此客户档案没有已关联的海关提单、参展或名录导入记录。</p>
+                          </details>
+                        </section>
+                      ))}
                     <div className="detail-tabs">
                       {['客户画像', '官网证据', '联系方式', '沟通与跟进', '原始字段'].map((t) => (
                         <button

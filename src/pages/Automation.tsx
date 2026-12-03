@@ -60,11 +60,12 @@ import { formatBeijingTime } from '../domain/date-time.mjs';
 import { ScheduledAcquisition } from './ScheduledAcquisition';
 import { ExecutionRecords } from './ExecutionRecords';
 
-import { defaultConfig, labels, type Source } from '../demo/sourceModel';
+import { AcquisitionSources } from '../components/AcquisitionSources';
+import { defaultConfig, labels, type Source } from '../domain/acquisition-sources';
 const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources';
 const SourceOptions = localDemo
-  ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceOptions })))
-  : null;
+  ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.DemoSourceOptions })))
+  : AcquisitionSources;
 const SourceResults = localDemo
   ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceResults })))
   : null;
@@ -388,7 +389,11 @@ export function Automation() {
   }
   const weeklyRuns = (timing.weekdays?.length ?? 0) * timing.times.length;
   const sourceError = !localDemo
-    ? ''
+    ? !config.sources.length
+      ? '至少选择一种获客来源'
+      : config.sources.some((s) => s !== 'web')
+        ? '所选来源暂不可执行。取消选中其他来源后可运行官网获客。'
+        : ''
     : config.sources.includes('customs') && !customsConnected
       ? '请先配置海关数据并测试连接'
       : !config.sources.length
@@ -654,13 +659,11 @@ export function Automation() {
           )}
         </p>
       </div>
-      {localDemo && (
-        <div className="acq-summary-block">
-          <h3>获客来源</h3>
-          <p>{config.sources.map((s) => labels[s]).join('、') || '尚未选择'}</p>
-          {sourceError && <small>{sourceError}</small>}
-        </div>
-      )}
+      <div className="acq-summary-block">
+        <h3>获客来源</h3>
+        <p>{config.sources.map((s) => labels[s]).join('、') || '尚未选择'}</p>
+        {sourceError && <small>{sourceError}</small>}
+      </div>
       <button
         className="btn primary acq-submit"
         form="acquisition-create"
@@ -810,23 +813,21 @@ export function Automation() {
                 }}
               >
                 <fieldset className="acq-form-fields" disabled={locked}>
-                  {SourceOptions && (
-                    <SourceOptions
-                      config={config}
-                      update={setConfig}
-                      onCustomsConnectionChange={setCustomsConnected}
-                      settingsState={{
-                        sourceTask: {
-                          pathname: '/automation',
-                          search: location.search,
-                          state: { sourceDraft: { config, input, targetCount } },
-                        },
-                      }}
-                      country={input.country}
-                      products={productFilters}
-                      pending={(s, b) => setUnconfirmed((v) => ({ ...v, [s]: b }))}
-                    />
-                  )}
+                  <SourceOptions
+                    config={config}
+                    update={setConfig}
+                    onCustomsConnectionChange={setCustomsConnected}
+                    settingsState={{
+                      sourceTask: {
+                        pathname: '/automation',
+                        search: location.search,
+                        state: { sourceDraft: { config, input, targetCount } },
+                      },
+                    }}
+                    country={input.country}
+                    products={productFilters}
+                    pending={(s, b) => setUnconfirmed((v) => ({ ...v, [s]: b }))}
+                  />
                   <section className="panel acq-config-section">
                     <header>
                       <span className="acq-step-number">01</span>

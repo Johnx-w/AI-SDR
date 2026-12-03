@@ -1039,6 +1039,25 @@ function BatchProgressDetail({
       void acquisitionApi.job(job.id).then(setReviewedJob, () => {});
   }
   const insertedRows = rows.filter(({ row }) => row.result === 'inserted');
+  const insertedBySource = new Map<string, Set<string | number>>();
+  for (const { row, index } of insertedRows) {
+    const sources = new Set(
+      [row.source_kind, ...(row.discovery_sources || []).map((source) => source.kind)].filter(
+        (source) => source !== undefined,
+      ),
+    );
+    for (const source of sources.size ? sources : ['unattributed' as const]) {
+      const label =
+        source === 'unattributed'
+          ? '未标注来源'
+          : source === 'maps'
+            ? '地图'
+            : searchSourceLabels[source];
+      const ids = insertedBySource.get(label) || new Set();
+      ids.add(row.record_id || index);
+      insertedBySource.set(label, ids);
+    }
+  }
   const otherRows = rows.filter(
     ({ row }) =>
       !['inserted', 'review'].includes(row.result) || row.review_resolution?.status === 'rejected',
@@ -1434,6 +1453,20 @@ function BatchProgressDetail({
             </div>
           )}
         </BatchDetailSection>
+      )}
+      {insertedBySource.size > 0 && (
+        <details>
+          <summary>各渠道发现的新客户</summary>
+          <p>同一客户可能由多个渠道发现。各渠道数量按本轮已记录的来源统计。</p>
+          <dl className="batch-metrics">
+            {[...insertedBySource].map(([label, ids]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{ids.size}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
       )}
       {insertedRows.length > 0 && (
         <BatchDetailSection title={`本轮新增（${insertedRows.length}）`} items={insertedRows}>

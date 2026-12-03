@@ -8,7 +8,9 @@ T12 自动同步随本次版本交付，使用运行环境有效飞书连接和�
 
 ## 当前业务与运行入口
 
-[社媒沟通与账号接入](social-inboxes.md)包含五个渠道的连接方式、页面状态和浏览器验收范围。
+[公共导航与账户菜单](architecture.md#公共导航与账户菜单)说明桌面窄栏、手机导航和独立账户演示入口。
+
+[社媒沟通与账号接入](social-inboxes.md)说明 WhatsApp 的 Baileys 扫码、Meta Cloud API、项目协作、AI 回复及实号盘点。Facebook、Instagram、X 和 LinkedIn 保留接入界面。
 
 获客计划、官网准入、跨批累计新增和 Scrapling 排队补抓已有本地实现。「所有国家」覆盖筛选栏中的 25 个出口市场，新任务及重跑默认仅获客。官网读取失败时可启用 AnySearch 正文和 Common Crawl 近期存档取证。仅生产或经销配件、面料的企业排除，兼营企业按成品供货证据判定。生产获客由用户启动。人工验证接续和历史漏收回查的本地入口见[获客复核](acquisition.md#人工网页验证与历史漏收回查)。见[现行获客规则](acquisition.md)、[实施规格](unified-acquisition/spec.md)、[实施任务](unified-acquisition/tasks.md)及[统一验收与发布报告](unified-acquisition/release-acceptance.md)。
 
@@ -30,7 +32,7 @@ T12 自动同步随本次版本交付，使用运行环境有效飞书连接和�
 | 飞书字段与数据归属                   | [飞书镜像填写规范](new-feishu-bitable-filling-spec.md)  | T2/T12 最新评估镜像；正式 Base 与测试环境分开，前三条模板保持停用 |
 | 自动首发检查范围                     | [测试用例与验收](acquisition-auto-first-touch-tests.md) | 当前业务预期和离线复跑入口；历史执行次数已归档                    |
 
-[多来源获客本地前端演示](acquisition.md#多来源获客本地前端演示)涵盖海关连接配置、样例提单查询、展会与行业名录。当前仅交付前端演示，真实服务商 API 尚未接入；本地启动方式、样例文件、浏览器验收命令及验证边界见对应章节。
+[多来源获客前端](acquisition.md#多来源获客前端)说明云端可使用的界面与暂未接通的服务，也提供本地完整流程的验收方法。
 
 [企业社媒主页获客](acquisition.md#从企业社媒主页发现企业)与原帖共用官网核验。社媒来源开关、内置官网规则和自定义排除域名见[平台过滤](acquisition.md#平台过滤)。
 

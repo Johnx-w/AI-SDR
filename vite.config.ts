@@ -105,9 +105,8 @@ export default defineConfig(({ mode }) => ({
     host: '127.0.0.1',
     port: Number(process.env.VITE_PORT || 5174),
     strictPort: true,
-    proxy:
-      mode === 'local-sources'
-        ? {}
-        : { '/api': `http://127.0.0.1:${process.env.VITE_API_PORT || 4311}` },
+    proxy: ['local-sources', 'workspace-shell-demo'].includes(mode)
+      ? {}
+      : { '/api': `http://127.0.0.1:${process.env.VITE_API_PORT || 4311}` },
   },
 }));
