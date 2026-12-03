@@ -1,4 +1,6 @@
 import { replyOriginals } from './material-faq.mjs';
+import { WhatsAppInbox, whatsappConfigured } from './whatsapp-inbox.mjs';
+import { handleWhatsApp, socialRoot } from './whatsapp-http.mjs';
 import { scopedPhotoDocs } from './workbook-photos.mjs';
 import { recordFollowUpTask } from './outreach-follow-ups.mjs';
 import { createServer } from 'node:http';
@@ -144,6 +146,7 @@ export function createApp({
   outreachServiceFactory,
   brandingOptions,
   localMailInspection,
+  whatsappOptions,
 } = {}) {
   const publicOrigin = env.PUBLIC_ORIGIN;
   if (publicOrigin) {
@@ -281,6 +284,16 @@ export function createApp({
     localMailInspection
       ? localMailInspection.draftModel
       : mailDraftModel(connections.environment(), fetchImpl);
+  let whatsapp;
+  const whatsappInbox = () =>
+    (whatsapp ??= new WhatsAppInbox({
+      env,
+      fetchImpl,
+      knowledge,
+      getDraftModel,
+      isMaintaining,
+      ...whatsappOptions,
+    }));
   const outreach = () =>
     (outbound ??= outreachServiceFactory
       ? outreachServiceFactory({ env })
@@ -532,6 +545,7 @@ export function createApp({
             direct: Number(Boolean(directTask)) + activeReviews.size,
             outreach: Number(Boolean(outbound?.running)) + (outbound?.preparing?.size || 0),
             replies: outbound?.replies?.pending.size || 0,
+            whatsapp: Number(Boolean(whatsapp?.work)),
             mail: outbound?.conversations?.pending.size || 0,
             business: business.active + (business.syncing || 0),
             customers: Number(Boolean(provider.syncing)),
@@ -589,6 +603,17 @@ export function createApp({
               url.pathname,
             );
           if (!localEdit) throw new ApiError(403, '本地验收工作区已关闭此业务操作。');
+        }
+        if (url.pathname.startsWith(socialRoot)) {
+          return await handleWhatsApp({
+            env,
+            request,
+            response,
+            url,
+            getInbox: whatsappInbox,
+            json,
+            readJson,
+          });
         }
         if (url.pathname === '/api/v1/overview') {
           if (request.method !== 'GET') throw new ApiError(405, '总览仅支持读取');
@@ -1509,6 +1534,7 @@ export function createApp({
     plans().start();
     if (env.CUSTOMER_BUSINESS_DB_PATH || env.BATCH_DB_PATH) business.start();
     if (env.OUTREACH_DB_PATH || jobs().outreachJobs().length) outreach().start();
+    if (whatsappConfigured(env)) whatsappInbox().start();
   };
   server.on('listening', () => {
     if (localMailInspection) return;
@@ -1542,7 +1568,7 @@ export function createApp({
       productKnowledge?.close();
       await provider.close();
     };
-    const pending = [batch?.close(), business.close()].filter(Boolean);
+    const pending = [batch?.close(), business.close(), whatsapp?.close()].filter(Boolean);
     cleanupWork = Promise.allSettled(pending).then(cleanup);
     void cleanupWork.catch((error) => console.error(error.message));
     schedules?.close();

@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright-core';
+import {
+  startWhatsAppFixture,
+  eventually,
+  faqId,
+  metaPhone,
+  hours,
+  users,
+} from './helpers/whatsapp-fixture.mjs';
+
+const executablePath = [
+  process.env.MAIL_BROWSER_PATH,
+  chromium.executablePath(),
+  String.raw`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+  String.raw`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+  '/usr/bin/chromium',
+  '/usr/bin/google-chrome',
+].find((path) => path && existsSync(path));
+const canRun = Boolean(executablePath && existsSync('dist/index.html'));
+
+test(
+  '从社媒沟通进入，两种接入设置、素材、回复和跨设备协作走正式界面',
+  { skip: !canRun, timeout: 45000 },
+  async (t) => {
+    const f = await startWhatsAppFixture({ authGateway: true });
+    t.after(f.close);
+    const browser = await chromium.launch({ executablePath });
+    t.after(() => browser.close());
+    await f.saveFaq(faqId(1), '周一至周五 09:00 至 17:00。');
+    const desktop = await browser.newPage({
+      viewport: { width: 1440, height: 900 },
+      httpCredentials: { username: 'owner', password: users.owner },
+    });
+    const pageErrors = [];
+    desktop.on('pageerror', (err) => pageErrors.push(err.message));
+    const go = async (page) => {
+      await page.goto(f.origin);
+      const menu = page.getByRole('button', { name: '展开导航' });
+      if (await menu.isVisible()) await menu.click();
+      await page.getByRole('link', { name: '社媒沟通', exact: true }).click();
+    };
+    await go(desktop);
+    await desktop.getByRole('button', { name: '渠道设置' }).click();
+    const settings = desktop.getByRole('region', { name: '渠道设置' });
+    await settings.getByRole('button', { name: '添加项目' }).click();
+    const project = desktop.getByRole('dialog', { name: '添加 WhatsApp 项目' });
+    await project.getByLabel('项目名称').fill('共同项目');
+    await project.getByLabel('项目默认提示词').fill('简洁');
+    await project.getByLabel('可查看和回复的项目成员').fill('helper');
+    await project.getByLabel('选择 ' + hours, { exact: true }).check();
+    await project.getByRole('button', { name: '保存项目' }).click();
+    await settings.getByText('共同项目', { exact: true }).waitFor();
+
+    async function add() {
+      await settings
+        .locator('.social-platforms button')
+        .filter({ has: desktop.getByText('WhatsApp', { exact: true }) })
+        .click();
+      return desktop.getByRole('dialog');
+    }
+    let dialog = await add();
+    await dialog.getByLabel('接入方式').selectOption('baileys');
+    await dialog.getByLabel('收件箱名称').fill('手机售后');
+    await dialog.getByRole('button', { name: '生成扫码二维码' }).click();
+    await dialog.getByRole('img', { name: 'WhatsApp 关联设备二维码' }).waitFor();
+    const linked = (await f.inboxes()).find((n) => n.transport === 'baileys');
+    await f.completeLink(linked.id);
+    await dialog.getByRole('button', { name: '完成', exact: true }).click();
+    await settings.getByRole('button', { name: '编辑 手机售后', exact: true }).click();
+    dialog = desktop.getByRole('dialog');
+    await dialog.getByLabel('所属项目').selectOption({ label: '共同项目' });
+    assert.equal(await dialog.getByLabel('AI 回复方式').inputValue(), 'draft');
+    await dialog.getByLabel('提示词来源').selectOption('number');
+    await dialog.getByLabel('号码提示词').fill('先打招呼');
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await settings.getByText(/Baileys 扫码 · 共同项目/).waitFor();
+
+    dialog = await add();
+    await dialog.getByLabel('WhatsApp Business Account ID').fill('30001');
+    await dialog.getByLabel('电话号码 ID').fill(metaPhone);
+    await dialog.getByLabel('系统用户访问令牌').fill('fixture-token');
+    await dialog.getByRole('button', { name: '验证商务号码' }).click();
+    await dialog.getByText(/Meta 已确认此号码启用同号共存/).waitFor();
+    await dialog.getByRole('button', { name: '接入账号' }).click();
+    await settings.getByRole('button', { name: '编辑 北美销售', exact: true }).click();
+    dialog = desktop.getByRole('dialog');
+    await dialog.getByLabel('所属项目').selectOption({ label: '共同项目' });
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await settings.getByText(/同号共存 · 共同项目/).waitFor();
+
+    await desktop.getByRole('button', { name: /^全部会话/ }).click();
+    await f.metaEvent(metaPhone, 'browser-incoming', hours);
+    f.linkedEvent('browser-incoming', hours);
+    await desktop.getByLabel('按项目筛选').selectOption({ label: '共同项目' });
+    const list = desktop.getByRole('region', { name: '会话列表' });
+    await list.getByRole('button', { name: /北美销售/ }).click();
+    const thread = desktop.getByRole('region', { name: '会话内容' });
+    await thread.getByRole('button', { name: '使用草稿' }).click();
+    const composer = thread.getByRole('textbox', { name: '回复内容' });
+    assert.match(await composer.inputValue(), /简洁 周一至周五/);
+    if (process.env.WHATSAPP_CHECK_IMAGES)
+      await desktop.screenshot({ path: join(process.env.WHATSAPP_CHECK_IMAGES, 'desktop.png') });
+    await composer.fill('人工修改后从北美号回复');
+    await thread.getByRole('button', { name: '发送回复' }).click();
+    await thread.getByText('人工修改后从北美号回复', { exact: true }).waitFor();
+    assert.equal(f.mobile.at(-1)?.phone, metaPhone);
+
+    const mobile = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      httpCredentials: { username: 'helper', password: users.helper },
+    });
+    mobile.on('pageerror', (err) => pageErrors.push(err.message));
+    await go(mobile);
+    const mobileList = mobile.getByRole('region', { name: '会话列表' });
+    await mobileList.getByRole('button', { name: /手机售后/ }).click();
+    const mobileThread = mobile.getByRole('region', { name: '会话内容' });
+    const mobileIdentity = mobileThread.locator('.social-thread-whatsapp-account');
+    assert.match(await mobileIdentity.innerText(), /\+86\d+ · 共同项目/);
+    assert.equal(
+      await mobileIdentity.evaluate((element) => getComputedStyle(element).whiteSpace),
+      'normal',
+    );
+    await mobileThread.getByText('先打招呼 周一至周五 09:00 至 17:00。', { exact: true }).waitFor();
+    if (process.env.WHATSAPP_CHECK_IMAGES)
+      await mobile.screenshot({ path: join(process.env.WHATSAPP_CHECK_IMAGES, 'mobile.png') });
+    f.advance(2000);
+    f.linkedEvent('browser-phone-reply', '我已经在手机回复', { outgoing: true });
+    await mobileThread.getByText('我已经在手机回复', { exact: true }).waitFor();
+    assert.equal(await mobileThread.getByRole('button', { name: '使用草稿' }).count(), 0);
+    await mobileThread.getByRole('button', { name: '返回会话列表' }).click();
+    await mobileList.getByRole('button', { name: /北美销售/ }).click();
+    await mobileThread.getByText('人工修改后从北美号回复', { exact: true }).waitFor();
+    assert.equal(await mobile.getByRole('button', { name: '渠道设置' }).count(), 0);
+    assert.ok(
+      await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    );
+    assert.deepEqual(pageErrors, []);
+    await eventually(() => f.sent.length === 1);
+  },
+);

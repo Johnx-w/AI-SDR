@@ -1,0 +1,174 @@
+import { metaAvailable, whatsappConfigured } from './whatsapp-inbox.mjs';
+import { validSignature, sameSecret, whatsappError } from './whatsapp-api.mjs';
+import { threadStatuses, workspaceUser, text } from './whatsapp-store.mjs';
+
+export const socialRoot = '/api/v1/social/connections/';
+const webhook = 'whatsapp/webhook';
+const integer = (value, min = 1) => {
+  const n = Number(value);
+  if (value === null || value === '' || !Number.isSafeInteger(n) || n < min || n > 2147483647)
+    throw whatsappError(400, '请求编号或页码无效');
+  return n;
+};
+const adminOnly = (user) => {
+  if (!user.admin) throw whatsappError(403, '当前账号没有 WhatsApp 管理权限');
+};
+
+async function metaWebhook({ env, request, response, query, json, getInbox }) {
+  if (!whatsappConfigured(env) || !metaAvailable(env))
+    throw whatsappError(503, 'WhatsApp 回调尚未配置');
+  if (request.method === 'GET') {
+    const challenge = query.get('hub.challenge');
+    if (
+      !/^\d{1,100}$/.test(challenge || '') ||
+      query.get('hub.mode') !== 'subscribe' ||
+      !sameSecret(query.get('hub.verify_token'), env.SOCIAL_WHATSAPP_WEBHOOK_TOKEN)
+    )
+      throw whatsappError(403, 'Meta 验证失败');
+    response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    return response.end(challenge);
+  }
+  if (request.method !== 'POST') throw whatsappError(405, '不支持此回调操作');
+  const parts = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    bytes += chunk.length;
+    if (bytes > 1024 * 1024) throw whatsappError(413, 'Webhook 内容过大');
+    parts.push(chunk);
+  }
+  const raw = Buffer.concat(parts);
+  if (!validSignature(raw, request.headers['x-hub-signature-256'], env.SOCIAL_WHATSAPP_APP_SECRET))
+    throw whatsappError(403, 'Meta 签名无效');
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    throw whatsappError(400, 'Webhook 格式无效');
+  }
+  getInbox().receive(payload);
+  return json(response, 200, { ok: true });
+}
+
+export async function handleWhatsApp({ env, request, response, url, getInbox, readJson, json }) {
+  response.setHeader('Cache-Control', 'private, no-store');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  const path = url.pathname.slice(socialRoot.length),
+    query = url.searchParams;
+  const method = request.method;
+  if (path === webhook) return metaWebhook({ env, request, response, query, json, getInbox });
+  // Other social channels still use their own connection workflows.
+  if (!/^(workspace$|whatsapp\/|sessions\/|inboxes\/|projects(?:\/|$)|threads\/)/.test(path))
+    throw whatsappError(404, '接口不存在');
+  if (!whatsappConfigured(env)) throw whatsappError(503, 'WhatsApp 收件箱尚未配置，请联系管理员');
+  const name = request.headers['x-shadeflow-user'];
+  if (
+    !workspaceUser(name) ||
+    !sameSecret(request.headers['x-shadeflow-gateway'], env.SOCIAL_GATEWAY_TOKEN)
+  )
+    throw whatsappError(401, '请用个人工作区账号登录');
+  const user = {
+    name,
+    admin: String(env.WHATSAPP_ADMIN_USERS)
+      .split(',')
+      .some((v) => v.trim() === name),
+  };
+  const inbox = getInbox(),
+    store = inbox.store;
+  const reply = (v) => json(response, 200, v);
+  const body = () => readJson(request, 1024 * 1024);
+  if (path === 'workspace' && method === 'GET') {
+    const project = query.get('project') || '';
+    const scope = query.get('scope') || 'all',
+      state = query.get('status') || 'all';
+    if (!/^[-\w]{1,100}$/.test(scope) || (state !== 'all' && !threadStatuses.includes(state)))
+      throw whatsappError(400, '会话筛选条件无效');
+    const page = store.workspace(user, {
+      scope,
+      project: !project || project === 'unbound' ? project : integer(project),
+      status: state,
+      q: text(query.get('q') || '', 200),
+      offset: integer(query.get('offset') || '0', 0),
+      settings: query.get('settings') === '1',
+    });
+    if (page.canManage)
+      for (const number of page.inboxes)
+        if (number.transport === 'baileys') {
+          const info = inbox.links.status(number.id);
+          number.status = info.status === 'connected' ? 'connected' : 'authorization_required';
+          number.issue = info.status === 'connected' ? '' : inbox.links.numberIssue(number.id);
+        }
+    return reply(page);
+  }
+  if (path === 'whatsapp/availability' && method === 'GET') {
+    adminOnly(user);
+    const meta = metaAvailable(env),
+      baileys = inbox.links.available;
+    return reply({ available: meta || baileys, meta, baileys });
+  }
+  if (path === 'whatsapp/verify' && method === 'POST') {
+    adminOnly(user);
+    return reply(await inbox.verify(await body(), user));
+  }
+  if (path === 'whatsapp/baileys' && method === 'POST') {
+    adminOnly(user);
+    return reply({ inbox: await inbox.addLinkedNumber(await body()) });
+  }
+  const linked = /^whatsapp\/baileys\/(baileys-[a-f0-9-]{36})$/.exec(path);
+  if (linked) {
+    adminOnly(user);
+    if (store.number(linked[1])?.transport !== 'baileys')
+      throw whatsappError(404, '没有找到此扫码号码');
+    if (method === 'GET') return reply(inbox.links.status(linked[1]));
+    if (method === 'POST') return reply(await inbox.links.connect(linked[1]));
+  }
+  const session = /^sessions\/([a-f0-9-]{36})\/(assets|bind)$/.exec(path);
+  if (session) {
+    adminOnly(user);
+    if (method === 'GET' && session[2] === 'assets') return reply(inbox.assets(session[1], user));
+    if (method === 'POST' && session[2] === 'bind')
+      return reply({ inbox: await inbox.bind(session[1], await body(), user) });
+  }
+  const number = /^inboxes\/([\w-]{1,80})$/.exec(path);
+  if (number && method === 'POST') {
+    adminOnly(user);
+    return reply({ inbox: store.saveNumber(number[1], await body(), inbox.now()) });
+  }
+  if (path === 'projects' && method === 'POST') {
+    adminOnly(user);
+    const input = await body();
+    if (input?.id !== undefined && (!Number.isSafeInteger(input.id) || input.id < 1))
+      throw whatsappError(400, '项目编号无效');
+    const id = store.saveProject(input);
+    return reply({ project: store.projects(user, true).find((p) => p.id === id) });
+  }
+  const thread = /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile))?$/.exec(path);
+  if (thread) {
+    const id = integer(thread[1]),
+      action = thread[2];
+    if (method === 'GET' && !action) {
+      const row = store.authorizedThread(id, user),
+        account = store.number(row.phone);
+      return reply(
+        store.detail(
+          row,
+          integer(query.get('page') ?? '1'),
+          inbox.now(),
+          account.transport === 'baileys'
+            ? inbox.links.numberIssue(row.phone)
+            : !metaAvailable(env)
+              ? 'Meta Cloud API 尚未配置'
+              : '',
+        ),
+      );
+    }
+    if (method === 'POST') {
+      const input = await body();
+      if (action === 'reply' || action === 'note')
+        return reply(await inbox.send(id, user, { ...input, note: action === 'note' }));
+      if (action === 'status') return reply(inbox.setStatus(id, user, input?.status));
+      if (action === 'draft') return reply(inbox.retryDraft(id, user));
+      if (action === 'reconcile') return reply(inbox.clearUncertain(id, user, input));
+    }
+  }
+  throw whatsappError(404, '接口不存在');
+}

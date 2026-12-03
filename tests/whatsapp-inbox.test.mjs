@@ -1,0 +1,424 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { WhatsAppStore } from '../server/whatsapp-store.mjs';
+import {
+  startWhatsAppFixture,
+  eventually,
+  faqId,
+  hours,
+  metaPhone,
+  unboundPhone,
+  linkedNumber,
+  customer,
+  social,
+} from './helpers/whatsapp-fixture.mjs';
+
+test('两条 WhatsApp 通道按号码同步，项目成员只看到所属号码，素材和提示词随项目及号码设置', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  assert.equal(
+    (
+      await f.request(social + 'workspace', {
+        trusted: false,
+        headers: { 'X-Shadeflow-User': 'owner' },
+      })
+    ).status,
+    401,
+  );
+  assert.equal((await f.request(social + 'projects', { user: 'outside', body: {} })).status, 403);
+  assert.deepEqual(await f.api('whatsapp/availability'), {
+    available: true,
+    meta: true,
+    baileys: true,
+  });
+  const meta = await f.connectMeta();
+  const unbound = await f.connectMeta(unboundPhone);
+  const linked = (await f.api('whatsapp/baileys', { body: { name: '中国售后' } })).inbox;
+  assert.equal(
+    (await f.request(social + 'whatsapp/baileys/' + linked.id, { user: 'helper' })).status,
+    403,
+  );
+  await f.completeLink(linked.id);
+  assert.equal((await f.inboxes()).find((n) => n.id === linked.id).account, '+' + linkedNumber);
+  assert.equal(meta.coexistence, true);
+  assert.equal(unbound.coexistence, false);
+  assert.deepEqual(await f.threads(), []);
+  assert.deepEqual((await f.api('workspace', { user: 'helper' })).inboxes, []);
+  const db = new DatabaseSync(join(f.path, 'outreach.sqlite'), { readOnly: true });
+  const secret = db.prepare('SELECT secret FROM wa_numbers WHERE id=?').get(meta.id).secret;
+  assert.ok(secret && !secret.includes('fixture-token'));
+  const encryptedAuth = db
+    .prepare('SELECT cipher FROM wa_baileys_auth WHERE phone=?')
+    .get(linked.id).cipher;
+  assert.ok(encryptedAuth && !encryptedAuth.includes('fixture-credential'));
+  db.close();
+  const replyA = '北美周一至周五 09:00–17:00。';
+  const replyB = '售后周二至周六 10:00–19:00。';
+  await f.saveFaq(faqId(1), replyA);
+  await f.saveFaq(faqId(2), replyB);
+  const projectA = await f.addProject('北美项目', '北美风格', [faqId(1)]);
+  const projectB = await f.addProject('售后项目', '售后风格', [faqId(2)], ['outside']);
+  await f.saveNumber(meta.id, { projectId: projectA.id });
+  await f.saveNumber(linked.id, { projectId: projectA.id });
+  assert.equal((await f.metaEvent(meta.id, 'wrong-waba', hours, { waba: '50002' })).status, 200);
+  assert.equal((await f.metaEvent(meta.id, 'bad-signature', hours, { signed: false })).status, 403);
+  assert.deepEqual(await f.threads(), []);
+  assert.equal((await f.metaEvent(meta.id, 'same-id', hours)).status, 200);
+  assert.equal((await f.metaEvent(meta.id, 'same-id', hours)).status, 200);
+  f.linkedEvent('same-id', hours);
+  f.linkedEvent('group-id', hours, { address: '12345@g.us' });
+  assert.equal((await f.metaEvent(unbound.id, 'same-id', hours)).status, 200);
+  await eventually(() => f.modelCalls.filter((call) => 'writing' in call).length === 2, '两条草稿');
+  const found = await f.threads();
+  assert.equal(found.length, 3);
+  const desk = Object.fromEntries(found.map((c) => [c.inbox, c.id]));
+  for (const id of [meta.id, linked.id]) {
+    await eventually(async () => (await f.detail(desk[id])).whatsapp.draft?.state === 'ready');
+    const result = await f.detail(desk[id]);
+    assert.equal(result.messages.length, 1);
+    assert.equal(result.messages[0].text, hours);
+    assert.equal(result.whatsapp.draft.body, '北美风格 ' + replyA);
+  }
+  assert.equal((await f.detail(desk[unbound.id])).whatsapp.draft, null);
+  assert.deepEqual(
+    (await f.threads('', 'helper')).map((c) => c.id).sort(),
+    [desk[meta.id], desk[linked.id]].sort(),
+  );
+  assert.equal(
+    (await f.request(social + 'threads/' + desk[unbound.id], { user: 'helper' })).status,
+    404,
+  );
+  assert.equal(
+    (
+      await f.request(social + 'threads/' + desk[meta.id] + '/reply', {
+        user: 'outside',
+        body: { message: '试发', clientId: 'outside-1' },
+      })
+    ).status,
+    404,
+  );
+
+  await f.saveNumber(linked.id, { instruction: '号码专用风格' });
+  await f.api('projects', { body: { ...projectA, instruction: '新版默认风格' } });
+  for (const id of [meta.id, linked.id])
+    await f.api('threads/' + desk[id] + '/draft', { body: {} });
+  await eventually(async () => (await f.detail(desk[linked.id])).whatsapp.draft?.state === 'ready');
+  assert.equal((await f.detail(desk[meta.id])).whatsapp.draft.body, '新版默认风格 ' + replyA);
+  assert.equal((await f.detail(desk[linked.id])).whatsapp.draft.body, '号码专用风格 ' + replyA);
+  await f.saveNumber(linked.id, { projectId: projectB.id, instruction: null });
+  await f.api('threads/' + desk[linked.id] + '/draft', { body: {} });
+  await eventually(
+    async () => (await f.detail(desk[linked.id], 'outside')).whatsapp.draft?.state === 'ready',
+  );
+  assert.equal(
+    (await f.detail(desk[linked.id], 'outside')).whatsapp.draft.body,
+    '售后风格 ' + replyB,
+  );
+  assert.equal(
+    (await f.request(social + 'threads/' + desk[linked.id], { user: 'helper' })).status,
+    404,
+  );
+  assert.deepEqual(
+    (await f.threads('project=' + projectB.id)).map((c) => c.inbox),
+    [linked.id],
+  );
+  assert.deepEqual(
+    (await f.threads('scope=' + metaPhone)).map((c) => c.inbox),
+    [metaPhone],
+  );
+  assert.deepEqual(
+    (await f.threads('project=unbound')).map((c) => c.inbox),
+    [unbound.id],
+  );
+  assert.deepEqual(await f.threads('q=不存在'), []);
+  assert.ok(
+    f.modelCalls.every(
+      (call) => call.materials.length === 1 && [replyA, replyB].includes(call.materials[0].value),
+    ),
+  );
+  assert.equal(f.sent.length, 0);
+
+  f.advance(2000);
+  f.linkedEvent('phone-confirm', '我在手机端处理了', { outgoing: true });
+  f.linkedEvent('phone-confirm', '我在手机端处理了', { outgoing: true });
+  await eventually(async () => (await f.threads('status=resolved', 'outside')).length === 1);
+  const phoneDetail = await f.detail(desk[linked.id], 'outside');
+  assert.deepEqual(
+    phoneDetail.messages.map((row) => row.text),
+    [hours, '我在手机端处理了'],
+  );
+  assert.equal(phoneDetail.whatsapp.draft, null);
+  const before = await f.detail(desk[meta.id], 'helper');
+  const command = {
+    message: '由同事编辑后发出',
+    clientId: 'page-reply-1',
+    replyTo: before.whatsapp.pendingId,
+  };
+  assert.equal(
+    (await f.api('threads/' + desk[meta.id] + '/reply', { user: 'helper', body: command })).status,
+    'accepted',
+  );
+  assert.equal(
+    (await f.api('threads/' + desk[meta.id] + '/reply', { user: 'helper', body: command })).status,
+    'accepted',
+  );
+  assert.deepEqual(
+    f.sent.map(({ phone, to, body, target }) => ({ phone, to, body, target })),
+    [{ phone: metaPhone, to: customer, body: command.message, target: 'wamid.same-id' }],
+  );
+  assert.deepEqual(f.mobile, [{ phone: metaPhone, customer, body: command.message }]);
+  assert.equal((await f.detail(desk[meta.id])).messages.at(-1).author, 'helper');
+  assert.equal(
+    (
+      await f.request(social + 'threads/' + desk[meta.id] + '/reply', {
+        body: { ...command, clientId: 'different-key' },
+      })
+    ).status,
+    409,
+  );
+});
+
+test('待发任务区分优惠、特例和同步延迟，手机先回或关闭自动时不会重复发送', async (t) => {
+  const f = await startWhatsAppFixture({ autoDelayMs: 1000 });
+  t.after(f.close);
+  const meta = await f.connectMeta();
+  const linked = (await f.api('whatsapp/baileys', { body: { name: '中国售后' } })).inbox;
+  await f.completeLink(linked.id);
+  await f.saveFaq(faqId(1), '09:00–17:00 北美。');
+  const project = await f.addProject('北美项目', '热情简洁', [faqId(1)]);
+  await f.saveNumber(meta.id, { projectId: project.id, mode: 'auto' });
+  await f.saveNumber(linked.id, { projectId: project.id, mode: 'auto' });
+  const threadId = async (id) => (await f.threads('scope=' + id))[0]?.id;
+  const review = async (id, reason) =>
+    eventually(async () => {
+      const thread = await threadId(id);
+      return thread && (await f.detail(thread)).whatsapp.draft?.reason.includes(reason);
+    }, reason);
+  await f.metaEvent(meta.id, 'm-no-echo', hours);
+  await review(meta.id, '近期未收到手机');
+  assert.equal(f.sent.length, 0);
+  f.advance(2000);
+  await f.metaEvent(meta.id, 'm-first-echo', '我已经回复过了', { outgoing: true });
+  assert.equal((await f.detail(await threadId(meta.id))).whatsapp.draft, null);
+  f.advance(2000);
+  await f.metaEvent(meta.id, 'm-safe', hours + '？');
+  await eventually(() => f.sent.length === 1, 'Meta 常规自动回复');
+  assert.equal(f.sent[0].phone, meta.id);
+  assert.equal(f.sent[0].body, '热情简洁 09:00–17:00 北美。');
+  assert.equal(f.sent[0].target, 'wamid.m-safe');
+  assert.ok(f.modelCalls.some((c) => c.reply === f.sent[0].body && !('writing' in c)));
+  f.advance(2000);
+  await f.metaEvent(meta.id, 'm-mixed', hours + '是什么？顺便有折扣吗？');
+  await review(meta.id, '优惠');
+  assert.equal(f.sent.length, 1);
+  f.advance(2000);
+  await f.metaEvent(meta.id, 'm-close-mixed', '手机处理折扣', { outgoing: true });
+  f.advance(2000);
+  await f.metaEvent(meta.id, 'm-special', '可以给我加急定制吗？');
+  await review(meta.id, '特殊');
+  f.advance(2000);
+  await f.metaEvent(meta.id, 'm-close', '手机处理商务请求', { outgoing: true });
+  f.advance(2000);
+  f.linkedEvent('b-safe', hours + '？');
+  const linkedThread = await threadId(linked.id);
+  await eventually(
+    async () => (await f.detail(linkedThread)).whatsapp.draft?.state === 'scheduled',
+  );
+  f.linkedEvent('b-echo', '手机已处理', { outgoing: true, time: f.now() + 1100 });
+  await eventually(async () => (await f.detail(linkedThread)).whatsapp.draft === null);
+  f.advance(2500);
+  assert.equal(f.sent.length, 1);
+  f.linkedEvent('b-off', hours + '？');
+  await eventually(
+    async () => (await f.detail(linkedThread)).whatsapp.draft?.state === 'scheduled',
+  );
+  await f.saveNumber(linked.id, { mode: 'draft' });
+  f.advance(2000);
+  assert.equal((await f.detail(linkedThread)).whatsapp.draft.state, 'ready');
+  assert.equal(f.sent.length, 1);
+  const expected = (await f.detail(linkedThread)).whatsapp.pendingId;
+  const cmd = { message: '从扫码号码回复', replyTo: expected, clientId: 'baileys-reply-once' };
+  assert.ok(
+    ['accepted', 'sent'].includes(
+      (await f.api('threads/' + linkedThread + '/reply', { body: cmd })).status,
+    ),
+  );
+  await eventually(async () => (await f.detail(linkedThread)).messages.at(-1).text === cmd.message);
+  assert.equal(
+    (await f.detail(linkedThread)).messages.filter((m) => m.text === cmd.message).length,
+    1,
+  );
+  assert.equal(f.sent.at(-1).phone, linkedNumber);
+  assert.deepEqual(f.mobile.at(-1), { phone: linkedNumber, customer, body: cmd.message });
+  f.advance(2000);
+  await f.metaEvent(meta.id, 'm-delayed', hours, { time: f.now() - 22000 });
+  // The provider time is earlier than the last reply; insert a later but still delayed message.
+  f.advance(30000);
+  await f.metaEvent(meta.id, 'm-delayed-new', hours, { time: f.now() - 16000 });
+  await review(meta.id, '同步延迟');
+  assert.equal(f.sent.length, 2);
+});
+
+test('发送失败可恢复，未知结果以回执或人工核对解除，重试不会再发送', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const a = await f.connectMeta();
+  await f.metaEvent(a.id, 'first', hours);
+  const [row] = await f.threads();
+  const pending = (await f.detail(row.id)).whatsapp.pendingId;
+  f.failNext('unknown');
+  const command = { message: '待确认回复', clientId: 'unknown-request-1', replyTo: pending };
+  const reply = (body) => f.api('threads/' + row.id + '/reply', { body });
+  assert.equal((await reply(command)).status, 'unknown');
+  assert.equal((await reply(command)).status, 'unknown');
+  assert.equal(f.sent.length, 1);
+  assert.equal((await f.detail(row.id)).whatsapp.canSend, false);
+  const [failed] = f.sent;
+  await f.webhook(
+    f.event(a.id, {
+      statuses: [{ id: failed.id, status: 'delivered', biz_opaque_callback_data: failed.clientId }],
+    }),
+  );
+  assert.equal((await reply(command)).status, 'delivered');
+  assert.equal((await f.detail(row.id)).whatsapp.pendingId, null);
+  f.advance(2000);
+  await f.metaEvent(a.id, 'second', hours);
+  f.failNext('failed');
+  const details = await f.detail(row.id);
+  assert.equal(
+    (await reply({ ...command, clientId: 'will-fail-1', replyTo: details.whatsapp.pendingId }))
+      .status,
+    'failed',
+  );
+  assert.equal((await f.detail(row.id)).whatsapp.canSend, true);
+  assert.equal(
+    (await reply({ ...command, clientId: 'will-work-1', replyTo: details.whatsapp.pendingId }))
+      .status,
+    'accepted',
+  );
+  assert.equal(f.sent.length, 3);
+});
+
+test('扫码通道断开后恢复加密会话，重复回放不会重复入库，解除关联后需重新扫码', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const linked = (await f.api('whatsapp/baileys', { body: { name: '扫码恢复' } })).inbox;
+  await f.completeLink(linked.id);
+  f.linkedEvent('before-reconnect', hours);
+  await eventually(async () => (await f.threads()).length === 1);
+  f.sockets.at(-1).socket.ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 515 } } },
+  });
+  await eventually(() => f.sockets.length === 2, '使用已保存凭据重连');
+  assert.deepEqual(f.sockets[1].auth.creds, f.sockets[0].auth.creds);
+  await f.completeLink(linked.id);
+  f.linkedEvent('before-reconnect', hours, { history: true });
+  f.advance(2000);
+  f.linkedEvent('after-reconnect', '重连后的手机回复', { outgoing: true });
+  await eventually(async () => (await f.threads('status=resolved')).length === 1);
+  const [thread] = await f.threads();
+  assert.deepEqual(
+    (await f.detail(thread.id)).messages.map((msg) => msg.text),
+    [hours, '重连后的手机回复'],
+  );
+  f.sockets.at(-1).socket.ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 401 } } },
+  });
+  await eventually(async () => !(await f.detail(thread.id)).whatsapp.canSend);
+  assert.match((await f.detail(thread.id)).whatsapp.issue, /重新扫码/);
+  const db = new DatabaseSync(join(f.path, 'outreach.sqlite'), { readOnly: true });
+  assert.equal(db.prepare('SELECT count(*) n FROM wa_baileys_auth').get().n, 0);
+  db.close();
+});
+
+test('素材冲突和待发期间资料变化转待人工确认，自动回复不使用旧依据', async (t) => {
+  const f = await startWhatsAppFixture({ autoDelayMs: 1500 });
+  t.after(f.close);
+  const number = await f.connectMeta(unboundPhone);
+  await f.saveFaq(faqId(1), '周一至周五，09:00–17:00。');
+  const project = await f.addProject('资料变动检查', '', [faqId(1)]);
+  await f.saveNumber(number.id, { projectId: project.id, mode: 'auto' });
+  await f.metaEvent(number.id, 'before-material-update', hours);
+  const [thread] = await f.threads();
+  await eventually(async () => (await f.detail(thread.id)).whatsapp.draft?.state === 'scheduled');
+  await f.saveFaq(faqId(1), '周一至周五，10:00–18:00。', 1);
+  f.advance(2000);
+  await eventually(async () =>
+    (await f.detail(thread.id)).whatsapp.draft?.reason.includes('素材或会话已更新'),
+  );
+  assert.equal(f.sent.length, 0);
+  await f.saveFaq(faqId(2), '营业时间为全天。冲突样本');
+  await f.api('projects', { body: { ...project, materialIds: [faqId(1), faqId(2)] } });
+  await f.metaEvent(number.id, 'source-conflict', hours);
+  await eventually(async () =>
+    (await f.detail(thread.id)).whatsapp.draft?.reason.includes('存在冲突'),
+  );
+  assert.equal(f.sent.length, 0);
+});
+
+test('按项目、权限和关键字在 SQLite 过滤后分页，代表规模下检查 HTTP 读路径', async (t) => {
+  const fixture = await startWhatsAppFixture();
+  const store = new WhatsAppStore(join(fixture.path, 'outreach.sqlite'));
+  t.after(async () => {
+    store.db.close();
+    await fixture.close();
+  });
+  const id = store.saveProject({
+    name: '项目甲',
+    instruction: '',
+    materialIds: [],
+    members: ['helper'],
+  });
+  const numbers = store.db
+    .prepare(`INSERT INTO wa_numbers(id,waba,display,name,secret,coexistence,project)
+    VALUES(?,'100','',?,'',0,?)`);
+  numbers.run('1001', '甲', id);
+  numbers.run('1002', '未绑定', null);
+  const insert = store.db
+    .prepare(`INSERT INTO wa_threads(phone,customer,bsuid,name,activity,snippet)
+    VALUES(?,?,'',?,?,?)`);
+  store.atomic(() => {
+    for (let n = 0; n < 1260; n++)
+      insert.run(n % 2 ? '1001' : '1002', String(n), '客户 ' + n, Date.now() + n, '关键词 ' + n);
+  });
+  const user = { name: 'helper', admin: false };
+  const options = { scope: 'all', project: id, status: 'all', q: '', offset: 0, settings: false };
+  const expected = Array.from({ length: 630 }, (_, i) => 1259 - i * 2).map((n) => '客户 ' + n);
+  const names = [];
+  const elapsed = [];
+  let bytes = 0;
+  for (let i = 0; i < 21; i++) {
+    const start = performance.now();
+    const page = await fixture.api('workspace?project=' + id + '&offset=' + i * 30, {
+      user: 'helper',
+    });
+    elapsed.push(performance.now() - start);
+    assert.equal(page.total, 630);
+    assert.equal(page.more, i < 20);
+    assert.equal(page.inboxes.length, 1);
+    names.push(...page.conversations.map((c) => c.name));
+    bytes = Math.max(bytes, Buffer.byteLength(JSON.stringify(page)));
+  }
+  assert.deepEqual(names, expected);
+  assert.equal(store.workspace(user, { ...options, q: '关键词 1259' }).total, 1);
+  assert.equal(store.workspace(user, { ...options, project: 'unbound' }).total, 0);
+  assert.equal(fixture.graphCalls.length, 0);
+  assert.ok(
+    store.db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT id FROM wa_threads
+    WHERE phone='1001' ORDER BY activity DESC,id DESC LIMIT 30`,
+      )
+      .all()
+      .some((p) => p.detail.includes('wa_threads_number')),
+  );
+  const first = elapsed[0];
+  elapsed.sort((a, b) => a - b);
+  t.diagnostic(
+    `1260 段会话、21 页，首次 ${first.toFixed(2)} ms，中位 ${elapsed[10].toFixed(2)} ms，最慢 ${elapsed.at(-1).toFixed(2)} ms，最大响应 ${bytes} 字节`,
+  );
+});

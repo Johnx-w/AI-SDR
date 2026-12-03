@@ -1,6 +1,8 @@
 import { prepareSignup, startSignup, type SignupConfig } from '../services/whatsappSignup';
+import { connectionRequest } from '../services/socialConnections';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { WhatsAppProjectEditor } from './WhatsAppProjectEditor';
 import {
   ArrowLeft,
   Building2,
@@ -37,6 +39,8 @@ import {
   type Conversation,
   type Inbox,
   type Status,
+  type WhatsAppProject,
+  type WhatsAppThread,
 } from './socialCommunication';
 import './SocialCommunicationPrototype.css';
 
@@ -47,7 +51,13 @@ const channelIcons = {
   x: null,
   instagram: Instagram,
 };
-type DialogState = { channel?: Channel; ticket?: string; inbox?: Inbox; reauthorize?: Inbox };
+type DialogState = {
+  channel?: Channel;
+  ticket?: string;
+  inbox?: Inbox;
+  reauthorize?: Inbox;
+  linked?: Inbox;
+};
 const reauthorizationKey = 'shadeflow.social.reauthorization';
 function reauthorizationTarget(channel: Channel) {
   try {
@@ -99,11 +109,17 @@ function Empty({ title, description }: { title: string; description: string }) {
   );
 }
 
-type Asset = { id: string; name: string; account: string; register?: boolean };
+type Asset = {
+  id: string;
+  name: string;
+  account: string;
+  register?: boolean;
+  coexistence?: boolean;
+};
 const providers = {
   whatsapp: {
     label: 'WhatsApp Business',
-    detail: '选择 WhatsApp Business 账号和用于收发消息的商务号码。',
+    detail: '选择扫码关联设备，或验证已经开通 Cloud API 的商务号码。',
   },
   facebook: {
     label: 'Facebook',
@@ -113,47 +129,37 @@ const providers = {
   linkedin: { label: 'LinkedIn', detail: '通过 Oktopost Inbox 连接已授权的 LinkedIn 公司主页。' },
   x: { label: 'X', detail: '使用 X 账号授权读取和发送私信。' },
 };
-async function connectionRequest(path: string, body?: object, signal?: AbortSignal) {
-  const response = await fetch('/api/v1/social/connections/' + path, {
-    method: body ? 'POST' : 'GET',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    redirect: 'error',
-    signal,
-    headers: body
-      ? { 'Content-Type': 'application/json', Accept: 'application/json' }
-      : { Accept: 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const json = response.headers.get('content-type')?.includes('application/json');
-  const data = json ? await response.json().catch(() => null) : null;
-  if (path.startsWith('workspace?') && response.status === 404 && data?.error === '接口不存在')
-    return { inboxes: [], conversations: [], more: false };
-  if (!response.ok || !data || typeof data !== 'object' || Array.isArray(data)) {
-    if (path.endsWith('/availability') && response.status === 404)
-      throw new Error('该渠道连接服务尚未启用。');
-    if (typeof data?.error === 'string') throw new Error(data.error);
-    if (response.status === 401) throw new Error('登录已过期，请重新登录。');
-    if (response.status === 403) throw new Error('当前账号没有该渠道的接入权限。');
-    if (response.status === 409) throw new Error('该账号已接入，请在收件箱列表中查看。');
-    throw new Error('渠道连接服务暂不可用。');
-  }
-  return data;
-}
-
 function InboxDialog({
   state,
+  projects,
   onClose,
   onSave,
 }: {
   state: DialogState;
+  projects: WhatsAppProject[];
   onClose: () => void;
   onSave: (inbox: Inbox) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [channel, setChannel] = useState(state.inbox?.channel ?? state.channel);
-  const [name, setName] = useState(state.inbox?.name ?? state.reauthorize?.name ?? '');
+  const [channel, setChannel] = useState(
+    state.inbox?.channel ?? state.linked?.channel ?? state.channel,
+  );
+  const [name, setName] = useState(
+    state.inbox?.name ?? state.linked?.name ?? state.reauthorize?.name ?? '',
+  );
   const [manual, setManual] = useState(channel === 'whatsapp');
+  const [baileys, setBaileys] = useState(Boolean(state.linked));
+  const [link, setLink] = useState(state.linked);
+  const [linkInfo, setLinkInfo] = useState<{ status: string; qr?: string; issue?: string }>();
+  const [whatsappAvailability, setWhatsAppAvailability] = useState<{
+    meta: boolean;
+    baileys: boolean;
+  }>();
+  const [project, setProject] = useState(state.inbox?.projectId ?? null);
+  const [mode, setMode] = useState(state.inbox?.mode ?? 'draft');
+  const [override, setOverride] = useState(typeof state.inbox?.instruction === 'string');
+  const [instruction, setInstruction] = useState(state.inbox?.instruction ?? '');
+  const whatsappSettings = state.inbox?.transport !== undefined;
   const [signup, setSignup] = useState<SignupConfig | null>(null);
   const [sdkReady, setSdkReady] = useState(false);
   useEffect(() => {
@@ -177,6 +183,7 @@ function InboxDialog({
   const [ticket, setTicket] = useState(state.ticket ?? '');
   const [assets, setAssets] = useState<Asset[]>([]);
   const [selected, setSelected] = useState('');
+  const selectedAsset = assets.find((asset) => asset.id === selected);
   const [attempt, setAttempt] = useState(0);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -184,7 +191,7 @@ function InboxDialog({
     return () => pending.current?.abort();
   }, []);
   useEffect(() => {
-    if (!channel || state.inbox) return;
+    if (!channel || state.inbox || link) return;
     const controller = new AbortController();
     setReady(false);
     setError('');
@@ -218,6 +225,9 @@ function InboxDialog({
           setName(target?.name ?? choices[0]?.name ?? '');
           if (!choices.length)
             throw new Error(target ? '授权结果不包含原收件箱账号。' : '此授权下没有可接入的账号。');
+        } else if (channel === 'whatsapp' && typeof data.meta === 'boolean') {
+          setWhatsAppAvailability({ meta: data.meta, baileys: data.baileys === true });
+          if (data.meta !== true && data.baileys === true && !state.reauthorize) setBaileys(true);
         } else if (data.available !== true) {
           throw new Error('该渠道尚未配置。');
         }
@@ -228,12 +238,38 @@ function InboxDialog({
         if (!controller.signal.aborted) setError(e.message || '连接失败。');
       });
     return () => controller.abort();
-  }, [channel, ticket, attempt, state.inbox, state.reauthorize]);
+  }, [channel, ticket, attempt, state.inbox, state.reauthorize, link]);
+
+  useEffect(() => {
+    if (!link) return;
+    const controller = new AbortController();
+    const path = 'whatsapp/baileys/' + encodeURIComponent(link.id);
+    let wait: ReturnType<typeof setTimeout>;
+    async function update() {
+      try {
+        const result = await connectionRequest(path, undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        setLinkInfo(result);
+        setError('');
+        if (result.status !== 'connected') wait = setTimeout(update, 1500);
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          setError(e instanceof Error ? e.message : '读取扫码状态失败。');
+          wait = setTimeout(update, 2500);
+        }
+      }
+    }
+    void update();
+    return () => {
+      controller.abort();
+      clearTimeout(wait);
+    };
+  }, [link, attempt]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!channel || busy) return;
-    if (!state.inbox && !ready) return;
+    if (!state.inbox && !ready && !link) return;
     const form = event.currentTarget;
     const controller = new AbortController();
     pending.current = controller;
@@ -243,7 +279,15 @@ function InboxDialog({
       if (state.inbox) {
         const { inbox } = await connectionRequest(
           'inboxes/' + encodeURIComponent(state.inbox.id),
-          { name: name.trim() },
+          {
+            name: name.trim(),
+            ...(whatsappSettings && {
+              version: state.inbox.version,
+              projectId: project,
+              mode: project ? mode : 'draft',
+              instruction: override ? instruction.trim() : null,
+            }),
+          },
           controller.signal,
         );
         if (controller.signal.aborted) return;
@@ -252,10 +296,35 @@ function InboxDialog({
         onSave(inbox);
         return;
       }
-      if (ticket) {
+      if (baileys) {
+        if (linkInfo?.status === 'connected' && link) {
+          onSave(link);
+          return;
+        }
+        if (link) {
+          setLinkInfo(
+            await connectionRequest('whatsapp/baileys/' + link.id, {}, controller.signal),
+          );
+          setAttempt((n) => n + 1);
+        } else {
+          const { inbox } = await connectionRequest(
+            'whatsapp/baileys',
+            { name: name.trim() },
+            controller.signal,
+          );
+          if (!isInbox(inbox) || inbox.transport !== 'baileys')
+            throw new Error('无法确认扫码收件箱。');
+          setLink(inbox);
+        }
+      } else if (ticket) {
         const result = await connectionRequest(
           'sessions/' + encodeURIComponent(ticket) + '/bind',
-          { assetId: selected, name: name.trim(), pin: new FormData(form).get('pin') },
+          {
+            assetId: selected,
+            name: name.trim(),
+            pin: new FormData(form).get('pin'),
+            ...(state.reauthorize?.transport === 'meta' && { inboxId: state.reauthorize.id }),
+          },
           controller.signal,
         );
         if (controller.signal.aborted) return;
@@ -334,9 +403,11 @@ function InboxDialog({
             ? '编辑收件箱'
             : ticket
               ? '选择授权账号'
-              : channel
-                ? '连接 ' + channels[channel].name
-                : '添加收件箱'}
+              : link
+                ? '扫描 WhatsApp 二维码'
+                : channel
+                  ? '连接 ' + channels[channel].name
+                  : '添加收件箱'}
         </h2>
         <button
           className="social-icon-button"
@@ -354,6 +425,7 @@ function InboxDialog({
               onClick={() => {
                 setChannel(id);
                 setManual(id === 'whatsapp');
+                setBaileys(false);
               }}
             >
               <ChannelIcon channel={id} />
@@ -372,6 +444,30 @@ function InboxDialog({
               <div className="social-setup-channel">
                 <ChannelIcon channel={channel} />
                 <strong>{state.inbox.account}</strong>
+              </div>
+            ) : link ? (
+              <div className="social-whatsapp-qr">
+                {linkInfo?.status === 'connected' ? (
+                  <p role="status">号码已连接。完成后可绑定项目并设置回复方式。</p>
+                ) : (
+                  <>
+                    <p>在手机 WhatsApp 打开「已关联设备」，选择「关联设备」后扫描二维码。</p>
+                    {linkInfo?.qr?.startsWith('data:image/png;base64,') ? (
+                      <img
+                        src={linkInfo.qr}
+                        width={208}
+                        height={208}
+                        alt="WhatsApp 关联设备二维码"
+                      />
+                    ) : (
+                      <p role="status">
+                        {linkInfo?.status === 'disconnected'
+                          ? linkInfo.issue || '连接已中断，请重新连接。'
+                          : '正在等待有效二维码…'}
+                      </p>
+                    )}
+                  </>
+                )}
               </div>
             ) : ticket ? (
               <label>
@@ -402,22 +498,28 @@ function InboxDialog({
                     接入方式
                     <select
                       disabled={busy}
-                      value={manual ? 'manual' : 'login'}
+                      value={baileys ? 'baileys' : manual ? 'manual' : 'login'}
                       onChange={(e) => {
                         setManual(e.target.value === 'manual');
+                        setBaileys(e.target.value === 'baileys');
                         if (ready) setError('');
                       }}
                     >
-                      <option value="login">
-                        {channel === 'whatsapp' ? 'Meta 登录' : 'Facebook 管理员登录'}
-                      </option>
+                      {(!whatsappAvailability || signup || channel !== 'whatsapp') && (
+                        <option value="login">
+                          {channel === 'whatsapp' ? 'Meta 登录' : 'Facebook 管理员登录'}
+                        </option>
+                      )}
                       <option value="manual">
-                        {channel === 'whatsapp' ? 'Cloud API 手动接入' : '主页令牌接入'}
+                        {channel === 'whatsapp' ? 'Meta Cloud API' : '主页令牌接入'}
                       </option>
+                      {channel === 'whatsapp' && !state.reauthorize && (
+                        <option value="baileys">Baileys 扫码（非官方）</option>
+                      )}
                     </select>
                   </label>
                 )}
-                {channel === 'whatsapp' && !manual && !signup && ready && (
+                {channel === 'whatsapp' && !manual && !baileys && !signup && ready && (
                   <p>管理员尚未配置 WhatsApp Embedded Signup。</p>
                 )}
                 {channel === 'facebook' && manual && (
@@ -453,6 +555,13 @@ function InboxDialog({
                 )}
                 {channel === 'whatsapp' && manual && (
                   <>
+                    <p>
+                      先在 Meta 开通 Cloud API。希望保留手机 Business App
+                      时，请先确认号码已开通同号共存。
+                    </p>
+                    {whatsappAvailability?.meta === false && (
+                      <p role="status">管理员尚未配置 Meta Cloud API。</p>
+                    )}
                     <label>
                       WhatsApp Business Account ID
                       <input
@@ -487,6 +596,17 @@ function InboxDialog({
                     </label>
                   </>
                 )}
+                {channel === 'whatsapp' && baileys && (
+                  <>
+                    <p>
+                      用普通 WhatsApp 或 Business App 关联设备。该通道依赖 WhatsApp
+                      Web，可能断线或需要重新扫码。
+                    </p>
+                    {whatsappAvailability?.baileys === false && (
+                      <p role="status">管理员尚未安装 Baileys 运行组件。</p>
+                    )}
+                  </>
+                )}
               </>
             )}
             {ticket && assets.find((a) => a.id === selected)?.register && (
@@ -502,7 +622,14 @@ function InboxDialog({
                 />
               </label>
             )}
-            {(state.inbox || ticket) && (
+            {typeof selectedAsset?.coexistence === 'boolean' && (
+              <p role="status">
+                {selectedAsset.coexistence
+                  ? 'Meta 已确认此号码启用同号共存。接入后请核对手机和页面两端。'
+                  : 'Meta 显示此号码仅开通 Cloud API。手机 App 同号收发需要开通共存。'}
+              </p>
+            )}
+            {(state.inbox || ticket || (baileys && !link)) && (
               <label>
                 收件箱名称
                 <input
@@ -512,6 +639,70 @@ function InboxDialog({
                   onChange={(e) => setName(e.target.value)}
                 />
               </label>
+            )}
+            {whatsappSettings && (
+              <>
+                <label>
+                  所属项目
+                  <select
+                    value={project ?? ''}
+                    onChange={(e) => setProject(Number(e.target.value) || null)}
+                  >
+                    <option value="">未绑定项目</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!project ? (
+                  <p>绑定项目后启用 AI 起草。{!projects.length && '请先在渠道设置添加项目。'}</p>
+                ) : (
+                  <>
+                    <label>
+                      AI 回复方式
+                      <select
+                        value={mode}
+                        onChange={(e) => setMode(e.target.value as 'draft' | 'auto')}
+                      >
+                        <option value="draft">AI 写草稿</option>
+                        <option value="auto">自动回复常规问题</option>
+                      </select>
+                    </label>
+                    {mode === 'auto' && (
+                      <p>
+                        资料明确的常规问题可自动发送。优惠、特殊要求与资料不清楚的问题会进入人工确认。
+                      </p>
+                    )}
+                    <label>
+                      提示词来源
+                      <select
+                        value={override ? 'number' : 'project'}
+                        onChange={(e) => setOverride(e.target.value === 'number')}
+                      >
+                        <option value="project">使用项目默认提示词</option>
+                        <option value="number">自定义此号码的提示词</option>
+                      </select>
+                    </label>
+                    {override && (
+                      <label>
+                        号码提示词
+                        <textarea
+                          rows={3}
+                          maxLength={4000}
+                          required
+                          value={instruction}
+                          onChange={(e) => setInstruction(e.target.value)}
+                        />
+                      </label>
+                    )}
+                  </>
+                )}
+                {state.inbox?.projectId !== project && (
+                  <p>保存后，该号码的对话访问权限和引用素材将按所选项目更新。</p>
+                )}
+              </>
             )}
             {error && (
               <div role="status" className="social-connection-status">
@@ -543,25 +734,42 @@ function InboxDialog({
               className="social-button social-primary"
               disabled={
                 busy ||
-                (!state.inbox && !ticket && channel === 'whatsapp' && !manual && !sdkReady) ||
-                (state.inbox ? !name.trim() : !ready || (!!ticket && (!selected || !name.trim())))
+                (link
+                  ? !['disconnected', 'connected'].includes(linkInfo?.status || '')
+                  : state.inbox
+                    ? !name.trim() || (Boolean(project) && override && !instruction.trim())
+                    : !ready ||
+                      (!!ticket && (!selected || !name.trim())) ||
+                      (!ticket &&
+                        channel === 'whatsapp' &&
+                        (baileys
+                          ? !name.trim() || whatsappAvailability?.baileys !== true
+                          : manual
+                            ? whatsappAvailability?.meta === false
+                            : !sdkReady)))
               }
             >
               {busy
                 ? '处理中…'
-                : state.inbox
-                  ? '保存'
-                  : ticket
-                    ? '接入账号'
-                    : channel === 'linkedin'
-                      ? '读取公司主页'
-                      : channel === 'facebook' && manual
-                        ? '验证公共主页'
-                        : channel === 'whatsapp' && !manual
-                          ? '使用 Meta 登录'
-                          : channel === 'whatsapp'
-                            ? '验证商务号码'
-                            : '前往 ' + providers[channel].label + ' 授权'}
+                : link
+                  ? linkInfo?.status === 'connected'
+                    ? '完成'
+                    : '重新连接'
+                  : state.inbox
+                    ? '保存'
+                    : ticket
+                      ? '接入账号'
+                      : channel === 'linkedin'
+                        ? '读取公司主页'
+                        : channel === 'facebook' && manual
+                          ? '验证公共主页'
+                          : channel === 'whatsapp' && baileys
+                            ? '生成扫码二维码'
+                            : channel === 'whatsapp' && !manual
+                              ? '使用 Meta 登录'
+                              : channel === 'whatsapp'
+                                ? '验证商务号码'
+                                : '前往 ' + providers[channel].label + ' 授权'}
             </button>
           </footer>
         </form>
@@ -574,9 +782,15 @@ export default function SocialCommunicationPrototype() {
   const [params, setParams] = useSearchParams();
   const settings = params.get('view') === 'settings' || params.get('add') === '1';
   const [inboxes, setInboxes] = useState<Inbox[]>([]);
+  const [projects, setProjects] = useState<WhatsAppProject[]>([]);
+  const [editProject, setEditProject] = useState<WhatsAppProject | 'new' | null>(null);
+  const [canManage, setCanManage] = useState(true);
+  const [serverFilters, setServerFilters] = useState(false);
+  const [total, setTotal] = useState(0);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [scope, setScope] = useState('all');
-  const [status, setStatus] = useState<Status | 'all'>('open');
+  const [projectFilter, setProjectFilter] = useState('');
+  const [status, setStatus] = useState<Status | 'all' | 'default'>('default');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [mobilePane, setMobilePane] = useState<'list' | 'thread' | 'details'>('list');
@@ -596,21 +810,32 @@ export default function SocialCommunicationPrototype() {
   const [loadingWorkspace, setLoadingWorkspace] = useState(true);
   const [revision, setRevision] = useState(0);
   const [sending, setSending] = useState(false);
-  const [detail, setDetail] = useState<{ id: number; messages: Message[] } | null>(null);
+  const [detail, setDetail] = useState<{
+    id: number;
+    messages: Message[];
+    whatsapp?: WhatsAppThread;
+  } | null>(null);
+  const [workingAI, setWorkingAI] = useState(false);
   const requests = useRef(new Map<string, string>());
   const [offsets, setOffsets] = useState([0]);
   const [moreConversations, setMoreConversations] = useState(false);
   const offset = settings ? 0 : offsets.at(-1)!;
+  const filterQuery = new URLSearchParams({ offset: String(offset) });
+  if (settings) filterQuery.set('settings', '1');
+  if (serverFilters && !settings) {
+    filterQuery.set('scope', scope);
+    filterQuery.set('status', status === 'default' ? 'all' : status);
+    if (projectFilter) filterQuery.set('project', projectFilter);
+    if (query.trim()) filterQuery.set('q', query.trim());
+  }
+  const workspacePath = 'workspace?' + filterQuery;
+  const deferSearch = serverFilters && query.trim() !== '' && !settings;
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const page = await connectionRequest(
-          'workspace?offset=' + offset,
-          undefined,
-          controller.signal,
-        );
+        const page = await connectionRequest(workspacePath, undefined, controller.signal);
         if (
           !Array.isArray(page.inboxes) ||
           !page.inboxes.every(isInbox) ||
@@ -629,6 +854,10 @@ export default function SocialCommunicationPrototype() {
         if (!controller.signal.aborted) {
           setInboxes(page.inboxes);
           setConversations(page.conversations);
+          setProjects(Array.isArray(page.projects) ? page.projects : []);
+          setCanManage(page.canManage !== false);
+          setServerFilters(page.filtersOnServer === true);
+          setTotal(typeof page.total === 'number' ? page.total : page.conversations.length);
           setMoreConversations(page.more);
           setWorkspaceError('');
         }
@@ -643,18 +872,19 @@ export default function SocialCommunicationPrototype() {
       }
       if (!controller.signal.aborted) {
         setLoadingWorkspace(false);
-        if (!settings && offset === 0) timer = setTimeout(refresh, 15000);
+        if (!settings && offset === 0) timer = setTimeout(refresh, serverFilters ? 6000 : 15000);
       }
     }
-    void refresh();
+    if (deferSearch) timer = setTimeout(refresh, 180);
+    else void refresh();
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [offset, revision, settings]);
+  }, [offset, revision, settings, workspacePath, deferSearch, serverFilters]);
 
   const [editingMessage, setEditingMessage] = useState<
-    Record<number, { text: string; note: boolean }>
+    Record<number, { text: string; note: boolean; target?: number | null }>
   >({});
   const threadScroll = useRef<HTMLDivElement>(null);
 
@@ -667,19 +897,22 @@ export default function SocialCommunicationPrototype() {
     value === 'all' ||
     conversation.inbox === value ||
     inboxes.some((inbox) => inbox.channel === value && conversation.inbox === inbox.id);
-  const filtered = conversations.filter(
-    (item) =>
-      inScope(item, scope) &&
-      (status === 'all' || item.status === status) &&
-      (!searchText ||
-        [
-          item.name,
-          item.company,
-          item.handle,
-          ...item.messages.map((message) => message.text),
-        ].some((value) => value.toLowerCase().includes(searchText))),
-  );
-  const visible = filtered.sort((a, b) => b.activity - a.activity);
+  const displayStatus = status === 'default' ? (serverFilters ? 'all' : 'open') : status;
+  const filtered = serverFilters
+    ? conversations
+    : conversations.filter(
+        (item) =>
+          inScope(item, scope) &&
+          (displayStatus === 'all' || item.status === displayStatus) &&
+          (!searchText ||
+            [
+              item.name,
+              item.company,
+              item.handle,
+              ...item.messages.map((message) => message.text),
+            ].some((value) => value.toLowerCase().includes(searchText))),
+      );
+  const visible = serverFilters ? filtered : filtered.sort((a, b) => b.activity - a.activity);
   const summary = visible.find((item) => item.id === selectedId) ?? visible[0];
   const activeId = summary?.id;
   const selected =
@@ -698,7 +931,8 @@ export default function SocialCommunicationPrototype() {
     async function refresh() {
       try {
         let messages: Message[] = [],
-          more = false;
+          more = false,
+          whatsapp: WhatsAppThread | undefined;
         for (let i = 1; i <= historyPages; i++) {
           const page = await connectionRequest(
             'threads/' + activeId + '?page=' + i,
@@ -709,10 +943,11 @@ export default function SocialCommunicationPrototype() {
             throw new Error('会话内容响应格式有误。');
           messages = [...page.messages, ...messages];
           more = !!page.more;
+          if (i === 1) whatsapp = page.whatsapp;
           if (!more) break;
         }
         if (!controller.signal.aborted) {
-          setDetail({ id: activeId!, messages });
+          setDetail({ id: activeId!, messages, whatsapp });
           setHistoryResult({ id: activeId, pages: historyPages, more });
         }
       } catch (e) {
@@ -722,11 +957,13 @@ export default function SocialCommunicationPrototype() {
     }
     void refresh();
     return () => controller.abort();
-  }, [activeId, settings, summary?.activity, revision, historyPages]);
+  }, [activeId, settings, summary?.activity, summary?.revision, revision, historyPages]);
 
   const messageCount = selected?.messages.length;
   const activeInbox = inboxes.find((inbox) => inbox.id === selected?.inbox);
   const draft = selected ? editingMessage[selected.id] : undefined;
+  const whatsapp = detail && detail.id === activeId ? detail.whatsapp : undefined;
+  const whatsappDraft = whatsapp?.draft;
 
   useEffect(() => {
     const thread = threadScroll.current;
@@ -735,11 +972,12 @@ export default function SocialCommunicationPrototype() {
 
   function selectScope(value: string) {
     setScope(value);
-    setStatus('open');
+    setStatus('default');
+    setProjectFilter('');
     setQuery('');
     setSelectedId(null);
     setMobilePane('list');
-    if (offsets.length > 1) changePage([0]);
+    if (offsets.length > 1 || serverFilters) changePage([0]);
     setParams({});
   }
 
@@ -766,7 +1004,8 @@ export default function SocialCommunicationPrototype() {
     if (!selected || !draft || !text || sending) return;
     const id = selected.id,
       note = draft.note,
-      operation = JSON.stringify([id, note, text]);
+      target = !note && activeInbox?.transport ? (draft.target ?? null) : undefined,
+      operation = JSON.stringify([id, note, text, target]);
     const key = requests.current.get(operation) ?? crypto.randomUUID();
     requests.current.set(operation, key);
     setSending(true);
@@ -774,6 +1013,7 @@ export default function SocialCommunicationPrototype() {
       const result = await connectionRequest('threads/' + id + (note ? '/note' : '/reply'), {
         message: text,
         clientId: key,
+        ...(target !== undefined && { replyTo: target }),
       });
       if (result.status === 'failed') {
         requests.current.delete(operation);
@@ -783,7 +1023,7 @@ export default function SocialCommunicationPrototype() {
         setFeedback('提交结果待确认，请核对会话记录。');
         return;
       }
-      if (!(note ? ['saved'] : ['accepted', 'delivered', 'read']).includes(result.status))
+      if (!(note ? ['saved'] : ['accepted', 'sent', 'delivered', 'read']).includes(result.status))
         throw new Error('无法确认提交结果，请核对会话记录。');
       setFeedback(note ? '备注已保存' : '平台已接受回复');
       setEditingMessage((v) =>
@@ -796,6 +1036,26 @@ export default function SocialCommunicationPrototype() {
       setFeedback(e instanceof Error ? e.message : '发送失败。');
     } finally {
       setSending(false);
+      setRevision((n) => n + 1);
+    }
+  }
+  async function runThreadAction(action: 'draft' | 'reconcile') {
+    if (!selected || workingAI) return;
+    if (
+      action === 'reconcile' &&
+      !window.confirm('请先核对手机和会话记录。确认上一条回复未发出后，可以解除待确认并重新发送。')
+    )
+      return;
+    setWorkingAI(true);
+    try {
+      await connectionRequest(
+        'threads/' + selected.id + '/' + action,
+        action === 'draft' ? {} : { messageId: whatsapp?.uncertainId, confirmed: true },
+      );
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : '操作失败，请重试。');
+    } finally {
+      setWorkingAI(false);
       setRevision((n) => n + 1);
     }
   }
@@ -820,6 +1080,7 @@ export default function SocialCommunicationPrototype() {
     setDialog(null);
     if (params.has('add') || params.has('session'))
       setParams({ view: 'settings' }, { replace: true });
+    if (inbox.transport) setRevision((n) => n + 1);
     setFeedback(dialog?.reauthorize ? '已更新授权' : dialog?.inbox ? '已保存设置' : '已添加收件箱');
   }
 
@@ -849,17 +1110,19 @@ export default function SocialCommunicationPrototype() {
           <div className="social-nav-channels">
             <div className="social-nav-caption">
               <span>渠道收件箱</span>
-              <button
-                type="button"
-                className="social-icon-button"
-                aria-label="添加渠道收件箱"
-                onClick={() => {
-                  setParams({ view: 'settings' });
-                  setDialog({});
-                }}
-              >
-                <Plus size={16} />
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  className="social-icon-button"
+                  aria-label="添加渠道收件箱"
+                  onClick={() => {
+                    setParams({ view: 'settings' });
+                    setDialog({});
+                  }}
+                >
+                  <Plus size={16} />
+                </button>
+              )}
             </div>
             {channelIds.map((channel) => (
               <div className="social-nav-group" key={channel}>
@@ -900,16 +1163,18 @@ export default function SocialCommunicationPrototype() {
               </div>
             ))}
           </div>
-          <div className="social-nav-footer">
-            <button
-              className={'social-nav-item ' + (settings ? 'active' : '')}
-              aria-current={settings ? 'page' : undefined}
-              onClick={() => setParams({ view: 'settings' })}
-            >
-              <Settings2 size={16} />
-              <span>渠道设置</span>
-            </button>
-          </div>
+          {canManage && (
+            <div className="social-nav-footer">
+              <button
+                className={'social-nav-item ' + (settings ? 'active' : '')}
+                aria-current={settings ? 'page' : undefined}
+                onClick={() => setParams({ view: 'settings' })}
+              >
+                <Settings2 size={16} />
+                <span>渠道设置</span>
+              </button>
+            </div>
+          )}
         </nav>
         {settings ? (
           <section className="social-settings" aria-label="渠道设置">
@@ -917,22 +1182,26 @@ export default function SocialCommunicationPrototype() {
               <div>
                 <h2>收件箱管理</h2>
               </div>
-              <button className="social-button social-primary" onClick={() => setDialog({})}>
-                <Plus size={16} /> 添加收件箱
-              </button>
-            </header>
-            <div className="social-platforms" aria-label="可添加的渠道">
-              {channelIds.map((channel) => (
-                <button key={channel} onClick={() => setDialog({ channel })}>
-                  <ChannelIcon channel={channel} />
-                  <span>
-                    <strong>{channels[channel].name}</strong>
-                    <small>{channels[channel].mode}</small>
-                  </span>
-                  <Plus size={15} />
+              {canManage && (
+                <button className="social-button social-primary" onClick={() => setDialog({})}>
+                  <Plus size={16} /> 添加收件箱
                 </button>
-              ))}
-            </div>
+              )}
+            </header>
+            {canManage && (
+              <div className="social-platforms" aria-label="可添加的渠道">
+                {channelIds.map((channel) => (
+                  <button key={channel} onClick={() => setDialog({ channel })}>
+                    <ChannelIcon channel={channel} />
+                    <span>
+                      <strong>{channels[channel].name}</strong>
+                      <small>{channels[channel].mode}</small>
+                    </span>
+                    <Plus size={15} />
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="social-settings-list">
               <div className="social-table-title">
                 <h3>现有收件箱</h3>
@@ -958,28 +1227,96 @@ export default function SocialCommunicationPrototype() {
                     <strong>{inbox.name}</strong>
                     <small>
                       {channels[inbox.channel].name} · {inbox.account}
+                      {inbox.transport &&
+                        ' · ' +
+                          (inbox.transport === 'baileys'
+                            ? 'Baileys 扫码'
+                            : inbox.coexistence
+                              ? 'Meta Cloud API · 同号共存'
+                              : 'Meta Cloud API')}
+                      {inbox.transport && ' · ' + (inbox.projectName || '未绑定项目')}
+                      {inbox.projectId && ' · ' + (inbox.mode === 'auto' ? '自动回复' : 'AI 草稿')}
+                      {inbox.transport === 'meta' &&
+                        inbox.coexistence &&
+                        (inbox.hasPhoneEcho ? ' · 已收到手机回传' : ' · 待核对手机回传')}
                       {inbox.issue && ' · ' + inbox.issue}
                     </small>
                   </div>
-                  <button
-                    className="social-button"
-                    aria-label={
-                      (inbox.status === 'authorization_required' ? '重新授权 ' : '编辑 ') +
-                      inbox.name
-                    }
-                    onClick={() =>
-                      setDialog(
-                        inbox.status === 'authorization_required'
-                          ? { channel: inbox.channel, reauthorize: inbox }
-                          : { inbox },
-                      )
-                    }
-                  >
-                    {inbox.status === 'authorization_required' ? '重新授权' : '编辑'}
-                  </button>
+                  {canManage && (
+                    <div className="social-number-actions">
+                      {inbox.transport === 'baileys' &&
+                        inbox.status === 'authorization_required' && (
+                          <button
+                            className="social-button"
+                            onClick={() => setDialog({ channel: 'whatsapp', linked: inbox })}
+                          >
+                            扫码连接
+                          </button>
+                        )}
+                      {inbox.transport === 'meta' && inbox.status === 'authorization_required' && (
+                        <button
+                          className="social-button"
+                          onClick={() => setDialog({ channel: 'whatsapp', reauthorize: inbox })}
+                        >
+                          重新授权
+                        </button>
+                      )}
+                      <button
+                        className="social-button"
+                        aria-label={
+                          (!inbox.transport && inbox.status === 'authorization_required'
+                            ? '重新授权 '
+                            : '编辑 ') + inbox.name
+                        }
+                        onClick={() =>
+                          setDialog(
+                            !inbox.transport && inbox.status === 'authorization_required'
+                              ? { channel: inbox.channel, reauthorize: inbox }
+                              : { inbox },
+                          )
+                        }
+                      >
+                        {!inbox.transport && inbox.status === 'authorization_required'
+                          ? '重新授权'
+                          : '编辑'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
+            {canManage && serverFilters && (
+              <div className="social-settings-list social-projects" aria-label="WhatsApp 项目">
+                <div className="social-table-title">
+                  <h3>WhatsApp 项目</h3>
+                  <button className="social-button" onClick={() => setEditProject('new')}>
+                    <Plus size={15} /> 添加项目
+                  </button>
+                </div>
+                {!projects.length && (
+                  <p className="social-settings-empty">添加项目后可选择引用素材和协作成员。</p>
+                )}
+                {projects.map((item) => (
+                  <div className="social-settings-row" key={item.id}>
+                    <Building2 size={17} />
+                    <div>
+                      <strong>{item.name}</strong>
+                      <small>
+                        {item.materialIds?.length ?? 0} 份素材 · {item.members?.length ?? 0}{' '}
+                        位协作成员
+                      </small>
+                    </div>
+                    <button
+                      className="social-button"
+                      aria-label={'编辑项目 ' + item.name}
+                      onClick={() => setEditProject(item)}
+                    >
+                      编辑
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         ) : (
           <>
@@ -987,8 +1324,8 @@ export default function SocialCommunicationPrototype() {
               <header className="social-list-heading">
                 <h2>{scopeTitle}</h2>
                 <span>
-                  {offset || moreConversations ? '本页 ' : ''}
-                  {visible.length} 个会话
+                  {!serverFilters && (offset || moreConversations) ? '本页 ' : ''}
+                  {serverFilters ? total : visible.length} 个会话
                 </span>
               </header>
               <div className="social-filters">
@@ -999,14 +1336,21 @@ export default function SocialCommunicationPrototype() {
                     aria-label="搜索会话"
                     placeholder="搜索会话…"
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
+                    maxLength={200}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      if (serverFilters) changePage([0]);
+                    }}
                   />
                 </label>
                 <label className="social-select">
                   <select
                     aria-label="会话状态筛选"
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value as Status | 'all')}
+                    value={displayStatus}
+                    onChange={(e) => {
+                      setStatus(e.target.value as Status | 'all');
+                      if (serverFilters) changePage([0]);
+                    }}
                   >
                     <option value="all">全部状态</option>
                     {Object.entries(statuses).map(([value, label]) => (
@@ -1018,6 +1362,30 @@ export default function SocialCommunicationPrototype() {
                   <ChevronDown size={13} />
                 </label>
               </div>
+              {serverFilters && (projects.length > 0 || (canManage && inboxes.length > 0)) && (
+                <div className="social-project-filter">
+                  <label className="social-select">
+                    <select
+                      aria-label="按项目筛选"
+                      value={projectFilter}
+                      onChange={(e) => {
+                        setProjectFilter(e.target.value);
+                        setMobilePane('list');
+                        changePage([0]);
+                      }}
+                    >
+                      <option value="">全部项目</option>
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                      {canManage && <option value="unbound">未绑定项目</option>}
+                    </select>
+                    <ChevronDown size={13} />
+                  </label>
+                </div>
+              )}
               <div className="social-list-scroll">
                 {visible.map((item) => {
                   const inbox = inboxes.find((box) => box.id === item.inbox)!;
@@ -1042,7 +1410,13 @@ export default function SocialCommunicationPrototype() {
                           <time>{preview?.time}</time>
                         </span>
                         <small>
-                          {channels[inbox.channel].name} · {item.company}
+                          {inbox.transport
+                            ? [
+                                inbox.name,
+                                inbox.projectName || '未绑定项目',
+                                statuses[item.status],
+                              ].join(' · ')
+                            : channels[inbox.channel].name + ' · ' + item.company}
                         </small>
                         <span className="social-conversation-last">
                           <span>{preview?.text}</span>
@@ -1099,10 +1473,17 @@ export default function SocialCommunicationPrototype() {
                     <Avatar conversation={selected} />
                     <div className="social-thread-identity">
                       <h2>{selected.name}</h2>
-                      <div>
+                      <div
+                        className={
+                          activeInbox.transport ? 'social-thread-whatsapp-account' : undefined
+                        }
+                      >
                         <ChannelIcon channel={activeInbox.channel} />
                         <span>
                           {channels[activeInbox.channel].name} · {activeInbox.name}
+                          {activeInbox.transport && ' · ' + activeInbox.account}
+                          {activeInbox.transport &&
+                            ' · ' + (activeInbox.projectName || '未绑定项目')}
                         </span>
                       </div>
                     </div>
@@ -1187,6 +1568,117 @@ export default function SocialCommunicationPrototype() {
                     data-note={draft?.note || false}
                     onSubmit={send}
                   >
+                    {activeInbox.transport && (
+                      <div className="social-whatsapp-tools">
+                        {whatsappDraft && (
+                          <div className="social-whatsapp-draft" role="status">
+                            <strong>
+                              {whatsappDraft.state === 'queued'
+                                ? 'AI 正在起草'
+                                : whatsappDraft.state === 'scheduled'
+                                  ? '自动回复待发'
+                                  : whatsappDraft.state === 'review'
+                                    ? '待人工确认'
+                                    : 'AI 草稿'}
+                            </strong>
+                            {whatsappDraft.reason && <p>{whatsappDraft.reason}</p>}
+                            {whatsappDraft.body && <p>{whatsappDraft.body}</p>}
+                            {whatsappDraft.sources.length > 0 && (
+                              <details>
+                                <summary>查看回复依据</summary>
+                                <ul>
+                                  {whatsappDraft.sources.map((ref, i) => (
+                                    <li key={i}>
+                                      {[ref.file, ref.ref].filter(Boolean).join(' · ')}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            )}
+                          </div>
+                        )}
+                        {activeInbox.projectId === null && (
+                          <p>
+                            {canManage ? (
+                              <button
+                                type="button"
+                                className="social-button"
+                                onClick={() => setParams({ view: 'settings' })}
+                              >
+                                到渠道设置绑定项目
+                              </button>
+                            ) : (
+                              '此号码尚未绑定项目'
+                            )}
+                          </p>
+                        )}
+                        {whatsapp?.issue && <p role="status">{whatsapp.issue}</p>}
+                        {draft?.text &&
+                          !draft.note &&
+                          whatsapp &&
+                          draft.target !== whatsapp.pendingId && (
+                            <p role="status">
+                              会话有更新。核对记录后，可使用当前输入回复。
+                              <button
+                                type="button"
+                                className="social-button"
+                                onClick={() =>
+                                  setEditingMessage((value) => ({
+                                    ...value,
+                                    [selected.id]: { ...draft, target: whatsapp.pendingId },
+                                  }))
+                                }
+                              >
+                                使用当前输入
+                              </button>
+                            </p>
+                          )}
+                        <div className="social-whatsapp-actions">
+                          {whatsappDraft?.body && (
+                            <button
+                              type="button"
+                              className="social-button"
+                              onClick={() =>
+                                setEditingMessage((value) => ({
+                                  ...value,
+                                  [selected.id]: {
+                                    text: whatsappDraft.body,
+                                    note: false,
+                                    target: whatsapp?.pendingId,
+                                  },
+                                }))
+                              }
+                            >
+                              使用草稿
+                            </button>
+                          )}
+                          {activeInbox.projectId &&
+                            whatsapp?.pendingId &&
+                            selected.status !== 'resolved' &&
+                            whatsappDraft?.state !== 'queued' &&
+                            whatsappDraft?.state !== 'scheduled' && (
+                              <button
+                                type="button"
+                                className="social-button"
+                                disabled={workingAI}
+                                onClick={() => void runThreadAction('draft')}
+                              >
+                                {whatsappDraft ? '重新起草' : 'AI 起草'}
+                              </button>
+                            )}
+                          {whatsapp?.uncertainId && (
+                            <button
+                              type="button"
+                              className="social-button"
+                              disabled={workingAI}
+                              onClick={() => void runThreadAction('reconcile')}
+                            >
+                              解除发送待确认
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     <div className="social-composer-mode">
                       <button
                         type="button"
@@ -1194,7 +1686,11 @@ export default function SocialCommunicationPrototype() {
                         onClick={() =>
                           setEditingMessage((value) => ({
                             ...value,
-                            [selected.id]: { text: draft?.text ?? '', note: false },
+                            [selected.id]: {
+                              text: draft?.text ?? '',
+                              note: false,
+                              target: draft?.note ? whatsapp?.pendingId : draft?.target,
+                            },
                           }))
                         }
                       >
@@ -1221,18 +1717,34 @@ export default function SocialCommunicationPrototype() {
                       onChange={(e) =>
                         setEditingMessage((value) => ({
                           ...value,
-                          [selected.id]: { text: e.target.value, note: draft?.note ?? false },
+                          [selected.id]: {
+                            text: e.target.value,
+                            note: draft?.note ?? false,
+                            target: draft?.text ? draft.target : whatsapp?.pendingId,
+                          },
                         }))
                       }
                     />
                     <div className="social-composer-footer">
                       <span>
-                        {draft?.note ? '私密备注' : `回复至 ${channels[activeInbox.channel].name}`}
+                        {draft?.note
+                          ? '私密备注'
+                          : activeInbox.transport
+                            ? '使用 ' + activeInbox.account + ' 回复'
+                            : `回复至 ${channels[activeInbox.channel].name}`}
                       </span>
                       <button
                         className="social-button social-primary"
                         type="submit"
-                        disabled={sending || !draft?.text.trim()}
+                        disabled={
+                          sending ||
+                          !draft?.text.trim() ||
+                          Boolean(
+                            activeInbox.transport &&
+                              !draft?.note &&
+                              (!whatsapp?.canSend || draft?.target !== whatsapp.pendingId),
+                          )
+                        }
                       >
                         {draft?.note ? '添加备注' : '发送回复'} <Send size={14} />
                       </button>
@@ -1276,18 +1788,37 @@ export default function SocialCommunicationPrototype() {
                   <span>{selected.company}</span>
                 </div>
                 <dl className="social-contact-fields">
-                  <div>
-                    <dt>
-                      <Building2 size={15} /> 公司
-                    </dt>
-                    <dd>{selected.company || '—'}</dd>
-                  </div>
-                  <div>
-                    <dt>
-                      <Globe2 size={15} /> 地区
-                    </dt>
-                    <dd>{selected.region || '—'}</dd>
-                  </div>
+                  {activeInbox.transport ? (
+                    <>
+                      <div>
+                        <dt>
+                          <Building2 size={15} /> 所属项目
+                        </dt>
+                        <dd>{activeInbox.projectName || '未绑定项目'}</dd>
+                      </div>
+                      <div>
+                        <dt>
+                          <Phone size={15} /> 收件号码
+                        </dt>
+                        <dd>{activeInbox.account}</dd>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <dt>
+                          <Building2 size={15} /> 公司
+                        </dt>
+                        <dd>{selected.company || '—'}</dd>
+                      </div>
+                      <div>
+                        <dt>
+                          <Globe2 size={15} /> 地区
+                        </dt>
+                        <dd>{selected.region || '—'}</dd>
+                      </div>
+                    </>
+                  )}
                   <div>
                     <dt>
                       <ChannelIcon channel={activeInbox.channel} /> 平台账号
@@ -1329,16 +1860,29 @@ export default function SocialCommunicationPrototype() {
           </>
         )}
       </div>
-      {settings && dialog && (
+      {settings && canManage && dialog && (
         <InboxDialog
           state={dialog}
+          projects={projects}
           onClose={() => {
             if (dialog.reauthorize) clearReauthorization();
             setDialog(null);
             if (params.has('add') || params.has('session'))
               setParams({ view: 'settings' }, { replace: true });
+            if (serverFilters) setRevision((n) => n + 1);
           }}
           onSave={saveInbox}
+        />
+      )}
+      {settings && canManage && editProject && (
+        <WhatsAppProjectEditor
+          project={editProject === 'new' ? undefined : editProject}
+          onClose={() => setEditProject(null)}
+          onSave={() => {
+            setEditProject(null);
+            setFeedback('已保存项目设置');
+            setRevision((n) => n + 1);
+          }}
         />
       )}
       {(feedback || (workspaceError && !settings)) && (

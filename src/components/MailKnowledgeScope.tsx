@@ -15,9 +15,11 @@ type FilePage = { items: FileRow[]; total: number; page: number; pageSize: numbe
 export function MailKnowledgeScope({
   ids,
   onChange,
+  subject = '此邮箱',
 }: {
   ids: string[];
   onChange: (ids: string[]) => void;
+  subject?: string;
 }) {
   const [q, setQuery] = useState('');
   const [selectedOnly, setSelectedOnly] = useState(false);
@@ -163,7 +165,7 @@ export function MailKnowledgeScope({
                   : q
                     ? '没有匹配的文件'
                     : selectedOnly
-                      ? '此邮箱尚未选择文件'
+                      ? subject + '尚未选择文件'
                       : '素材库暂无导入文件')}
               {error && (
                 <button
@@ -207,7 +209,7 @@ export function MailKnowledgeScope({
         )}
       </div>
       <small className="mail-files-help">
-        勾选的文件用于此邮箱的回信。审核通过且生效后可引用。
+        勾选的文件用于{subject}的回信。审核通过且生效后可引用。
       </small>
       <Link to="/materials">
         管理素材库 <ChevronRight size={13} />

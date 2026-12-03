@@ -1,0 +1,524 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { validReplyFileIds } from './reply-files.mjs';
+import { whatsappError } from './whatsapp-api.mjs';
+
+export const workspaceUser = (v) => typeof v === 'string' && /^[-\w.@]{1,100}$/.test(v);
+export const threadStatuses = ['open', 'review', 'pending', 'snoozed', 'resolved'];
+export const replyWindowMs = 24 * 60 * 60 * 1000;
+export const text = (v, max, required = false) => {
+  if (typeof v !== 'string' || v.length > max || v.includes('\0') || (required && !v.trim()))
+    throw whatsappError(400, '请检查输入内容与长度');
+  return v.trim();
+};
+const pageSize = 30;
+const threadSize = 40;
+const formatTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+const display = ({ kind, body, time, author, status }) => ({
+  kind,
+  text: body,
+  time: formatTime.format(time),
+  author,
+  status,
+});
+
+export class WhatsAppStore {
+  constructor(path) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(path, { timeout: 5000 });
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS wa_projects(
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL,
+        material_ids TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE IF NOT EXISTS wa_members(
+        project INTEGER NOT NULL REFERENCES wa_projects(id), username TEXT NOT NULL,
+        PRIMARY KEY (project,username)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS wa_members_user ON wa_members(username,project);
+      CREATE TABLE IF NOT EXISTS wa_numbers(
+        id TEXT PRIMARY KEY, waba TEXT NOT NULL, display TEXT NOT NULL, name TEXT NOT NULL,
+        secret TEXT NOT NULL, coexistence INTEGER NOT NULL, project INTEGER REFERENCES wa_projects(id),
+        transport TEXT NOT NULL DEFAULT 'meta',
+        mode TEXT NOT NULL DEFAULT 'draft', instruction TEXT, version INTEGER NOT NULL DEFAULT 1,
+        auto_since INTEGER NOT NULL DEFAULT 0, echo_at INTEGER NOT NULL DEFAULT 0,
+        delayed_at INTEGER NOT NULL DEFAULT 0, issue TEXT NOT NULL DEFAULT ''
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS wa_numbers_display ON wa_numbers(display) WHERE display<>'';
+      CREATE INDEX IF NOT EXISTS wa_numbers_project ON wa_numbers(project,id);
+      CREATE INDEX IF NOT EXISTS wa_numbers_waba ON wa_numbers(waba,id);
+      CREATE TABLE IF NOT EXISTS wa_threads(
+        id INTEGER PRIMARY KEY, phone TEXT NOT NULL REFERENCES wa_numbers(id),
+        customer TEXT NOT NULL, bsuid TEXT NOT NULL, name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open', activity INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 1, pending_id INTEGER, last_in INTEGER NOT NULL DEFAULT 0,
+        snippet TEXT NOT NULL DEFAULT '', snippet_kind TEXT NOT NULL DEFAULT 'incoming'
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS wa_threads_bsuid ON wa_threads(phone,bsuid) WHERE bsuid<>'';
+      CREATE INDEX IF NOT EXISTS wa_threads_customer ON wa_threads(phone,customer) WHERE customer<>'';
+      CREATE INDEX IF NOT EXISTS wa_threads_all ON wa_threads(activity DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS wa_threads_number ON wa_threads(phone,activity DESC,id DESC);
+      CREATE TABLE IF NOT EXISTS wa_messages(
+        id INTEGER PRIMARY KEY, phone TEXT NOT NULL REFERENCES wa_numbers(id),
+        thread INTEGER NOT NULL REFERENCES wa_threads(id), provider TEXT, client TEXT UNIQUE,
+        kind TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'text', body TEXT NOT NULL,
+        time INTEGER NOT NULL, received INTEGER NOT NULL, author TEXT, status TEXT,
+        target TEXT, source TEXT, error TEXT NOT NULL DEFAULT '', edited INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(phone,provider)
+      );
+      CREATE INDEX IF NOT EXISTS wa_messages_timeline ON wa_messages(thread,time DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS wa_messages_kind ON wa_messages(thread,kind,time DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS wa_messages_uncertain ON wa_messages(thread,id)
+        WHERE status IN ('sending','unknown');
+      CREATE TABLE IF NOT EXISTS wa_drafts(
+        thread INTEGER PRIMARY KEY REFERENCES wa_threads(id), target INTEGER NOT NULL,
+        revision INTEGER NOT NULL, received INTEGER NOT NULL, due INTEGER NOT NULL,
+        state TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+        sources TEXT NOT NULL DEFAULT '[]', basis TEXT NOT NULL DEFAULT '', allow_auto INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS wa_drafts_due ON wa_drafts(due,thread)
+        WHERE state IN ('queued','scheduled');
+      CREATE TABLE IF NOT EXISTS wa_baileys_auth(
+        phone TEXT NOT NULL REFERENCES wa_numbers(id), category TEXT NOT NULL,
+        key TEXT NOT NULL, cipher TEXT NOT NULL, PRIMARY KEY (phone,category,key)
+      ) WITHOUT ROWID;
+    `);
+  }
+
+  atomic(action) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  project(id) {
+    return this.db.prepare('SELECT * FROM wa_projects WHERE id=?').get(id ?? null);
+  }
+
+  number(id) {
+    return this.db.prepare('SELECT * FROM wa_numbers WHERE id=?').get(id ?? null);
+  }
+
+  thread(id) {
+    return this.db.prepare('SELECT * FROM wa_threads WHERE id=?').get(id);
+  }
+
+  draft(id) {
+    return this.db.prepare('SELECT * FROM wa_drafts WHERE thread=?').get(id);
+  }
+
+  message(id) {
+    return this.db.prepare('SELECT * FROM wa_messages WHERE id=?').get(id ?? null);
+  }
+
+  permitted(project, user) {
+    return (
+      user.admin ||
+      Boolean(
+        this.db
+          .prepare('SELECT 1 FROM wa_members WHERE project=? AND username=?')
+          .get(project ?? null, user.name),
+      )
+    );
+  }
+
+  authorizedThread(id, user) {
+    const thread = this.thread(id);
+    if (!thread || !this.permitted(this.number(thread.phone)?.project, user))
+      throw whatsappError(404, '没有找到此会话');
+    return thread;
+  }
+
+  projects(user, settings) {
+    const rows = user.admin
+      ? this.db.prepare('SELECT * FROM wa_projects ORDER BY name,id').all()
+      : this.db
+          .prepare(
+            `SELECT p.id,p.name FROM wa_members m JOIN wa_projects p ON p.id=m.project
+          WHERE m.username=? ORDER BY p.name,p.id`,
+          )
+          .all(user.name);
+    return rows.map((p) => ({
+      id: p.id,
+      name: p.name,
+      ...(user.admin &&
+        settings && {
+          instruction: p.instruction,
+          materialIds: JSON.parse(p.material_ids),
+          version: p.version,
+          members: this.db
+            .prepare('SELECT username FROM wa_members WHERE project=? ORDER BY username')
+            .all(p.id)
+            .map((r) => r.username),
+        }),
+    }));
+  }
+
+  saveProject(input) {
+    const name = text(input?.name, 60, true);
+    const instruction = text(input.instruction, 4000);
+    const members = input.members,
+      materials = input.materialIds;
+    if (
+      !Array.isArray(members) ||
+      members.length > 100 ||
+      !members.every(workspaceUser) ||
+      new Set(members).size !== members.length ||
+      !validReplyFileIds(materials)
+    )
+      throw whatsappError(400, '请使用已有的独立登录用户名，并核对所选素材');
+    return this.atomic(() => {
+      let id = input.id;
+      if (id === undefined) {
+        id = Number(
+          this.db
+            .prepare('INSERT INTO wa_projects(name,instruction,material_ids) VALUES(?,?,?)')
+            .run(name, instruction, JSON.stringify(materials)).lastInsertRowid,
+        );
+      } else {
+        const previous = this.project(id);
+        const selected = JSON.stringify(materials);
+        const saved = this.db
+          .prepare(
+            `UPDATE wa_projects SET name=?,instruction=?,material_ids=?,
+          version=version+1 WHERE id=? AND version=?`,
+          )
+          .run(name, instruction, selected, id, input.version ?? 0);
+        if (!saved.changes) throw whatsappError(409, '项目设置已更新，请重新读取');
+        if (previous.material_ids !== selected) this.resetDrafts('project', id);
+        else if (previous.instruction !== instruction) this.resetDrafts('project', id, true);
+      }
+      this.db.prepare('DELETE FROM wa_members WHERE project=?').run(id);
+      const add = this.db.prepare('INSERT INTO wa_members(project,username) VALUES(?,?)');
+      for (const member of members) add.run(id, member);
+      return id;
+    });
+  }
+
+  publicNumber(row, manage) {
+    return {
+      id: row.id,
+      name: row.name,
+      account: row.display || '待扫码',
+      channel: 'whatsapp',
+      status: row.issue ? 'authorization_required' : 'connected',
+      issue: row.issue,
+      projectId: row.project,
+      projectName: row.project_name || '',
+      coexistence: Boolean(row.coexistence),
+      hasPhoneEcho: Boolean(row.echo_at),
+      transport: row.transport,
+      mode: row.project === null ? 'draft' : row.mode,
+      ...(manage && { instruction: row.instruction, version: row.version }),
+    };
+  }
+
+  saveNumber(id, input, now) {
+    if (!this.number(id)) throw whatsappError(404, '号码不存在');
+    const name = text(input?.name, 60, true);
+    const { projectId, mode } = input;
+    if (projectId !== null && (!Number.isSafeInteger(projectId) || !this.project(projectId)))
+      throw whatsappError(400, '请选择有效的项目');
+    if (!['draft', 'auto'].includes(mode) || (mode === 'auto' && !projectId))
+      throw whatsappError(400, '启用自动回复前请选择项目');
+    const prompt = input.instruction === null ? null : text(input.instruction, 4000, true);
+    return this.atomic(() => {
+      const row = this.number(id);
+      if (row.version !== input.version) throw whatsappError(409, '号码配置已更新，请重新读取');
+      if (
+        row.mode === 'auto' &&
+        mode === 'draft' &&
+        row.project === projectId &&
+        row.instruction === prompt
+      ) {
+        this.db
+          .prepare(
+            `UPDATE wa_drafts SET allow_auto=0,
+          state=CASE state WHEN 'scheduled' THEN 'ready' ELSE state END
+          WHERE thread IN (SELECT id FROM wa_threads WHERE phone=?)`,
+          )
+          .run(id);
+      } else if (row.project !== projectId || row.instruction !== prompt) {
+        this.resetDrafts('id', id);
+      }
+      this.db
+        .prepare(
+          `UPDATE wa_numbers SET name=?,project=?,mode=?,instruction=?,auto_since=?,
+        version=version+1 WHERE id=?`,
+        )
+        .run(
+          name,
+          projectId,
+          mode,
+          prompt,
+          row.mode === mode && row.project === projectId ? row.auto_since : now,
+          id,
+        );
+      return this.publicNumber(
+        { ...this.number(id), project_name: this.project(projectId)?.name },
+        true,
+      );
+    });
+  }
+
+  resetDrafts(forwards, value, inheritedOnly = false) {
+    const match = forwards === 'id' ? 'n.id=?' : 'n.project=?';
+    const threads =
+      'SELECT t.id FROM wa_threads t JOIN wa_numbers n ON n.id=t.phone WHERE ' +
+      match +
+      (inheritedOnly ? ' AND n.instruction IS NULL' : '');
+    this.db.prepare(`DELETE FROM wa_drafts WHERE thread IN (${threads})`).run(value);
+    this.db
+      .prepare(
+        `UPDATE wa_threads SET version=version+1,
+      status=CASE status WHEN 'review' THEN 'open' ELSE status END WHERE id IN (${threads})`,
+      )
+      .run(value);
+  }
+
+  workspace(user, query) {
+    const { scope, project, status, q, offset, settings } = query;
+    const permission = user.admin
+      ? '1'
+      : 'n.project IN (SELECT project FROM wa_members WHERE username=?)';
+    const args = user.admin ? [] : [user.name];
+    const numbers = this.db
+      .prepare(
+        `SELECT n.id,n.name,n.display,n.issue,n.coexistence,n.echo_at,
+      n.mode,n.version,n.project,n.transport,${settings && user.admin ? 'n.instruction,' : ''}p.name AS project_name
+      FROM wa_numbers n LEFT JOIN wa_projects p ON p.id=n.project WHERE ${permission}
+      ORDER BY n.name,n.id`,
+      )
+      .all(...args);
+    const result = {
+      canManage: user.admin,
+      filtersOnServer: true,
+      inboxes: numbers.map((row) => this.publicNumber(row, settings && user.admin)),
+      projects: this.projects(user, settings),
+    };
+    if (settings) return { ...result, conversations: [], total: 0, more: false };
+    const where = [permission];
+    if (scope !== 'all' && scope !== 'whatsapp') {
+      where.push('t.phone=?');
+      args.push(scope);
+    }
+    if (project === 'unbound') where.push('n.project IS NULL');
+    else if (project) {
+      where.push('n.project=?');
+      args.push(project);
+    }
+    if (status !== 'all') {
+      where.push('t.status=?');
+      args.push(status);
+    }
+    if (q) {
+      where.push(
+        'instr(lower(t.name || char(10) || t.customer || char(10) || t.bsuid || char(10) || t.snippet),lower(?))>0',
+      );
+      args.push(q);
+    }
+    const from =
+      ' FROM wa_threads t JOIN wa_numbers n ON n.id=t.phone WHERE ' + where.join(' AND ');
+    const total = this.db.prepare('SELECT count(*) AS n' + from).get(...args).n;
+    const rows = this.db
+      .prepare('SELECT t.*' + from + ' ORDER BY t.activity DESC,t.id DESC LIMIT ? OFFSET ?')
+      .all(...args, pageSize, offset);
+    return {
+      ...result,
+      total,
+      more: offset + rows.length < total,
+      conversations: rows.map((row) => ({
+        id: row.id,
+        inbox: row.phone,
+        name: row.name || row.customer || row.bsuid,
+        handle: row.customer ? '+' + row.customer : row.bsuid,
+        company: '',
+        label: '',
+        region: '',
+        tone: 'mint',
+        status: row.status,
+        unread: 0,
+        activity: row.activity,
+        revision: row.version,
+        messages: row.activity
+          ? [display({ kind: row.snippet_kind, body: row.snippet, time: row.activity })]
+          : [],
+      })),
+    };
+  }
+
+  detail(row, page, now, channelIssue) {
+    const number = this.number(row.phone);
+    const draft = this.draft(row.id),
+      uncertain = this.uncertain(row.id);
+    const messages = this.db
+      .prepare(
+        `SELECT kind,body,time,author,status,edited FROM wa_messages
+      WHERE thread=? ORDER BY time DESC,id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(row.id, threadSize + 1, (page - 1) * threadSize);
+    const issue =
+      channelIssue ||
+      number.issue ||
+      (uncertain
+        ? '上一条回复结果待确认，请先核对手机和会话记录'
+        : number.transport === 'meta' && (!row.last_in || now - row.last_in >= replyWindowMs)
+          ? '网页的 24 小时回复窗口未开启或已结束，请在手机端处理'
+          : '');
+    return {
+      messages: messages
+        .slice(0, threadSize)
+        .reverse()
+        .map((m) => ({
+          ...display(m),
+          ...(m.edited === 1 && { text: m.body + '（已编辑）' }),
+        })),
+      more: messages.length > threadSize,
+      whatsapp: {
+        pendingId: row.pending_id,
+        canSend: !issue,
+        issue,
+        uncertainId: uncertain?.status === 'unknown' ? uncertain.id : null,
+        draft: draft
+          ? {
+              state: draft.state,
+              body: draft.body,
+              reason: draft.reason,
+              sources: JSON.parse(draft.sources),
+            }
+          : null,
+      },
+    };
+  }
+
+  uncertain(id) {
+    return this.db
+      .prepare(
+        `SELECT id,status FROM wa_messages
+      WHERE thread=? AND status IN ('sending','unknown') ORDER BY id DESC LIMIT 1`,
+      )
+      .get(id);
+  }
+
+  findCustomer(phone, customer, bsuid, name, address = '') {
+    let thread =
+      bsuid &&
+      this.db
+        .prepare("SELECT * FROM wa_threads WHERE phone=? AND bsuid=? AND bsuid<>''")
+        .get(phone, bsuid);
+    if (!thread && customer) {
+      const matches = this.db
+        .prepare(
+          `SELECT * FROM wa_threads WHERE phone=? AND customer=?
+        AND customer<>'' AND (?='' OR bsuid IN ('',?)) LIMIT 2`,
+        )
+        .all(phone, customer, bsuid, bsuid);
+      if (matches.length > 1) return;
+      thread = matches[0];
+    }
+    if (thread) {
+      this.db
+        .prepare(`UPDATE wa_threads SET customer=?,bsuid=?,name=?,address=? WHERE id=?`)
+        .run(
+          customer || thread.customer,
+          bsuid || thread.bsuid,
+          name || thread.name,
+          address || thread.address,
+          thread.id,
+        );
+      return thread.id;
+    }
+    return Number(
+      this.db
+        .prepare(
+          `INSERT INTO wa_threads(phone,customer,bsuid,name,address)
+      VALUES(?,?,?,?,?)`,
+        )
+        .run(phone, customer, bsuid, name, address).lastInsertRowid,
+    );
+  }
+
+  // A quoted reply covers through that inbound message. An unquoted phone reply covers
+  // only messages sent earlier than its WhatsApp timestamp, which has second-level precision.
+  unanswered(thread, limit = 9) {
+    const covered = this.db
+      .prepare(
+        `SELECT COALESCE(i.time,o.time) AS time,
+      COALESCE(i.id,0) AS id FROM wa_messages o LEFT JOIN wa_messages i
+      ON i.phone=o.phone AND i.provider=o.target AND i.thread=o.thread AND i.kind='incoming'
+      WHERE o.thread=? AND o.kind='reply' AND o.edited<>2 AND o.status IN ('accepted','sent','delivered','read')
+        AND (i.id IS NOT NULL OR (o.source='phone' AND o.target IS NULL))
+      ORDER BY time DESC,id DESC LIMIT 1`,
+      )
+      .get(thread);
+    return this.db
+      .prepare(
+        `SELECT id,provider,time,received,body,type,edited FROM wa_messages
+      WHERE thread=? AND kind='incoming' AND edited<>2 AND (time,id)>(?,?)
+      ORDER BY time DESC,id DESC LIMIT ?`,
+      )
+      .all(thread, covered?.time ?? 0, covered?.id ?? 0, limit);
+  }
+
+  enqueue(row, incoming, now, auto) {
+    this.db
+      .prepare(
+        `INSERT INTO wa_drafts(thread,target,revision,received,due,state,allow_auto)
+      VALUES(?,?,?,?,?,'queued',?) ON CONFLICT(thread) DO UPDATE SET target=excluded.target,
+      revision=excluded.revision, received=excluded.received, due=excluded.due, state='queued',
+      allow_auto=excluded.allow_auto,reason='',body='',sources='[]',basis=''`,
+      )
+      .run(row.id, incoming.id, row.version, incoming.received, now, Number(auto));
+  }
+
+  refresh(id, now, customerChanged = false, auto = false) {
+    const thread = this.thread(id),
+      account = this.number(thread.phone);
+    const pending = this.unanswered(id, 1)[0];
+    const latest = this.db
+      .prepare(
+        `SELECT kind,body,time FROM wa_messages WHERE thread=?
+      AND kind<>'note' ORDER BY time DESC,id DESC LIMIT 1`,
+      )
+      .get(id);
+    const lastIn =
+      this.db
+        .prepare(
+          `SELECT time FROM wa_messages WHERE thread=?
+      AND kind='incoming' ORDER BY time DESC,id DESC LIMIT 1`,
+        )
+        .get(id)?.time ?? 0;
+    const pendingId = pending?.id ?? null;
+    const changed = pendingId !== thread.pending_id || customerChanged;
+    this.db
+      .prepare(
+        `UPDATE wa_threads SET pending_id=?, last_in=?, status=?, activity=?,
+      version=version+1,snippet=?,snippet_kind=? WHERE id=?`,
+      )
+      .run(
+        pendingId,
+        lastIn,
+        changed ? (pending ? 'open' : 'resolved') : thread.status,
+        latest?.time ?? 0,
+        (latest?.body ?? '').slice(0, 200),
+        latest?.kind ?? 'incoming',
+        id,
+      );
+    if (!pending) this.db.prepare('DELETE FROM wa_drafts WHERE thread=?').run(id);
+    else if (changed && account.project !== null) this.enqueue(this.thread(id), pending, now, auto);
+  }
+}

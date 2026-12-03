@@ -1,7 +1,7 @@
 export const channels = {
   whatsapp: {
     name: 'WhatsApp',
-    mode: 'WhatsApp Business',
+    mode: 'Baileys 扫码 / Meta Cloud API',
   },
   facebook: {
     name: 'Facebook',
@@ -22,6 +22,7 @@ export type Channel = keyof typeof channels;
 export const channelIds = Object.keys(channels) as Channel[];
 export const statuses = {
   open: '待处理',
+  review: '待人工确认',
   pending: '待跟进',
   snoozed: '稍后处理',
   resolved: '已解决',
@@ -34,6 +35,36 @@ export type Inbox = {
   account: string;
   status?: string;
   issue?: string;
+  transport?: 'meta' | 'baileys';
+  projectId?: number | null;
+  projectName?: string;
+  coexistence?: boolean;
+  hasPhoneEcho?: boolean;
+  mode?: 'draft' | 'auto';
+  instruction?: string | null;
+  version?: number;
+};
+
+export type WhatsAppProject = {
+  id: number;
+  name: string;
+  version?: number;
+  instruction?: string;
+  members?: string[];
+  materialIds?: string[];
+};
+
+export type WhatsAppThread = {
+  pendingId: number | null;
+  canSend: boolean;
+  issue: string;
+  uncertainId: number | null;
+  draft: {
+    state: 'queued' | 'scheduled' | 'ready' | 'review';
+    body: string;
+    reason: string;
+    sources: { file?: string; ref?: string }[];
+  } | null;
 };
 
 export type Message = {
@@ -55,6 +86,7 @@ export type Conversation = {
   status: Status;
   unread: number;
   activity: number;
+  revision?: number;
   messages: Message[];
 };
 
