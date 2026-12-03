@@ -1,3 +1,5 @@
+import type { ContactResponsibility, ResponsibilityGroup } from './contact-responsibilities.mjs';
+
 export interface ContactPresentationRecord {
   label: string;
   value: string;
@@ -30,6 +32,7 @@ export interface ContactPresentationLead {
     normalized?: string;
     quote?: string;
     source_url?: string;
+    responsibilities?: ContactResponsibility[];
   }[];
   social?: { platform?: string; url?: string; quote?: string; source_url?: string }[];
   locationEvidence?: {
@@ -44,6 +47,14 @@ export interface ContactPresentationLead {
 export function buildContactPresentation(lead?: ContactPresentationLead | null): {
   emails: ContactPresentationValue[];
   phones: ContactPresentationValue[];
+  responsibilities: {
+    group: ResponsibilityGroup;
+    label: string;
+    cards: (ContactResponsibility & {
+      id: string;
+      entries: (ContactPresentationValue & { field: 'email' | 'phone'; index: number })[];
+    })[];
+  }[];
   social: ContactPresentationSocial[];
   evidenceGroups: ContactPresentationEvidenceGroup[];
 };

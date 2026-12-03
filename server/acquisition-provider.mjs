@@ -42,7 +42,8 @@ export function createAcquisitionProvider({
     acquisitionCaptures: () => customers.acquisitionCaptures?.() || [],
     customerRemoteId: (id) => customers.remoteId?.(id) ?? (id.startsWith('local_') ? null : id),
     closeArchive: () => customers.close?.(),
-    decorateLeads: (data) => (service().decorateLeads ? service().decorateLeads(data) : data),
+    decorateLeads: (data, options) =>
+      service().decorateLeads ? service().decorateLeads(data, options) : data,
     info: {
       ...config,
       configured: config.nativeReady,

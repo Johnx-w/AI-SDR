@@ -168,7 +168,7 @@ export function LeadLibrary({
       return;
     }
     let active = true;
-    void leadLibrary.detail(selectedId, true).catch((e: Error) => {
+    void leadLibrary.detail(selectedId, true, true).catch((e: Error) => {
       if (active) setDetailError(e.message);
     });
     return () => {
@@ -696,16 +696,24 @@ export function LeadLibrary({
                         identityEvidence={viewed.companyIdentity?.evidence}
                       />
                     )}
-                    {tab === '联系方式' && (
-                      <ContactPanel
-                        key={viewed.id}
-                        lead={viewed}
-                        onSaved={(saved) => {
-                          updateDetail(viewed.id, saved);
-                          notify('联系方式已保存');
-                        }}
-                      />
-                    )}
+                    {tab === '联系方式' &&
+                      !viewed.contactResponsibilitiesLoaded &&
+                      !detailError && (
+                        <p className="muted" role="status">
+                          正在读取联系方式的职责标注…
+                        </p>
+                      )}
+                    {tab === '联系方式' &&
+                      (viewed.contactResponsibilitiesLoaded || detailError) && (
+                        <ContactPanel
+                          key={viewed.id}
+                          lead={viewed}
+                          onSaved={(saved) => {
+                            updateDetail(viewed.id, saved);
+                            notify('联系方式已保存');
+                          }}
+                        />
+                      )}
                     {tab === '沟通与跟进' && (
                       <CustomerBusinessSummary key={viewed.id} customerId={viewed.id} />
                     )}

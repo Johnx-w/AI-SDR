@@ -3459,10 +3459,11 @@ test('门店页补足邮箱和所有公开电话，同页不重复读取且不�
     if (url.pathname !== '/showrooms/') return f.readPage(url);
     return {
       html:
-        '<h2>Unique showroom marker</h2><a href="mailto:store@acme.example.org">Store</a>' +
+        '<section><h2>Sales Department</h2><p>Unique showroom marker</p><a href="mailto:store@acme.example.org">Store</a>' +
         ['2025550111', '2025550122', '2025550133', '2025550144']
           .map((phone) => `<a href="tel:+1${phone}">+1 ${phone}</a>`)
-          .join(''),
+          .join('') +
+        '</section>',
     };
   };
   try {
@@ -3484,6 +3485,11 @@ test('门店页补足邮箱和所有公开电话，同页不重复读取且不�
     const op = svc.store.get(operationId);
     assert.ok(op.evidence.checked_urls.includes(site + 'showrooms/'));
     assert.ok(!op.checked_urls.includes(site + 'showrooms/'));
+    assert.equal(
+      op.evidence.contacts.find(({ value }) => value === 'store@acme.example.org')
+        .responsibilities[0].title,
+      '销售部',
+    );
     const restored = await svc.collect(site, {
       unified: true,
       op,

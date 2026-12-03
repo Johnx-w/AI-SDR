@@ -67,6 +67,7 @@ import {
   humanVerificationPage,
 } from './research-pages.mjs';
 import { collectScraplingPage } from './scrapling-collector.mjs';
+import { assignContactResponsibilities } from './contact-responsibilities.mjs';
 import { createAnySearchEvidenceReader } from './anysearch-evidence.mjs';
 import {
   commercialArchiveLink,
@@ -493,12 +494,15 @@ export class NativeAcquisition {
   assertAutomaticIdentityIntegrity() {
     this.store.assertAutomaticIdentityIntegrity();
   }
-  decorateLeads(data) {
+  decorateLeads(data, { withResponsibilities = false } = {}) {
     return {
       ...data,
       leads: data.leads.map((lead) => {
         lead = applyContactCorrections(lead, this.store.contactCorrections(lead.id));
-        const websiteEvidence = this.store.researchContactEvidence?.(lead.id, lead.website);
+        const websiteEvidence = this.store.researchContactEvidence?.(lead.id, lead.website, {
+          withResponsibilities,
+          country: lead.market,
+        });
         const currentEmails = new Set(
           String(lead.email || '')
             .split(/[\s,;，；、]+/u)
@@ -1721,7 +1725,12 @@ export class NativeAcquisition {
           alreadyRead.add(verificationUrlKey(url));
           await readPlanned(url);
         }
-        return combineWebsiteEvidence(liveContactPages(), country);
+        const sources = liveContactPages();
+        const evidence = combineWebsiteEvidence(sources, country);
+        return {
+          ...evidence,
+          contacts: assignContactResponsibilities(evidence.contacts, sources, country),
+        };
       };
     if (unified)
       first.supplement = async (reason) => {
@@ -2407,6 +2416,7 @@ export class NativeAcquisition {
         page.website_metadata.contacts = contacts.contacts;
         page.website_metadata.social = contacts.social;
         page.website_metadata.checked_urls = contacts.checked_urls;
+        page.website_metadata.responsibilities_scanned = true;
         op.evidence = page.website_metadata;
         this.store.save(op);
       }

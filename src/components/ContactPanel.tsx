@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowUpRight, ChevronDown, Mail, Pencil, Phone, Plus, UserRound } from 'lucide-react';
 import { buildContactPresentation } from '../domain/contact-presentation.mjs';
+import type { ContactResponsibility } from '../domain/contact-responsibilities.mjs';
 import './ContactPanel.css';
 
 interface Contact {
@@ -10,6 +11,7 @@ interface Contact {
   quote: string;
   source_url: string;
   method?: string;
+  responsibilities?: ContactResponsibility[];
 }
 interface ContactLead {
   id: string;
@@ -72,7 +74,7 @@ export function ContactPanel({
   onSaved?: (saved: ContactValues & { fields: Record<string, string> }) => void;
 }) {
   const [edit, setEdit] = useState<Edit | null>(null);
-  const [expanded, setExpanded] = useState({ email: false, phone: false, contact: false });
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const presentation = buildContactPresentation(lead);
@@ -113,7 +115,8 @@ export function ContactPanel({
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || '联系方式保存失败，请重试');
       onSaved?.({ ...data.contacts, fields: data.lead.fields });
-      if (index >= previewCount) setExpanded((prev) => ({ ...prev, [field]: true }));
+      if (!remove && field !== 'contact')
+        setExpanded((prev) => ({ ...prev, ['unknown:all']: true, unknown: true }));
       setEdit(null);
     } catch (err) {
       setError((err as Error).message);
@@ -183,73 +186,56 @@ export function ContactPanel({
       </form>
     );
   }
-  function channel(field: Field) {
-    const label = labels[field],
-      Icon = icons[field],
-      entries = channels[field];
-    const active = edit?.field === field ? edit : null;
-    const visible = expanded[field] ? entries : entries.slice(0, previewCount);
+
+  function addButton(field: Field) {
+    const Icon = icons[field];
     return (
-      <section className="contact-channel" aria-label={label}>
-        <div className="contact-channel-head">
-          <h3>
-            <Icon size={16} aria-hidden="true" />
-            {label}
-          </h3>
-          {onSaved && (field !== 'contact' || !entries.length) && (
-            <button
-              type="button"
-              className="contact-icon"
-              title={'添加' + label}
-              aria-label={'添加' + label}
-              disabled={!!edit}
-              onClick={() => start(field, entries.length)}
-            >
-              <Plus size={16} />
-            </button>
-          )}
-        </div>
-        {visible.map((item, index) => (
-          <div className="contact-entry" key={item.value}>
-            {active?.index === index ? (
-              editor(active)
-            ) : (
-              <>
-                {item.href ? <a href={item.href}>{item.value}</a> : <span>{item.value}</span>}
-                {onSaved && (
-                  <button
-                    type="button"
-                    className="contact-icon"
-                    title={'修改' + label}
-                    aria-label={'修改' + label + ' ' + item.value}
-                    disabled={!!edit}
-                    onClick={() => start(field, index)}
-                  >
-                    <Pencil size={14} />
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-        ))}
-        {!entries.length && !active && <p className="contact-empty">未记录{label}</p>}
-        {entries.length > previewCount && (
-          <button
-            type="button"
-            className="contact-expand"
-            disabled={!!edit}
-            aria-expanded={expanded[field]}
-            onClick={() => setExpanded((prev) => ({ ...prev, [field]: !prev[field] }))}
-          >
-            <ChevronDown size={14} />
-            {expanded[field]
-              ? '收起'
-              : '展开其余 ' + (entries.length - previewCount) + ' 个' + label}
-          </button>
-        )}
-        {active?.index === entries.length && editor(active)}
-      </section>
+      onSaved && (
+        <button
+          type="button"
+          className="contact-add"
+          aria-label={'添加' + labels[field]}
+          disabled={!!edit}
+          onClick={() => start(field, channels[field].length)}
+        >
+          <Icon size={14} aria-hidden="true" /> <Plus size={13} aria-hidden="true" />
+          {labels[field]}
+        </button>
+      )
     );
+  }
+  function entryLine(field: Field, item: Entry, index: number) {
+    const Icon = icons[field];
+    return (
+      <div className="contact-entry" key={field + item.value}>
+        {edit?.field === field && edit.index === index ? (
+          editor(edit)
+        ) : (
+          <>
+            <div className="contact-entry-value">
+              <Icon size={14} aria-hidden="true" />
+              {item.href ? <a href={item.href}>{item.value}</a> : <span>{item.value}</span>}
+            </div>
+            {onSaved && (
+              <button
+                type="button"
+                className="contact-icon"
+                title={'修改' + labels[field]}
+                aria-label={'修改' + labels[field] + ' ' + item.value}
+                disabled={!!edit}
+                onClick={() => start(field, index)}
+              >
+                <Pencil size={14} aria-hidden="true" />
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+  const hasKnownRoles = presentation.responsibilities.some((group) => group.group !== 'unknown');
+  function toggle(key: string) {
+    setExpanded((previous) => ({ ...previous, [key]: !previous[key] }));
   }
   function locations(label: string, current?: string) {
     const saved = (current || '')
@@ -273,10 +259,80 @@ export function ContactPanel({
   );
   return (
     <section className="contact-panel" aria-label="联系方式">
-      <div className="contact-primary-grid">
-        {channel('email')}
-        {channel('phone')}
-      </div>
+      <section className="contact-responsibilities" aria-label="按职责查看">
+        <div className="contact-duty-toolbar">
+          <h3>按职责查看</h3>
+          <div>
+            {addButton('email')}
+            {addButton('phone')}
+          </div>
+        </div>
+        {edit &&
+          edit.field !== 'contact' &&
+          edit.index === channels[edit.field].length &&
+          editor(edit)}
+        {!presentation.responsibilities.length && <p className="contact-empty">未记录邮箱或电话</p>}
+        <div className="contact-duty-grid">
+          {presentation.responsibilities.map(({ group, label, cards }) => {
+            const collapsed = group === 'unknown' && hasKnownRoles && !expanded.unknown;
+            const allKey = group + ':all';
+            const visible = expanded[allKey] ? cards : cards.slice(0, previewCount);
+            return (
+              <section className="contact-channel contact-duty" aria-label={label} key={group}>
+                {group === 'unknown' && hasKnownRoles ? (
+                  <button
+                    type="button"
+                    className="contact-duty-disclosure"
+                    aria-expanded={!collapsed}
+                    disabled={!!edit}
+                    onClick={() => toggle(group)}
+                  >
+                    <span>{label}</span>
+                    <span>
+                      {cards.length} 项 <ChevronDown size={14} />
+                    </span>
+                  </button>
+                ) : (
+                  <h4>{label}</h4>
+                )}
+                {!collapsed && (
+                  <>
+                    <div className="contact-duty-cards">
+                      {visible.map((card) => (
+                        <article className="contact-duty-card" key={card.id}>
+                          {(card.name || card.title) && (
+                            <div className="contact-duty-caption">
+                              {card.name && <strong>{card.name}</strong>}
+                              {card.title && <span title={card.original_title}>{card.title}</span>}
+                              {card.scope && <span>{card.scope}</span>}
+                              {card.inferred && <small>按邮箱名归类</small>}
+                            </div>
+                          )}
+                          {card.entries.map((item) => entryLine(item.field, item, item.index))}
+                        </article>
+                      ))}
+                    </div>
+                    {cards.length > previewCount && (
+                      <button
+                        type="button"
+                        className="contact-expand"
+                        disabled={!!edit}
+                        aria-expanded={!!expanded[allKey]}
+                        onClick={() => toggle(allKey)}
+                      >
+                        <ChevronDown size={14} />
+                        {expanded[allKey]
+                          ? '收起'
+                          : '展开其余 ' + (cards.length - previewCount) + ' 项'}
+                      </button>
+                    )}
+                  </>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      </section>
       {presentation.social.length > 0 && (
         <section className="contact-social">
           <h3>社交账号</h3>
@@ -302,7 +358,23 @@ export function ContactPanel({
           </div>
         </section>
       )}
-      {(lead.contact || onSaved) && channel('contact')}
+
+      {(lead.contact || onSaved) && (
+        <section className="contact-channel" aria-label="联系人">
+          <div className="contact-manual-head">
+            <h3>联系人</h3>
+            {!lead.contact && addButton('contact')}
+          </div>
+          {lead.contact ? (
+            entryLine('contact', { value: lead.contact }, 0)
+          ) : edit?.field === 'contact' ? (
+            editor(edit)
+          ) : (
+            <p className="contact-empty">未记录联系人</p>
+          )}
+        </section>
+      )}
+
       {(other.length > 0 || address || serviceAreas) && (
         <dl className="contact-facts">
           {other.map((group) => (

@@ -27,6 +27,28 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test('点击已预载的客户档案时单独读回官网职责，并复用完整结果', async () => {
+  const ready = { ...lead, contactResponsibilitiesLoaded: true };
+  const calls = [];
+  const client = new LeadLibraryClient(async (url) => {
+    calls.push(url);
+    if (url.includes('/list?')) {
+      return Response.json({
+        ...snapshot(),
+        page: 1,
+        leads: [{ id: lead.id, name: lead.name, version: 'v1' }],
+        dossiers: [{ lead, version: 'v1' }],
+      });
+    }
+    return Response.json({ ...detail('one', 1, ready), version: 'v1' });
+  });
+  await client.list('page=1', true, true);
+  assert.deepEqual(client.cachedDetail(lead.id), lead);
+  assert.deepEqual(await client.detail(lead.id, true, true), ready);
+  assert.deepEqual(await client.detail(lead.id, true, true), ready);
+  assert.equal(calls.length, 2);
+});
+
 test('迟到的筛选响应不覆盖新页，直达非当前页档案不要求下载客户库', async () => {
   const pending = deferred(),
     calls = [];

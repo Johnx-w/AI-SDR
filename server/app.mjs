@@ -491,11 +491,16 @@ export function createApp({
   const preloadPage = pagePreloader(dist);
   const localDossier = (id) => {
     const data = library().localDetail(id);
-    const lead = provider.decorateLeads({ leads: [data.lead] }).leads[0];
+    const lead = provider.decorateLeads({ leads: [data.lead] }, { withResponsibilities: true })
+      .leads[0];
     const sources = provider.acquisitionSources(id);
     return {
       ...data,
-      lead: { ...lead, ...(sources.length ? { acquisitionSources: sources } : {}) },
+      lead: {
+        ...lead,
+        contactResponsibilitiesLoaded: true,
+        ...(sources.length ? { acquisitionSources: sources } : {}),
+      },
     };
   };
   const server = createServer(async (request, response) => {
@@ -1006,11 +1011,18 @@ export function createApp({
           return await leadJson(response, 'detail', async () => {
             if (url.searchParams.has('local')) return localDossier(leadRoute[1]);
             const data = await library().detail(leadRoute[1]);
-            const lead = provider.decorateLeads({ leads: [data.lead] }).leads[0];
+            const lead = provider.decorateLeads(
+              { leads: [data.lead] },
+              { withResponsibilities: true },
+            ).leads[0];
             const sources = provider.acquisitionSources(lead.id);
             return {
               ...data,
-              lead: { ...lead, ...(sources.length ? { acquisitionSources: sources } : {}) },
+              lead: {
+                ...lead,
+                contactResponsibilitiesLoaded: true,
+                ...(sources.length ? { acquisitionSources: sources } : {}),
+              },
             };
           });
         const supplementRoute = url.pathname.match(
