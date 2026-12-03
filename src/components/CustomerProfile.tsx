@@ -437,7 +437,11 @@ export function CustomerProfile({
         <summary>更多资料</summary>
         <details>
           <summary id="profile-website-evidence">官网资料</summary>
-          <WebsiteEvidencePanel cards={lead.websiteProductEvidence} loading={detailLoading} />
+          <WebsiteEvidencePanel
+            cards={lead.websiteProductEvidence}
+            loading={detailLoading}
+            assessment={lead.assessment}
+          />
         </details>
         <CustomerTradeRecords
           trade={lead.tradeRecords}

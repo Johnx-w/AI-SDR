@@ -82,6 +82,7 @@ async function verify(platform, viewport) {
     const firstRecord = 'POLYESTER FABRIC FOR ROLLER BLINDS';
     const secondRecord = 'ASSEMBLED MANUAL ROLLER BLINDS';
     const unrelatedRecord = 'VERTICAL BLIND SAMPLE SWATCHES';
+    const operatingQuote = 'We make roller blinds in our own workshop.';
     const rawFields = dialog.getByRole('region', { name: '原始字段' });
     const showRawFields = async () => {
       await dialog.getByRole('button', { name: '原始字段', exact: true }).click();
@@ -127,11 +128,14 @@ async function verify(platform, viewport) {
     await checkLayout(page, dialog);
     await takeScreenshot(page, platform + '-trade-record');
     await products.getByRole('button', { name: '查看官网资料', exact: true }).click();
-    await expand(/^查看原文$/);
-    await dialog
-      .locator('.website-evidence-quotes blockquote')
-      .getByText('Honeycomb shades', { exact: true })
-      .waitFor();
+    await dialog.getByText('官网提供按尺寸定制的卷帘，并展示斑马帘。', { exact: true }).waitFor();
+    assert.equal(await dialog.locator('.website-evidence-quotes').count(), 0);
+    const primary = opportunity.getByRole('article', { name: '供货机会：材料配件 · 卷帘面料' });
+    await expand(/^查看依据 · 经营角色$/);
+    await primary.locator('blockquote').getByText(operatingQuote, { exact: true }).waitFor();
+    await primary.getByRole('link', { name: '查看出处', exact: false }).first().waitFor();
+    assert.equal(await primary.locator('blockquote').count(), 1);
+    await takeScreenshot(page, platform + '-opportunity-quote');
     await showRawFields();
     await rawFields.getByText('Sydney', { exact: true }).waitFor();
     await expand(/^企业经营产品$/);
@@ -139,8 +143,8 @@ async function verify(platform, viewport) {
       .locator('pre')
       .getByText(/Pleated blinds/)
       .waitFor();
-    await expand(/^采集原文/);
-    await rawFields.locator('blockquote').getByText('Honeycomb shades', { exact: true }).waitFor();
+    assert.equal(await rawFields.locator('blockquote').count(), 0);
+    assert.equal(await rawFields.getByText(operatingQuote, { exact: true }).count(), 0);
     await checkLayout(page, dialog);
     await takeScreenshot(page, platform + '-raw-fields');
 
@@ -152,12 +156,19 @@ async function verify(platform, viewport) {
     await showRawFields();
     await rawFields.getByText('Toronto', { exact: true }).waitFor();
     assert.equal(await rawFields.getByText('Sydney', { exact: true }).count(), 0);
-    await expand(/^采集原文/);
+    assert.equal(await rawFields.getByText(/采集原文/).count(), 0);
     assert.equal(await rawFields.getByText('Pleated blinds', { exact: true }).count(), 0);
 
     await open('Westhaven Blinds');
     assert.equal(await products.locator('img').count(), 0);
     await products.getByText('卷帘', { exact: true }).first().waitFor();
+    await products.getByRole('link', { name: '卷帘 · 官网出处', exact: true }).waitFor();
+    await opportunity.getByRole('link', { name: '查看出处', exact: false }).first().waitFor();
+    assert.equal(await opportunity.locator('blockquote').count(), 0);
+    assert.equal(await opportunity.locator('details.profile-evidence').count(), 0);
+    await showRawFields();
+    assert.equal(await rawFields.getByText(/采集原文/).count(), 0);
+    await dialog.getByRole('button', { name: '客户画像', exact: true }).click();
     assert.equal(
       await opportunity.getByRole('button', { name: '查看记录', exact: true }).count(),
       0,
@@ -184,8 +195,9 @@ async function verify(platform, viewport) {
     await open('Beacon Window Retail');
     trades = await openTrades();
     await trades.getByText('尚未查询', { exact: false }).waitFor();
+    assert.equal(await opportunity.locator('details.profile-evidence').count(), 0);
     await showRawFields();
-    await rawFields.getByText('尚无已保存的档案字段或采集原文。', { exact: true }).waitFor();
+    await rawFields.getByText('尚无已保存的档案字段或发现原帖。', { exact: true }).waitFor();
 
     await open('Northpoint Window Systems');
     assert.deepEqual(retryRequests, [], '打开档案不应自动触发外部查询');
@@ -204,7 +216,7 @@ async function verify(platform, viewport) {
         viewport.width +
         '×' +
         viewport.height +
-        '：7 家客户、图片与出处、证据归属、查询失败与恢复通过',
+        '：7 家客户、三类原文、图片与出处、证据归属、查询失败与恢复通过',
     );
   } finally {
     await context.close();

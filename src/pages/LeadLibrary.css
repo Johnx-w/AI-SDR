@@ -92,25 +92,6 @@
   flex-shrink: 0;
 }
 
-.raw-field-quotes {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.raw-field-quotes li {
-  padding-top: 10px;
-  overflow-wrap: anywhere;
-}
-
-.raw-field-quotes blockquote {
-  margin: 5px 0;
-  padding-inline-start: 9px;
-  border-inline-start: 2px solid var(--color-border);
-  color: var(--color-text-secondary);
-  white-space: pre-wrap;
-}
-
 @media (max-width: 640px) {
   .raw-field-grid {
     grid-template-columns: minmax(0, 1fr);

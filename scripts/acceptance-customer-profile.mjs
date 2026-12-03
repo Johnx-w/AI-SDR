@@ -26,6 +26,9 @@ function fixture(origin, id, name, opts = {}) {
   const statement = roles[type];
   const manufacture = type === 'manufacturer';
   const grade = opts.grade ?? 'B';
+  const operatingQuote = manufacture
+    ? 'We make roller blinds in our own workshop.'
+    : 'We sell made-to-measure roller blinds.';
   const catalog = [
     { name: '卷帘', title: 'Roller blinds', services: ['按尺寸定制'] },
     { name: '斑马帘', title: 'Zebra blinds', services: [] },
@@ -50,16 +53,19 @@ function fixture(origin, id, name, opts = {}) {
     const operatingRole = {
       kind: 'specialist_supply',
       value: manufacture ? '设有自有卷帘加工车间' : '经销定制卷帘',
-      quote: manufacture
-        ? 'We make roller blinds in our own workshop.'
-        : 'We sell made-to-measure roller blinds.',
-      source_url: sourceUrl,
+      quote:
+        opts.quoteKind === 'none'
+          ? ''
+          : opts.quoteKind === 'titles'
+            ? 'Products and Services for Residential and Commercial Clients'
+            : operatingQuote,
+      source_url: opts.quoteKind === 'none' ? '' : sourceUrl,
     };
     const productFact = {
       kind: 'core_product',
       value: '提供按尺寸定制的卷帘',
-      quote: 'Made-to-measure roller blinds',
-      source_url: sourceUrl,
+      quote: opts.quoteKind === 'none' ? '' : 'Roller blinds',
+      source_url: opts.quoteKind === 'none' ? '' : sourceUrl,
     };
     return {
       direction,
@@ -113,9 +119,7 @@ function fixture(origin, id, name, opts = {}) {
       {
         sourceUrl,
         summary: '官网提供按尺寸定制的卷帘，并展示斑马帘。',
-        quotes: catalog.flatMap(({ title, services }) =>
-          services.length ? ['Made-to-measure ' + title.toLowerCase()] : [title],
-        ),
+        quotes: [...catalog.map(({ title }) => title), ...(manufacture ? [operatingQuote] : [])],
         images: catalogProducts.flatMap(({ name, image }) =>
           image ? [{ url: origin + '/fixture-image/' + image, caption: name, sourceUrl }] : [],
         ),
@@ -210,6 +214,7 @@ function datasets(origin) {
     }),
     fixture(origin, 'westhaven-blinds', 'Westhaven Blinds', {
       noImages: true,
+      quoteKind: 'titles',
     }),
     fixture(origin, 'cedar-measure', 'Cedar Measure & Fit', {
       noImages: true,
@@ -236,6 +241,7 @@ function datasets(origin) {
     }),
     fixture(origin, 'beacon-window', 'Beacon Window Retail', {
       sparseArchive: true,
+      quoteKind: 'none',
       tradeRecords: { status: 'not_queried' },
     }),
   ];

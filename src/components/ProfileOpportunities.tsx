@@ -1,6 +1,7 @@
 import { buildAssessmentDimensions } from '../domain/assessment-dimensions.mjs';
 import { directionLabels } from '../domain/acquisition-products.mjs';
 import { formatBeijingText, formatBeijingTime } from '../domain/date-time.mjs';
+import { isSubstantiveEvidenceQuote } from '../domain/evidence-quote';
 import type {
   AssessmentFact,
   AssessmentOpportunity,
@@ -92,7 +93,12 @@ function Opportunity({
   const facts = opportunity.facts?.length ? opportunity.facts : dimensions.flatMap((d) => d.facts);
   const keyText = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
   const seen = new Set(profileValues.map(keyText));
-  const seenSources = new Set<string>();
+  const seenQuotes = new Set<string>();
+  const productTitles = [
+    opportunity.product,
+    opportunity.targetProduct,
+    opportunity.basisProduct,
+  ].filter((title) => title !== undefined);
   const reasons = dimensions
     .filter((d) => d.facts.length && !d.conflict)
     .sort((a, b) => ['P', 'R', 'V', 'D'].indexOf(a.key) - ['P', 'R', 'V', 'D'].indexOf(b.key))
@@ -101,15 +107,25 @@ function Opportunity({
         .filter(([key]) => key && !seen.has(key))
         .slice(0, 2);
       for (const [key] of values) seen.add(key);
-      const sources = dimension.facts
-        .flatMap((fact) => {
-          const url = evidenceUrl(fact.source_url);
-          if (!url || fact.origin === 'manual') return [];
-          const key = JSON.stringify([url, fact.quote]);
-          if (seenSources.has(key)) return [];
-          seenSources.add(key);
-          return [{ key, url, quote: fact.quote, value: fact.value }];
-        })
+      const byUrl = new Map<string, { url: string; quotes: string[] }>();
+      for (const fact of dimension.facts) {
+        const url = evidenceUrl(fact.source_url);
+        if (!url || fact.origin === 'manual') continue;
+        const source = byUrl.get(url) || { url, quotes: [] };
+        const quote = fact.quote.trim();
+        const key = keyText(quote);
+        if (
+          source.quotes.length < 2 &&
+          !seenQuotes.has(key) &&
+          isSubstantiveEvidenceQuote(quote, productTitles)
+        ) {
+          source.quotes.push(quote);
+          seenQuotes.add(key);
+        }
+        byUrl.set(url, source);
+      }
+      const sources = [...byUrl.values()]
+        .sort((a, b) => Number(!a.quotes.length) - Number(!b.quotes.length))
         .slice(0, 2);
       return { ...dimension, sources, values: values.map(([, value]) => value) };
     })
@@ -120,6 +136,11 @@ function Opportunity({
         dimension.facts.some(({ origin }) => origin === 'manual'),
     )
     .slice(0, 3);
+  const linkedUrls = new Set(
+    reasons.flatMap(({ sources }) =>
+      sources.filter(({ quotes }) => quotes.length).map(({ url }) => url),
+    ),
+  );
   const potentialInput = opportunity.relationship === 'potential_input';
   const supplyDirection = potentialInput ? 'materials' : opportunity.direction;
   const supplyProduct =
@@ -155,40 +176,61 @@ function Opportunity({
       </p>
       {reasons.length > 0 && (
         <ul className="profile-opportunity-reasons">
-          {reasons.map((dimension) => (
-            <li key={dimension.key}>
-              {dimension.values.length > 0 && (
-                <p>
-                  <strong>
-                    {['P', 'R'].includes(dimension.key) ? dimension.conclusion : '补充经营特征'}
-                  </strong>
-                  ：{formatBeijingText(dimension.values.join('；'))}
-                </p>
-              )}
-              {dimension.facts
-                .filter((fact) => fact.origin === 'manual')
-                .map((fact, index) => (
+          {reasons.map((dimension) => {
+            const excerpts = dimension.sources.filter(({ quotes }) => quotes.length);
+            const fallback = dimension.sources.filter(({ url, quotes }) => {
+              if (quotes.length || linkedUrls.has(url)) return false;
+              linkedUrls.add(url);
+              return true;
+            });
+            const manual = dimension.facts.filter(({ origin }) => origin === 'manual');
+            if (!dimension.values.length && !manual.length && !excerpts.length && !fallback.length)
+              return null;
+            return (
+              <li key={dimension.key}>
+                {dimension.values.length > 0 && (
+                  <p>
+                    <strong>
+                      {['P', 'R'].includes(dimension.key) ? dimension.conclusion : '补充经营特征'}
+                    </strong>
+                    ：{formatBeijingText(dimension.values.join('；'))}
+                  </p>
+                )}
+                {manual.map((fact, index) => (
                   <small className="profile-manual-source" key={index}>
                     人工确认{fact.confirmedBy && ' · ' + fact.confirmedBy}
                     {fact.confirmedAt && ' · ' + formatBeijingTime(fact.confirmedAt)}
                   </small>
                 ))}
-              {dimension.sources.length > 0 && (
-                <details className="profile-evidence">
-                  <summary>查看依据 · {dimension.name}</summary>
-                  {dimension.sources.map(({ key, value, quote, url }) => (
-                    <div className="profile-source" key={key}>
-                      {value && <strong>{formatBeijingText(value)}</strong>}
-                      {quote && <blockquote>{formatBeijingText(quote)}</blockquote>}
-                      <a href={url} target="_blank" rel="noopener noreferrer">
-                        查看出处 ↗
-                      </a>
-                    </div>
-                  ))}
-                </details>
-              )}
-            </li>
-          ))}
+                {excerpts.length > 0 && (
+                  <details className="profile-evidence">
+                    <summary>查看依据 · {dimension.name}</summary>
+                    {excerpts.map(({ quotes, url }) => (
+                      <div className="profile-source" key={url}>
+                        {quotes.map((quote) => (
+                          <blockquote key={quote}>{quote}</blockquote>
+                        ))}
+                        <a href={url} target="_blank" rel="noopener noreferrer">
+                          查看出处 ↗
+                        </a>
+                      </div>
+                    ))}
+                  </details>
+                )}
+                {fallback.map(({ url }) => (
+                  <a
+                    key={url}
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="prospect-website-link"
+                  >
+                    查看出处 ↗
+                  </a>
+                ))}
+              </li>
+            );
+          })}
         </ul>
       )}
       {trade && (

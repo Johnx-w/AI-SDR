@@ -10,6 +10,9 @@ const { CustomerProfile } = loadModule(
 const { ProfileOpportunities } = loadModule(
   new URL('../src/components/ProfileOpportunities.tsx', import.meta.url),
 );
+const { isSubstantiveEvidenceQuote } = loadModule(
+  new URL('../src/domain/evidence-quote.ts', import.meta.url),
+);
 const sourceAt = '2026-10-22T06:05:36.566Z';
 const evaluatedAt = '2026-10-24T10:42:50.234Z';
 const productFact = {
@@ -204,6 +207,62 @@ test('供货机会默认只显示经营事实，可展开有效出处，忽略�
   assert.match(opportunity, /href="https:\/\/buyer\.example\.org\/products"/);
   assert.doesNotMatch(opportunity, /We supply zip screens to trade customers\.|javascript:/);
   assert.doesNotMatch(initialView(opportunity), /We supply made-to-measure zip screens\./);
+});
+
+test('供货机会仅折叠展示有经营含义的原句，目录标题和不足片段仅保留有效出处', () => {
+  const title = {
+    ...productFact,
+    value: '蜂巢帘',
+    quote: 'Honeycomb shades',
+    source_url: 'https://buyer.example.org/honeycomb',
+  };
+  const weak = {
+    ...roleFact,
+    quote: 'Our wide range of premium custom window coverings and accessories for trade customers',
+    source_url: 'https://buyer.example.org/catalog',
+  };
+  const role = { ...roleFact, quote: 'We make roller blinds in our own workshop.' };
+  const noOrigin = { ...role, quote: 'We manufacture honeycomb shades.', source_url: '' };
+  const scoped = {
+    ...primary,
+    product: 'Honeycomb shades',
+    facts: [title, weak, role, noOrigin],
+    dimensions: {
+      P: { score: 40, maximum: 40, facts: [title] },
+      R: { score: 30, maximum: 30, facts: [weak, role, { ...role, value: '自有车间' }, noOrigin] },
+    },
+  };
+  const html = renderProfile({ assessment: { ...assessment, ...scoped, opportunities: [scoped] } });
+  const opportunity = labeledElement(html, '潜在供货机会');
+  assert.equal((opportunity.match(/<blockquote>/g) || []).length, 1);
+  assert.match(
+    opportunity,
+    /<summary>查看依据 · 经营角色<\/summary>.*We make roller blinds in our own workshop\./,
+  );
+  assert.doesNotMatch(initialView(opportunity), /We make roller blinds in our own workshop/);
+  assert.doesNotMatch(
+    opportunity,
+    /<blockquote>Honeycomb shades|Our wide range|We manufacture honeycomb shades/,
+  );
+  for (const path of ['honeycomb', 'catalog', 'trade'])
+    assert.equal(opportunity.split('href="https://buyer.example.org/' + path + '"').length - 1, 1);
+
+  const onlyLink = { ...scoped, dimensions: { P: scoped.dimensions.P } };
+  const linkHtml = renderProfile({
+    assessment: { ...assessment, ...onlyLink, opportunities: [onlyLink] },
+  });
+  const linkOpportunity = labeledElement(linkHtml, '潜在供货机会');
+  assert.doesNotMatch(linkOpportunity, /<blockquote>|查看依据/);
+  assert.match(linkOpportunity, /href="https:\/\/buyer\.example\.org\/honeycomb"/);
+});
+
+test('按原文含义判断取证片段，保留简短明确的经营事实', () => {
+  assert.equal(isSubstantiveEvidenceQuote('Made in-house.'), true);
+  assert.equal(isSubstantiveEvidenceQuote('We measure and install Roman Blinds.'), true);
+  assert.equal(isSubstantiveEvidenceQuote('本厂生产蜂巢帘。'), true);
+  assert.equal(isSubstantiveEvidenceQuote('蜂巢帘'), false);
+  assert.equal(isSubstantiveEvidenceQuote('Our company history and premium products'), false);
+  assert.equal(isSubstantiveEvidenceQuote('We provide the best solutions.'), false);
 });
 
 test('历史贸易记录按供货方向和目标产品关联，改变沟通问题但保持评级', () => {

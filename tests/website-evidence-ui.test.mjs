@@ -16,12 +16,12 @@ const product = (value, quote, source_url = catalog) => ({
   quote,
   source_url,
 });
-const render = (cards) =>
-  renderToStaticMarkup(React.createElement(WebsiteEvidencePanel, { cards }));
+const render = (cards, assessment) =>
+  renderToStaticMarkup(React.createElement(WebsiteEvidencePanel, { cards, assessment }));
 const preview = (products, cards) =>
   renderToStaticMarkup(React.createElement(ProfileProducts, { products, cards }));
 
-test('共享换季文案的品类各保留标题，画像图片按品类关联，原文在完整官网资料中展开', () => {
+test('共享换季文案的品类各保留标题和出处，产品名不作为原文重复展示', () => {
   const promo = "It's all about colour this season with bold patterns, metallics...";
   const cards = buildProductWebsiteEvidence(
     {
@@ -58,8 +58,7 @@ test('共享换季文案的品类各保留标题，画像图片按品类关联�
   ]);
   const html = render(cards);
   assert.match(html, /官网列出卷帘和罗马帘。.*官网出处.*<img/);
-  assert.match(html, /<details[^>]*><summary>查看原文<\/summary><blockquote>Roller Blinds/);
-  assert.doesNotMatch(html, /colour this season|dummy\.png|logo\.png/);
+  assert.doesNotMatch(html, /查看原文|<blockquote|colour this season|dummy\.png|logo\.png/);
   assert.match(
     html,
     /<a[^>]* href="https:\/\/windowshop\.example\.org\/Roller-Blinds\.jpg" target="_blank"/,
@@ -104,6 +103,17 @@ test('配套服务只归到原文明确对应的产品，保留必要片段', ()
     ],
   );
   assert.deepEqual(cards[1].quotes, ['we measure and install Roman Blinds.']);
+  assert.match(render(cards), /<blockquote>we measure and install Roman Blinds\.<\/blockquote>/);
+  const alreadyShown = {
+    dimensions: {
+      R: { facts: [{ quote: cards[1].quotes[0], source_url: catalog }] },
+    },
+  };
+  assert.doesNotMatch(
+    render(cards, alreadyShown),
+    /<blockquote>we measure and install Roman Blinds/,
+  );
+  assert.match(render(cards, alreadyShown), /官网注明|可提供量尺和安装.*官网出处/);
   assert.ok(cards.every(({ images }) => !images.length));
   const outline = preview(['卷帘', '罗马帘'], cards);
   assert.match(outline, /罗马帘 · 官网出处[^<]+<svg.*?<small>量尺、安装<\/small>/);

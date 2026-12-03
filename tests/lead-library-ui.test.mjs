@@ -342,8 +342,8 @@ test('档案在客户画像集中展示官网资料，保留联系方式与归�
   const raw = dossier('原始字段');
   assert.match(raw, /<dt>国家<\/dt><dd>United States<\/dd>/);
   assert.match(raw, /<summary>企业经营产品<\/summary><pre>Roller Blinds\nRoman Blinds<\/pre>/);
-  assert.match(raw, /采集原文（2 条）.*We stock Roller Blinds\..*catalog\//);
+  assert.doesNotMatch(raw, /采集原文|We stock Roller Blinds\.|We supply blinds to homeowners\./);
   assert.match(raw, /未填写字段（1 项）.*备注/);
   assert.doesNotMatch(raw, /javascript:/);
-  assert.match(renderLibrary('原始字段'), /尚无已保存的档案字段或采集原文/);
+  assert.match(renderLibrary('原始字段'), /尚无已保存的档案字段或发现原帖/);
 });

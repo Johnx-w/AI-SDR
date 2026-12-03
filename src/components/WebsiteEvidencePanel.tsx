@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
+import { isSubstantiveEvidenceQuote } from '../domain/evidence-quote';
 import { translatedProduct } from '../domain/website-evidence.mjs';
+import type { AssessmentSummary } from '../services/customerAssessment';
 import type { Prospect } from '../services/leadLibrary';
 import { evidenceUrl } from './ProfileOpportunities';
 import './WebsiteEvidencePanel.css';
@@ -156,9 +158,11 @@ export function ProfileProducts({
 export function WebsiteEvidencePanel({
   cards,
   loading,
+  assessment,
 }: {
   cards?: EvidenceCards;
   loading?: boolean;
+  assessment?: AssessmentSummary | null;
 }) {
   const [failed, setFailed] = useState<string[]>([]);
   if (loading)
@@ -169,11 +173,27 @@ export function WebsiteEvidencePanel({
     );
   if (!cards?.length) return <p className="profile-empty">尚无可核对的官网产品资料。</p>;
 
+  const opportunityQuotes = new Set(
+    [assessment, ...(assessment?.opportunities || [])].flatMap((opportunity) =>
+      Object.values(opportunity?.dimensions || {}).flatMap((dimension) =>
+        dimension.conflict
+          ? []
+          : (dimension.facts || [])
+              .filter((fact) => fact.origin !== 'manual' && evidenceUrl(fact.source_url))
+              .map((fact) => fact.quote?.trim()),
+      ),
+    ),
+  );
   return (
     <div className="website-evidence-list">
       {cards.map((card) => {
         const source = evidenceUrl(card.sourceUrl);
         const pictures = card.images.filter(({ url }) => evidenceUrl(url) && !failed.includes(url));
+        const titles = card.products?.map(({ name }) => name);
+        const quotes = card.quotes.filter(
+          (quote) =>
+            !opportunityQuotes.has(quote.trim()) && isSubstantiveEvidenceQuote(quote, titles),
+        );
         return (
           <article className="website-evidence-page" key={card.sourceUrl + card.summary}>
             <header>
@@ -197,10 +217,10 @@ export function WebsiteEvidencePanel({
                 ))}
               </div>
             )}
-            {!!card.quotes.length && (
+            {!!quotes.length && (
               <details className="website-evidence-quotes">
                 <summary>查看原文</summary>
-                {card.quotes.map((quote) => (
+                {quotes.map((quote) => (
                   <blockquote key={quote}>{quote}</blockquote>
                 ))}
               </details>

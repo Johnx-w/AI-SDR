@@ -1,6 +1,5 @@
 import { ArrowUpRight } from 'lucide-react';
 import { formatBeijingText, formatBeijingTime } from '../domain/date-time.mjs';
-import { websiteEvidenceFieldLabel } from '../domain/website-evidence.mjs';
 import type { Prospect } from '../services/leadLibrary';
 import { evidenceUrl } from './ProfileOpportunities';
 
@@ -26,17 +25,6 @@ export function CustomerRawFields({ lead }: { lead: Prospect }) {
   const blank = fields.filter(([, value]) => !value.trim());
   const posts = [
     ...new Set((lead.socialPostUrls || []).map(evidenceUrl).filter((url) => url !== undefined)),
-  ];
-  const facts = [
-    ...new Map(
-      (lead.facts || []).flatMap(({ field, quote, source_url }) => {
-        const text = quote?.trim();
-        if (!text) return [];
-        const url = evidenceUrl(source_url);
-        const key = JSON.stringify([field, text, url]);
-        return [[key, { key, field, text, url }]] as const;
-      }),
-    ).values(),
   ];
   return (
     <section className="customer-raw-fields" aria-label="原始字段">
@@ -66,20 +54,6 @@ export function CustomerRawFields({ lead }: { lead: Prospect }) {
           ))}
         </>
       )}
-      {facts.length > 0 && (
-        <details className="raw-field">
-          <summary>采集原文（{facts.length} 条）</summary>
-          <ul className="raw-field-quotes">
-            {facts.map(({ key, field, text, url }) => (
-              <li key={key}>
-                <strong>{websiteEvidenceFieldLabel(field)}</strong>
-                <blockquote>{text}</blockquote>
-                {url && <SourceLink url={url}>查看出处</SourceLink>}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
       {!!posts.length && (
         <details className="raw-field">
           <summary>发现原帖</summary>
@@ -100,9 +74,7 @@ export function CustomerRawFields({ lead }: { lead: Prospect }) {
           <p>{blank.map(([label]) => label).join('、')}</p>
         </details>
       )}
-      {!fields.length && !facts.length && !posts.length && (
-        <p className="muted">尚无已保存的档案字段或采集原文。</p>
-      )}
+      {!fields.length && !posts.length && <p className="muted">尚无已保存的档案字段或发现原帖。</p>}
     </section>
   );
 }
