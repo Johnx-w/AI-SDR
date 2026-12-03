@@ -51,16 +51,12 @@ test('官网复核、筛选导出和确认回填区分具名采购、对口部�
   );
   assert.equal(named.owners[0].channels[1].source_url, 'https://harbour.example.net/showrooms');
   assert.match(named.owners[0].channels[1].quote, /Alex Reeves.*9374 4000/);
-  assert.equal(
-    named.review.entries.find(({ value }) => value === '+61 290002000')?.exclusion,
-    '官网通用入口',
-  );
+  assert.doesNotMatch(JSON.stringify(named), /290002000/);
   assert.equal(department.owners[0]?.name, 'Supplier Partnerships Team');
   assert.equal(department.owners[0].channels[0].purpose, 'supplier_partnership');
   assert.equal(general.owners.length, 0);
-  assert.equal(general.review.entries[0]?.value, 'info@plain.example.net');
-  assert.equal(general.review.entries[0]?.source_url, 'https://plain.example.net/contact');
-  assert.match(general.review.entries[0]?.exclusion, /通用/);
+  assert.deepEqual(general.review.entries, []);
+  assert.doesNotMatch(JSON.stringify(await call(directory('general'))), /info@plain/);
   assert.equal(reads.filter((url) => url.startsWith('https://harbour.example.net')).length, 3);
   assert.ok(
     reads.indexOf('https://harbour.example.net/') <
@@ -152,7 +148,7 @@ test('人工数据、批内争议、证据不足及过期预览分别处理，�
   const { call, post } = await setup(t);
   const put = (revision, owner, status) =>
     call(directory('named'), { method: 'PUT', data: { revision, owner }, status });
-  const seed = await put(0, {
+  const seed = {
     kind: 'person',
     name: 'Alex Reeves',
     title: 'Procurement Manager',
@@ -160,7 +156,8 @@ test('人工数据、批内争议、证据不足及过期预览分别处理，�
     source_url: 'https://harbour.example.net/contact',
     quote: 'Alex Reeves — Procurement Manager',
     channels: [],
-  });
+  };
+  await put(0, seed, 400);
   const draft = {
     type: 'phone',
     value: '+61 2 9374 4000',
@@ -169,14 +166,15 @@ test('人工数据、批内争议、证据不足及过期预览分别处理，�
     source_url: 'https://harbour.example.net/showrooms',
     quote: 'Alex Reeves – +61 2 9374 4000',
   };
-  const saved = await put(seed.revision, { ...seed.owners[0], channels: [draft] });
-  assert.equal(saved.owners[0].channels[0].exclusion, '渠道用途待确认');
-  assert.equal(saved.owners[0].id, seed.owners[0].id);
+  await put(0, { ...seed, channels: [draft] }, 400);
+  const saved = await call(directory('named'));
+  assert.deepEqual(saved.owners, []);
+  assert.equal(saved.revision, 0);
   const { format } = researchReturn();
   const file = { format, results: [newFacilitator] };
   const old = await post(batch('preview'), { file });
   const manual = await put(saved.revision, {
-    ...saved.owners[0],
+    ...seed,
     channels: [{ ...draft, purpose: 'procurement' }],
   });
   assert.equal(manual.owners[0].channels[0].exclusion, '');
@@ -230,7 +228,7 @@ test('人工数据、批内争议、证据不足及过期预览分别处理，�
   assert.deepEqual(await call(directory('named')), manual);
 });
 
-test('手动 WhatsApp 与电话可共用号码，链接规范化后独立保存，未核实渠道不进入 AI 导出', async (t) => {
+test('手动 WhatsApp 与电话可共用号码，链接规范化后独立保存，人工核实不等于满足 AI 导出标准', async (t) => {
   const { call, post } = await setup(t);
   const owner = { kind: 'person', name: 'Morgan Lee', role: 'unknown', title: 'Buyer' };
   const put = (value, status = 200) =>
@@ -239,6 +237,7 @@ test('手动 WhatsApp 与电话可共用号码，链接规范化后独立保存�
       status,
       data: {
         revision: 0,
+        confirmed: true,
         owner: {
           ...owner,
           channels: [
@@ -256,7 +255,7 @@ test('手动 WhatsApp 与电话可共用号码，链接规范化后独立保存�
     owners[0].channels.map((channel) => channel.key),
     ['phone:+61412345678', 'whatsapp:+61412345678'],
   );
-  assert.match(owners[0].channels[1].exclusion, /待核实/);
+  assert.ok(owners[0].channels.every((channel) => channel.confirmed));
   const exported = await post(batch('export'), { ids: ['named'], limit: 1 });
   assert.equal(exported.customers[0].verified_contacts.length, 0);
   assert.doesNotMatch(JSON.stringify(exported.return_schema), /whatsapp/);

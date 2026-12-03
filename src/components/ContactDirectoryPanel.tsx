@@ -99,7 +99,7 @@ function ContactEditor({
           取消
         </button>
         <button type="submit" className="btn primary" disabled={busy}>
-          {busy ? '正在保存…' : '保存联系方式'}
+          {busy ? '正在保存…' : '确认已核实并保存'}
         </button>
       </div>
     </form>
@@ -224,7 +224,7 @@ export function ContactDirectoryPanel({
               </button>
             </div>
           </div>
-          {!originalLoading && (
+          {!originalLoading && directory && (
             <ContactPanel
               lead={lead}
               directory={directory}

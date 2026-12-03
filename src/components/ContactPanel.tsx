@@ -100,7 +100,7 @@ function RowActions({ row, onEdit }: { row: ContactRow; onEdit?: Edit }) {
   const owner = row.owner;
   return (
     <>
-      {!row.reason && row.sources.length > 0 && (
+      {row.sources.length > 0 && (
         <details className="contact-proof">
           <summary>来源</summary>
           {row.sources.map((source, i) => (
@@ -136,7 +136,7 @@ function ContactList({
   const Icon = type === 'email' ? Mail : Phone;
   const render = (row: ContactRow) => (
     <div key={row.key} className="contact-line">
-      <div className="contact-purpose">{row.purpose || '用途待确认'}</div>
+      <div className="contact-purpose">{row.purpose}</div>
       <div className="contact-value">
         {row.href ? <a href={row.href}>{row.value}</a> : row.value}
         {row.identity && <small>{row.identity}</small>}
@@ -180,7 +180,6 @@ export function ContactPanel({
 }) {
   const rows = contactRows(lead, directory);
   const socials = rows.filter((row) => row.type === 'social' && row.href);
-  const pending = rows.filter((row) => row.reason);
   return (
     <div className="contact-channels">
       <section className="contact-social" aria-label="社交账号">
@@ -209,27 +208,6 @@ export function ContactPanel({
       </section>
       <ContactList rows={rows.filter((row) => row.type === 'email')} type="email" onEdit={onEdit} />
       <ContactList rows={rows.filter((row) => row.type === 'phone')} type="phone" onEdit={onEdit} />
-      <details className="contact-unverified">
-        <summary>未核实的联系方式（{pending.length}）</summary>
-        {!pending.length && <span className="contact-empty">暂无未核实的联系方式</span>}
-        {pending.map((row) => (
-          <div className="contact-pending" key={row.key}>
-            <div>
-              <strong>
-                {row.platform && row.platform + ' · '}
-                {row.value}
-              </strong>
-              {row.identity && <span>{row.identity}</span>}
-              <span>{row.reason}</span>
-              {row.sources.map((source, i) => (
-                <ContactSource key={i} {...source} />
-              ))}
-              {!row.sources.length && <span>暂无核实来源</span>}
-            </div>
-            {row.type === 'contact' && <RowActions row={row} onEdit={onEdit} />}
-          </div>
-        ))}
-      </details>
     </div>
   );
 }

@@ -12,6 +12,7 @@ export type Channel = {
   quote: string;
   key?: string;
   exclusion?: string;
+  confirmed?: boolean;
 };
 export type ContactOwner = {
   id?: string;
@@ -28,11 +29,10 @@ export type Directory = {
   revision: number;
   owners: ContactOwner[];
   former_website?: string;
-  archived_owners?: ContactOwner[];
   review: {
     reviewed_at: string;
     pages: { url: string; live: boolean }[];
-    entries: (Channel & { owner?: ContactOwner; live?: boolean; competing_sources?: string[] })[];
+    entries: (Channel & { owner?: ContactOwner; live?: boolean; duty?: string })[];
   } | null;
 };
 export type ContactChange = {
@@ -93,7 +93,7 @@ export const contactDirectory = {
   get: (id: string) => request<Directory>(directoryPath(id)),
   review: (id: string) => request<Directory>(directoryPath(id) + '/review', 'POST'),
   save: (id: string, revision: number, owner: ContactOwner) =>
-    request<Directory>(directoryPath(id), 'PUT', { revision, owner }),
+    request<Directory>(directoryPath(id), 'PUT', { revision, owner, confirmed: true }),
   export: (filters: { market?: string; ids?: string[]; limit: number }) =>
     request<ContactExport>('contact-directory/export', 'POST', filters),
   preview: (file: unknown) =>

@@ -81,7 +81,7 @@ const render = (overrides = {}, directory) =>
   );
 const hrefCount = (html, prefix) => (html.match(new RegExp('href="' + prefix, 'g')) || []).length;
 
-test('社媒图标、邮箱、电话和未核实来源依次显示，合并重复渠道并区分分机', () => {
+test('社媒图标、邮箱、电话依次显示，推测和无归属渠道不进入页面', () => {
   const html = render({
     contactEvidence: [
       ...lead.contactEvidence,
@@ -93,22 +93,18 @@ test('社媒图标、邮箱、电话和未核实来源依次显示，合并重�
       {
         kind: 'phone',
         value: '+1 9726960181',
-        responsibilities: [{ group: 'general', title: '总机' }],
+        responsibilities: [{ group: 'sales', title: '销售部' }],
+        source_url: 'https://buyer.example.org/contact',
       },
     ],
   });
-  assert.match(
-    html,
-    /社交账号[\s\S]*aria-label="邮箱"[\s\S]*aria-label="电话"[\s\S]*未核实的联系方式/,
-  );
+  assert.match(html, /社交账号[\s\S]*aria-label="邮箱"[\s\S]*aria-label="电话"/);
   assert.match(html, /aria-label="Facebook · Buyer"[^>]*target="_blank"[^>]*><svg/);
-  assert.equal(hrefCount(html, 'mailto:'), 2);
-  assert.equal(hrefCount(html, 'tel:'), 2);
-  assert.match(html, /;ext=4/);
+  assert.equal(hrefCount(html, 'mailto:'), 0);
+  assert.equal(hrefCount(html, 'tel:'), 1);
   assert.equal(hrefCount(html, 'https://www.facebook.com/Buyer'), 1);
-  assert.match(html, /总机/);
-  assert.match(html, /销售邮箱 · 推测/);
-  assert.match(html, /https:\/\/evidence\.example\.org\/team/);
+  assert.match(html, /销售部/);
+  assert.doesNotMatch(html, /未核实的联系方式|推测|用途待确认|;ext=4|@buyer.example.org/);
   assert.doesNotMatch(
     html,
     /业务联系表单|buyer\.example\.org\/send|12 Buyer Road|Sydney Region|服务地区|企业地址/,
@@ -133,10 +129,10 @@ test('复核和原始采集共用一条渠道，明确用途优先于邮箱名�
       ],
     },
   );
-  assert.equal(hrefCount(html, 'mailto:'), 2);
+  assert.equal(hrefCount(html, 'mailto:'), 1);
   assert.match(html, /采购[\s\S]*Avery Smith · Buyer/);
   assert.doesNotMatch(html, /销售邮箱 · 推测|mailto:old/);
-  assert.match(html, /未核实的联系方式[\s\S]*old@buyer.example.org/);
+  assert.doesNotMatch(html, /未核实的联系方式|old@buyer.example.org/);
 });
 
 test('通用邮箱的复核分类保留官网明确标注的职责', () => {
@@ -157,7 +153,15 @@ test('通用邮箱的复核分类保留官网明确标注的职责', () => {
     {
       owners: [],
       review: {
-        entries: [{ type: 'email', value, exclusion: '官网通用入口', purpose: 'unknown' }],
+        entries: [
+          {
+            type: 'email',
+            value,
+            duty: '董事会秘书处',
+            source_url: 'https://buyer.example.org/team',
+            purpose: 'unknown',
+          },
+        ],
       },
     },
   );
@@ -169,6 +173,12 @@ test('通用邮箱的复核分类保留官网明确标注的职责', () => {
 test('长列表保留全部邮箱，默认折叠其余项', () => {
   const html = render({
     email: 'a@buyer.org\nb@buyer.org\nc@buyer.org\nd@buyer.org\ne@buyer.org',
+    contactEvidence: [...'abcde'].map((letter) => ({
+      kind: 'email',
+      value: letter + '@buyer.org',
+      source_url: 'https://buyer.org/contact',
+      responsibilities: [{ group: 'procurement', title: '采购' }],
+    })),
     phone: '',
   });
   assert.equal(hrefCount(html, 'mailto:'), 5);
@@ -185,7 +195,7 @@ test('已清空的邮箱电话保持空值，历史采集记录不重新出现',
   assert.doesNotMatch(html, /sales@buyer\.example\.org|Telephone for the main office/);
 });
 
-test('无效邮箱电话作为文字保留，不生成危险链接或伪造网站出处', () => {
+test('无效邮箱电话不显示，不生成危险链接或伪造网站出处', () => {
   const html = render({
     email: 'sales@buyer.example.org?bcc=other@example.org',
     phone: '+1 9726960181?foo=bar',
@@ -209,7 +219,7 @@ test('无效邮箱电话作为文字保留，不生成危险链接或伪造网�
   assert.equal(hrefCount(html, 'mailto:'), 0);
   assert.equal(hrefCount(html, 'tel:'), 0);
   assert.doesNotMatch(html, /href="javascript:/);
-  assert.match(html, /sales@buyer\.example\.org\?bcc=/);
+  assert.doesNotMatch(html, /sales@buyer\.example\.org\?bcc=/);
   assert.doesNotMatch(html, /javascript:alert/);
   assert.doesNotMatch(html, /href="https:\/\/buyer\.example\.org\/research-page"/);
 });

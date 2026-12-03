@@ -148,21 +148,17 @@ test(
       await dialog.getByRole('button', { name: '复核官网' }).click();
       await dialog.getByText('已复核官网', { exact: true }).waitFor();
       assert.doesNotMatch(await result.innerText(), /业务联系表单|开发名单|原始采集记录/);
-      const pending = result.locator('.contact-unverified');
-      assert.equal(await pending.evaluate((el) => el.open), false);
+      assert.doesNotMatch(
+        await result.textContent(),
+        /未核实的联系方式|info@plain.example.net|290002000|用途待确认/,
+      );
       if (owner) {
         const rows = result.locator('.contact-line').filter({ hasText: owner });
         assert.equal(await rows.count(), count);
         assert.match(await rows.first().innerText(), count === 2 ? /采购/ : /供应商合作/);
-        if (count === 1) assert.match(await pending.innerText(), /（0）/);
       } else {
-        await result.getByRole('link', { name: 'info@plain.example.net' }).waitFor();
-        await pending.getByText('未核实的联系方式（1）').click();
-        await pending.getByText('官网通用入口').waitFor();
-        assert.equal(
-          await pending.getByRole('link', { name: '官网出处' }).getAttribute('href'),
-          'https://plain.example.net/contact',
-        );
+        assert.equal(await result.locator('a[href^="mailto:"],a[href^="tel:"]').count(), 0);
+        await result.getByText('暂无邮箱').waitFor();
       }
       await add.click();
       const form = dialog.locator('form.contact-editor');
@@ -189,7 +185,7 @@ test(
           await form.getByLabel(label, { exact: true }).fill(value);
         if (!count) {
           await form.getByLabel('WhatsApp').fill('wa.me/123');
-          await form.getByRole('button', { name: '保存联系方式' }).click();
+          await form.getByRole('button', { name: '确认已核实并保存' }).click();
           await dialog
             .getByRole('alert')
             .filter({ hasText: /有效的 wa.me 链接/ })
@@ -197,7 +193,7 @@ test(
           assert.equal(await form.getByLabel('名字').inputValue(), 'Morgan Lee');
           await form.getByLabel('WhatsApp').fill(phone);
         }
-        await form.getByRole('button', { name: '保存联系方式' }).click();
+        await form.getByRole('button', { name: '确认已核实并保存' }).click();
         await dialog.getByText('联系方式已保存').waitFor();
         await dialog.getByRole('button', { name: '关闭弹窗' }).click();
         await page.getByText(company, { exact: true }).first().click();
@@ -215,7 +211,7 @@ test(
         await result.getByRole('button', { name: '编辑 Morgan Lee 的morgan@example.net' }).click();
         assert.equal(await form.getByLabel('职位').inputValue(), 'Buyer');
         await form.getByLabel('职位').fill('Senior Buyer');
-        await form.getByRole('button', { name: '保存联系方式' }).click();
+        await form.getByRole('button', { name: '确认已核实并保存' }).click();
         await result.getByText('Morgan Lee · Senior Buyer', { exact: true }).first().waitFor();
         assert.equal(await result.locator('a[href="https://wa.me/' + digits + '"]').count(), 1);
       }

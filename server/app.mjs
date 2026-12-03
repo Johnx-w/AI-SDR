@@ -1027,7 +1027,12 @@ export function createApp({
         );
         if (directoryRoute) {
           const [, id, review] = directoryRoute;
-          const directory = new ContactDirectory(library());
+          const directory = new ContactDirectory(
+            library(),
+            (lead) =>
+              provider.decorateLeads({ leads: [lead] }, { withResponsibilities: true }).leads[0]
+                .contactEvidence,
+          );
           const lead = directory.lead(id);
           if (!review && request.method === 'GET') return json(response, 200, directory.view(lead));
           if (!review && request.method === 'PUT')

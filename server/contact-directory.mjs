@@ -95,10 +95,41 @@ export function directoryChannel(type, rawValue, market) {
 const ownerKey = (owner) => owner.kind + ':' + normalized(owner.name);
 function websiteConflict(item, owner) {
   if (!item) return '';
+  if (item.conflict) return item.conflict;
   if (item.owner && ownerKey(item.owner) !== ownerKey(owner)) return item.owner.name;
   if (item.source_url && /官网通用入口|官网标注为|对应不同人员/u.test(item.exclusion))
     return item.exclusion;
   return '';
+}
+
+function reviewIndex(review) {
+  const index = new Map(review?.entries.map((item) => [hash(item.key), item]));
+  for (const item of review?.rejected || []) index.set(item.digest, item);
+  return index;
+}
+
+function publishedDuty(item) {
+  return item.source_url && item.exclusion?.match(/^官网标注为「(.+)」$/u)?.[1];
+}
+
+// Keep a non-contact fingerprint for conflict checks, without recording a rejected
+// address, number, person or quotation as a new directory entry.
+function verifiedReview(review) {
+  if (!review) return null;
+  const entries = [],
+    rejected = [...(review.rejected || [])];
+  for (const item of review.entries) {
+    if (!item.exclusion || publishedDuty(item)) entries.push(item);
+    else
+      rejected.push({
+        digest: hash(item.key),
+        conflict:
+          item.source_url && /官网通用入口|对应不同人员/u.test(item.exclusion)
+            ? item.exclusion
+            : '',
+      });
+  }
+  return { ...review, entries, rejected };
 }
 const empty = (lead) => ({
   revision: 0,
@@ -294,8 +325,9 @@ function upsertEvidence(state, owner, channel) {
 const changes = new Set(['new_owner', 'new_channel', 'supplement']);
 
 export class ContactDirectory {
-  constructor(library) {
+  constructor(library, contactEvidence) {
     this.library = library;
+    this.contactEvidence = contactEvidence;
     this.db = library.db;
     this.scope = library.scope;
   }
@@ -309,8 +341,7 @@ export class ContactDirectory {
       .prepare('SELECT data FROM lead_contact_directory WHERE scope=? AND record_id=?')
       .get(this.scope, lead.id);
     const state = row ? JSON.parse(row.data) : empty(lead);
-    // Keep former owners visible for reconciliation if the customer's domain changes,
-    // but require confirmation against the current company before exporting them.
+    // Keep previous-domain history private until the current company is reviewed.
     return state.website === websiteHost(lead.website)
       ? state
       : { ...state, former_website: state.website, review: null };
@@ -318,21 +349,47 @@ export class ContactDirectory {
 
   view(lead) {
     const state = this.read(lead);
-    const owners = state.owners.map((owner) => findingsPresent(lead, owner));
-    const checked = new Map(state.review?.entries.map((item) => [item.key, item]));
-    for (const owner of owners)
-      for (const channel of owner.channels) {
-        const item = checked.get(channel.key);
-        if (state.former_website !== undefined)
-          channel.exclusion = '客户官网已变更，渠道需重新确认';
-        else {
-          const conflict = websiteConflict(item, owner);
-          if (conflict) channel.exclusion ||= '与官网复核记录冲突：' + conflict;
-          else if (channel.origin === 'website' && item?.exclusion)
-            channel.exclusion ||= item.exclusion;
+    const review = verifiedReview(state.review);
+    const checked = reviewIndex(review);
+    const owners =
+      state.former_website !== undefined
+        ? []
+        : state.owners
+            .map((owner) => findingsPresent(lead, owner))
+            .map((owner) => ({
+              ...owner,
+              channels: owner.channels.filter((channel) => {
+                const item = checked.get(hash(channel.key));
+                if (websiteConflict(item, owner)) return false;
+                if (channel.origin === 'website' && (item?.digest || item?.exclusion)) return false;
+                return !channel.exclusion || channel.confirmed === true;
+              }),
+            }))
+            .filter((owner) => owner.channels.length);
+    if (review) {
+      // A shared address may still have an explicit department on the official site.
+      if (review.rejected.some((item) => item.conflict === '官网通用入口')) {
+        for (const entry of this.contactEvidence?.(lead) || []) {
+          if (!['email', 'phone'].includes(entry.kind)) continue;
+          const channel = directoryChannel(entry.kind, entry.value, lead.market);
+          if (!channel || checked.get(hash(channel.key))?.conflict !== '官网通用入口') continue;
+          const duty = entry.responsibilities?.find(
+            (role) => !role.inferred && !['general', 'unknown'].includes(role.group) && role.title,
+          );
+          const url = duty?.source_url || entry.source_url;
+          if (!duty || !officialEvidence(url, lead)) continue;
+          review.entries.push({
+            ...channel,
+            duty: duty.title,
+            source_url: url,
+            quote: entry.quote,
+          });
+          checked.delete(hash(channel.key));
         }
       }
-    return { ...state, owners };
+      delete review.rejected;
+    }
+    return { revision: state.revision, former_website: state.former_website, owners, review };
   }
 
   write(lead, state) {
@@ -362,17 +419,27 @@ export class ContactDirectory {
       const lead = this.lead(id);
       const state = this.read(lead);
       if (state.revision !== input?.revision) throw fail(409, '联系方式已变更，请重新读取后再编辑');
-      if (!Array.isArray(input?.owner?.channels) || input.owner.channels.length > 30)
-        throw fail(400, '每个联系人或部门最多录入 30 条渠道');
+      if (
+        !Array.isArray(input?.owner?.channels) ||
+        !input.owner.channels.length ||
+        input.owner.channels.length > 30
+      )
+        throw fail(400, '请录入 1 至 30 条已核实的联系方式');
       if (state.former_website !== undefined)
         throw fail(409, '客户官网已变更，原联系方式需重新复核。请先运行官网复核');
       const previous = state.owners.find((item) => item.id === input.owner.id);
       if (input.owner.id && !previous) throw fail(404, '联系人或部门已不存在');
       const owner = sanitizeOwner(input.owner, 'manual');
+      const checked = reviewIndex(state.review);
       const channels = input.owner.channels.map((raw) => {
         const channel = sanitizeChannel(raw, lead, 'manual');
+        if (websiteConflict(checked.get(hash(channel.key)), owner))
+          throw fail(409, '联系方式归属与官网复核结果冲突，请核对后再保存');
         const prior = previous?.channels.find((item) => item.key === channel.key);
-        return prior && same({ ...prior, origin: 'manual' }, channel) ? prior : channel;
+        if (!ineligible(owner, channel, lead))
+          return prior && same({ ...prior, origin: 'manual' }, channel) ? prior : channel;
+        if (input.confirmed !== true) throw fail(400, '请先核实联系方式及其归属');
+        return { ...channel, confirmed: true };
       });
       if (new Set(channels.map((channel) => channel.key)).size !== channels.length)
         throw fail(400, '同一联系人下有重复渠道');
@@ -477,7 +544,8 @@ export class ContactDirectory {
       if (!states.has(id)) {
         try {
           const lead = this.lead(id);
-          states.set(id, { lead, state: this.read(lead), dirty: false });
+          const state = this.read(lead);
+          states.set(id, { lead, state, checked: reviewIndex(state.review), dirty: false });
         } catch (error) {
           if (error.status !== 404) throw error;
           states.set(id, null);
@@ -545,7 +613,7 @@ export class ContactDirectory {
           Object.assign(item, { status: 'invalid', reason: error.message });
           continue;
         }
-        const check = state.review?.entries.find((item) => item.key === channel.key);
+        const check = target.checked.get(hash(channel.key));
         const contradicted = websiteConflict(check, owner);
         if (contradicted) {
           Object.assign(item, {
@@ -696,7 +764,7 @@ export class ContactDirectory {
         const merged = upsertEvidence(state, owner, channel);
         if (merged.status === 'conflict') item.exclusion = merged.reason;
       }
-      state.review = review;
+      state.review = verifiedReview(review);
       this.write(current, state);
       return this.view(current);
     });

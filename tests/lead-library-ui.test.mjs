@@ -325,7 +325,8 @@ test('档案按页签展示企业资料、官网原文、联系方式与归档�
     dossier('官网证据'),
     /12 Example Street|West Coast|服务客群|roller blind fabric|facebook\.com/,
   );
-  assert.match(dossier('联系方式'), /sales@acme\.example\.org/);
+  assert.match(dossier('联系方式'), /正在读取联系方式.*复核官网.*新增联系方式/);
+  assert.doesNotMatch(dossier('联系方式'), /sales@acme\.example\.org|未核实的联系方式/);
   assert.doesNotMatch(dossier('联系方式'), /12 Example Street|West Coast|our-company\//);
   assert.match(
     dossier('原始字段'),
