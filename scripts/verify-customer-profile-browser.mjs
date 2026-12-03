@@ -82,6 +82,12 @@ async function verify(platform, viewport) {
     const firstRecord = 'POLYESTER FABRIC FOR ROLLER BLINDS';
     const secondRecord = 'ASSEMBLED MANUAL ROLLER BLINDS';
     const unrelatedRecord = 'VERTICAL BLIND SAMPLE SWATCHES';
+    const rawFields = dialog.getByRole('region', { name: '原始字段' });
+    const showRawFields = async () => {
+      await dialog.getByRole('button', { name: '原始字段', exact: true }).click();
+      await rawFields.waitFor();
+      await checkLayout(page, dialog);
+    };
 
     await open('Harbor Window Works');
     const honeycomb = products.getByRole('img', { name: '蜂巢帘', exact: true }).first();
@@ -126,12 +132,28 @@ async function verify(platform, viewport) {
       .locator('.website-evidence-quotes blockquote')
       .getByText('Honeycomb shades', { exact: true })
       .waitFor();
+    await showRawFields();
+    await rawFields.getByText('Sydney', { exact: true }).waitFor();
+    await expand(/^企业经营产品$/);
+    await rawFields
+      .locator('pre')
+      .getByText(/Pleated blinds/)
+      .waitFor();
+    await expand(/^采集原文/);
+    await rawFields.locator('blockquote').getByText('Honeycomb shades', { exact: true }).waitFor();
+    await checkLayout(page, dialog);
+    await takeScreenshot(page, platform + '-raw-fields');
 
     await open('Linden Shade Supply');
     await opportunity.getByText(/对交付有什么要求/).waitFor();
     await hasTrade(secondRecord).waitFor();
     assert.equal(await hasTrade(firstRecord).count(), 0);
     assert.equal(await hasTrade(unrelatedRecord).count(), 0);
+    await showRawFields();
+    await rawFields.getByText('Toronto', { exact: true }).waitFor();
+    assert.equal(await rawFields.getByText('Sydney', { exact: true }).count(), 0);
+    await expand(/^采集原文/);
+    assert.equal(await rawFields.getByText('Pleated blinds', { exact: true }).count(), 0);
 
     await open('Westhaven Blinds');
     assert.equal(await products.locator('img').count(), 0);
@@ -162,6 +184,8 @@ async function verify(platform, viewport) {
     await open('Beacon Window Retail');
     trades = await openTrades();
     await trades.getByText('尚未查询', { exact: false }).waitFor();
+    await showRawFields();
+    await rawFields.getByText('尚无已保存的档案字段或采集原文。', { exact: true }).waitFor();
 
     await open('Northpoint Window Systems');
     assert.deepEqual(retryRequests, [], '打开档案不应自动触发外部查询');

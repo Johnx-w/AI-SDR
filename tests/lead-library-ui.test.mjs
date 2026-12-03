@@ -301,6 +301,12 @@ test('档案在客户画像集中展示官网资料，保留联系方式与归�
     email: 'sales@acme.example.org',
     contactResponsibilitiesLoaded: true,
     socialPostUrls: ['https://facebook.com/acme/posts/1', 'javascript:alert(1)'],
+    fields: {
+      公司名称: 'Acme Screens',
+      国家: 'United States',
+      企业经营产品: 'Roller Blinds\nRoman Blinds',
+      备注: '',
+    },
     facts: [
       { field: 'audience', value: 'C', quote: 'We supply blinds to homeowners.' },
       {
@@ -333,5 +339,11 @@ test('档案在客户画像集中展示官网资料，保留联系方式与归�
     dossier('原始字段'),
     /<details class="raw-field"><summary>发现原帖<\/summary>.*facebook\.com/,
   );
-  assert.doesNotMatch(dossier('原始字段'), /javascript:/);
+  const raw = dossier('原始字段');
+  assert.match(raw, /<dt>国家<\/dt><dd>United States<\/dd>/);
+  assert.match(raw, /<summary>企业经营产品<\/summary><pre>Roller Blinds\nRoman Blinds<\/pre>/);
+  assert.match(raw, /采集原文（2 条）.*We stock Roller Blinds\..*catalog\//);
+  assert.match(raw, /未填写字段（1 项）.*备注/);
+  assert.doesNotMatch(raw, /javascript:/);
+  assert.match(renderLibrary('原始字段'), /尚无已保存的档案字段或采集原文/);
 });

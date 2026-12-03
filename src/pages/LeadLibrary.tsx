@@ -4,7 +4,6 @@ import { lazy, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowUpFromLine,
-  ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   RefreshCw,
@@ -19,13 +18,13 @@ import { ContactDirectoryPanel } from '../components/ContactDirectoryPanel';
 import { ContactActionMenu } from '../components/ContactActionMenu';
 import { ContactTransfer } from '../components/ContactTransfer';
 import { CustomerProfile } from '../components/CustomerProfile';
+import { CustomerRawFields } from '../components/CustomerRawFields';
 import { SupplementPanel } from '../components/SupplementPanel';
 import type { SupplementContext } from '../services/leadSupplements';
 import { CustomerBusinessSummary } from '../components/CustomerBusinessSummary';
 import { leadLibrary as defaultLibrary, startLeadLibraryPolling } from '../services/leadLibrary';
 import type { Prospect } from '../services/leadLibrary';
 import { exportCsv } from '../services/csv';
-import { formatBeijingText, formatBeijingTime } from '../domain/date-time.mjs';
 import {
   developmentStatuses,
   leadProductCategoryLabels,
@@ -65,16 +64,6 @@ const statusTones: Record<string, string> = {
   跟进中: 'amber',
   已成交: 'green',
   停止开发: 'red',
-};
-const safeUrl = (s: string) => {
-  try {
-    const u = new URL(s);
-    return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password
-      ? u.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
 };
 export function LeadLibrary({
   library: leadLibrary = defaultLibrary,
@@ -164,14 +153,6 @@ export function LeadLibrary({
   const selectedVersion =
     remote?.leads.find((lead) => lead.id === selectedId)?.version || remote?.sync.revision;
   const viewed = leadLibrary.cachedDetail(selectedId);
-  const discoveryPosts = [
-    ...new Set(
-      (viewed?.socialPostUrls || []).flatMap((url) => {
-        const link = safeUrl(url);
-        return link ? [link] : [];
-      }),
-    ),
-  ];
   useEffect(() => {
     setDetailError('');
     if (!selectedId) return;
@@ -733,37 +714,7 @@ export function LeadLibrary({
                     {tab === '沟通与跟进' && (
                       <CustomerBusinessSummary key={viewed.id} customerId={viewed.id} />
                     )}
-                    {tab === '原始字段' && discoveryPosts.length > 0 && (
-                      <details className="raw-field">
-                        <summary>发现原帖</summary>
-                        <ul className="raw-field-sources">
-                          {discoveryPosts.map((url) => (
-                            <li key={url}>
-                              <a
-                                className="prospect-website-link"
-                                href={url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                {new URL(url).hostname.replace(/^www\./, '')} 原帖
-                                <ArrowUpRight size={12} aria-hidden="true" />
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-                    {tab === '原始字段' &&
-                      Object.entries(viewed.fields).map(([k, v]) => (
-                        <details className="raw-field" key={k}>
-                          <summary>{k}</summary>
-                          <pre>
-                            {v && /时间$/.test(k) && /^\d{13}$/.test(v)
-                              ? formatBeijingTime(Number(v))
-                              : formatBeijingText(v || '未提供')}
-                          </pre>
-                        </details>
-                      ))}
+                    {tab === '原始字段' && <CustomerRawFields lead={viewed} />}
                   </>
                 )}
               </>

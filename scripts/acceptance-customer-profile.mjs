@@ -101,7 +101,7 @@ function fixture(origin, id, name, opts = {}) {
     phone: '',
     website,
     source: '关键词搜索',
-    facts: catalog.map(({ name, title }) => ({
+    facts: (opts.sparseArchive ? [] : catalog).map(({ name, title }) => ({
       field: 'products',
       value: name,
       quote: title,
@@ -138,7 +138,22 @@ function fixture(origin, id, name, opts = {}) {
     tradeRecords: opts.tradeRecords,
     createdAt: Date.parse(checkedAt),
     updatedAt: checkedAt,
-    fields: { 公司名称: name, 发现来源: '关键词搜索' },
+    fields: opts.sparseArchive
+      ? {}
+      : {
+          公司名称: name,
+          国家: opts.country ?? 'Australia',
+          详细地址: opts.city ?? 'Sydney',
+          官网: website,
+          客户类型: type,
+          服务客群: '住宅与商业客户',
+          开发状态: '待开发',
+          发现来源: '关键词搜索',
+          来源链接: sourceUrl,
+          最近研究时间: String(Date.parse(checkedAt)),
+          企业经营产品: catalog.map(({ title }) => title).join('\n'),
+          详细电话: '',
+        },
   };
 }
 
@@ -220,6 +235,7 @@ function datasets(origin) {
       }),
     }),
     fixture(origin, 'beacon-window', 'Beacon Window Retail', {
+      sparseArchive: true,
       tradeRecords: { status: 'not_queried' },
     }),
   ];
