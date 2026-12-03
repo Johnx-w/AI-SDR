@@ -96,6 +96,8 @@ export function createAcquisitionProvider({
             'entity_type',
             'admission_facts',
             'legal_company_name',
+            'actual_country',
+            'address',
           ].includes(field)
         )
           continue;
@@ -107,7 +109,11 @@ export function createAcquisitionProvider({
           values: [],
           ...(snapshot_id ? { snapshot_id, quote_offset } : {}),
         };
-        const normalizedValue = String(value ?? '').trim();
+        const normalizedValue = (
+          field === 'address'
+            ? [value?.street, value?.city, value?.region, value?.country].filter(Boolean).join('，')
+            : String(value ?? '')
+        ).trim();
         if (normalizedValue && !fact.values.includes(normalizedValue)) {
           fact.values.push(normalizedValue);
         }
