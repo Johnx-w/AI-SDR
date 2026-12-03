@@ -1433,14 +1433,7 @@ export default function SocialCommunicationPrototype() {
         {settings ? (
           <section className="social-settings" aria-label="渠道设置">
             <header>
-              <div>
-                <h2>收件箱管理</h2>
-              </div>
-              {canManage && (
-                <button className="social-button social-primary" onClick={() => setDialog({})}>
-                  <Plus size={16} /> 添加收件箱
-                </button>
-              )}
+              <h2>收件箱管理</h2>
             </header>
             {canManage && (
               <div className="social-platforms" aria-label="可添加的渠道">
@@ -2091,7 +2084,7 @@ export default function SocialCommunicationPrototype() {
                     </div>
                   </form>
                 </>
-              ) : inboxes.length ? (
+              ) : inboxes.length || !canManage ? (
                 <Empty title="暂无会话" description="有匹配的对话时，会显示在这里。" />
               ) : (
                 <div className="social-empty">
@@ -2101,8 +2094,9 @@ export default function SocialCommunicationPrototype() {
                   <strong>连接第一个社媒账号</strong>
                   <p>接入后，在这里查看和回复客户私信。</p>
                   <button
+                    type="button"
                     className="social-button social-primary"
-                    onClick={() => setDialog({ channel: selectedChannel })}
+                    onClick={() => setParams({ view: 'settings' })}
                   >
                     <Plus size={15} />
                     添加收件箱

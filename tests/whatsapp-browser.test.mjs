@@ -55,8 +55,19 @@ test(
       await page.getByRole('link', { name: '社媒沟通', exact: true }).click();
     };
     await go(desktop);
-    await desktop.getByRole('button', { name: '渠道设置' }).click();
+    await desktop.setViewportSize({ width: 1104, height: 713 });
+    await desktop.getByRole('button', { name: '添加收件箱', exact: true }).click();
     const settings = desktop.getByRole('region', { name: '渠道设置' });
+    await settings.getByRole('heading', { name: '收件箱管理' }).waitFor({ timeout: 2500 });
+    assert.equal(
+      await settings.getByRole('button', { name: '添加收件箱', exact: true }).count(),
+      0,
+    );
+    await desktop.setViewportSize({ width: 390, height: 844 });
+    await desktop.getByRole('button', { name: /^全部会话/ }).click();
+    await desktop.getByRole('button', { name: '渠道设置' }).click();
+    await settings.getByRole('button', { name: /^WhatsApp Baileys/ }).waitFor();
+    await desktop.setViewportSize({ width: 1440, height: 900 });
     await settings.getByRole('button', { name: '添加项目' }).click();
     const project = desktop.getByRole('dialog', { name: '添加 WhatsApp 项目' });
     await project.getByLabel('项目名称').fill('共同项目');
