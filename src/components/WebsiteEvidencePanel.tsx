@@ -1,7 +1,8 @@
 import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import { Empty } from './ui';
-import { groupWebsiteEvidence, websiteEvidenceFieldLabel } from '../domain/website-evidence.mjs';
+import { groupWebsiteEvidence } from '../domain/website-evidence.mjs';
 import { formatBeijingText } from '../domain/date-time.mjs';
+import { countryFor } from '../domain/country-catalog';
 import './WebsiteEvidencePanel.css';
 
 interface EvidenceFact {
@@ -69,55 +70,56 @@ export function WebsiteEvidencePanel({
     return <Empty title="尚无官网证据" detail="企业研究完成后会显示已记录的事实与来源。" />;
   return (
     <section className="website-evidence-panel" aria-label="官网证据">
-      <div className="website-evidence-toolbar">
-        <span>点击摘要查看原文与来源</span>
-        <span>共 {groups.length} 条摘要</span>
-      </div>
       <div className="website-evidence-list">
         {groups.map((group) => {
-          const citations = new Map<
-            string,
-            { fields: string[]; value: string; quote: string; source_url: string }
-          >();
-          for (const record of group.records) {
-            const key = JSON.stringify([record.value, record.quote, record.source_url]);
-            const existing = citations.get(key);
-            const label = websiteEvidenceFieldLabel(record.field);
-            if (existing) {
-              if (!existing.fields.includes(label)) existing.fields.push(label);
-            } else citations.set(key, { ...record, fields: [label] });
+          const value = group.records[0]?.value.trim();
+          if (value && ['经营国家', '企业地址'].includes(group.category)) {
+            return (
+              <div className="website-evidence-item website-evidence-fact" key={group.id}>
+                <span className="website-evidence-category">{group.category}</span>
+                <span>
+                  {group.category === '经营国家' ? countryFor(value)?.zh || value : value}
+                </span>
+              </div>
+            );
           }
-          const records = [...citations.values()];
+          const sources = new Map<string, Set<string>>();
+          for (const record of group.records) {
+            const url = safeSource(record.source_url) || '';
+            const lines = sources.get(url) || new Set<string>();
+            if (
+              record.value &&
+              !group.summary.includes(record.value) &&
+              (!record.quote || record.value.length > 90 || group.parts.length > 3)
+            )
+              lines.add(record.value);
+            if (record.quote && record.quote !== group.summary) lines.add(record.quote);
+            if (url || lines.size) sources.set(url, lines);
+          }
+          if (!sources.size)
+            return (
+              <div className="website-evidence-item website-evidence-fact" key={group.id}>
+                <span className="website-evidence-category">{group.category}</span>
+                <span>{formatBeijingText(group.summary)}</span>
+              </div>
+            );
           return (
             <details className="website-evidence-item" key={group.id}>
               <summary>
                 <ChevronRight size={14} className="website-evidence-chevron" aria-hidden="true" />
                 <span className="website-evidence-category">{group.category}</span>
                 <span className="website-evidence-summary">{formatBeijingText(group.summary)}</span>
-                <span className="website-evidence-count">{records.length} 条记录</span>
               </summary>
               <div className="website-evidence-originals">
-                {records.map((record, index) => (
-                  <article className="website-evidence-original" key={index}>
-                    <div className="website-evidence-record-type">{record.fields.join('、')}</div>
-                    {record.value && (
-                      <p className="website-evidence-value">{formatBeijingText(record.value)}</p>
-                    )}
-                    <blockquote>{formatBeijingText(record.quote || '原文未保存')}</blockquote>
-                    {safeSource(record.source_url) ? (
-                      <a
-                        href={safeSource(record.source_url)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {record.source_url} <ArrowUpRight size={12} />
+                {[...sources].map(([url, lines]) => (
+                  <article className="website-evidence-original" key={url}>
+                    {[...lines].map((line) => (
+                      <p key={line}>{formatBeijingText(line)}</p>
+                    ))}
+                    {url && (
+                      <a href={url} target="_blank" rel="noopener noreferrer">
+                        查看官网原文 <ArrowUpRight size={12} />
                       </a>
-                    ) : (
-                      <span className="website-evidence-source-missing">
-                        {record.source_url
-                          ? record.source_url + '（链接不可打开）'
-                          : '来源链接未记录'}
-                      </span>
                     )}
                   </article>
                 ))}

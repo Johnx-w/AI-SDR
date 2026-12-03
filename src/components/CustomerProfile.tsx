@@ -2,12 +2,7 @@ import { ArrowUpRight } from 'lucide-react';
 import { Badge } from './ui';
 import { formatBeijingText, formatBeijingTime } from '../domain/date-time.mjs';
 import type { AssessmentSummary } from '../services/customerAssessment';
-import {
-  ProfileOpportunities,
-  InitialAssessmentRecord,
-  assessmentLimitations,
-  evidenceUrl,
-} from './ProfileOpportunities';
+import { ProfileOpportunities, assessmentLimitations, evidenceUrl } from './ProfileOpportunities';
 import type { ManualConfirmation, SupplementContext } from '../services/leadSupplements';
 import './CustomerProfile.css';
 
@@ -140,15 +135,10 @@ export function CustomerProfile({
     ),
   ].filter((value) => identityKey(value) !== identityKey(lead.name));
   const markets = new Map<string, string>();
-  const sourceLinks = new Set<string>();
   for (const source of lead.acquisitionSources || []) {
     const market = source.target_market;
     if (market && (market.status !== 'unknown' || !markets.has(market.country)))
       markets.set(market.country, market.status);
-    for (const url of [source.source_url, ...(source.facts || []).map((f) => f.source_url)]) {
-      const link = evidenceUrl(url);
-      if (link) sourceLinks.add(link);
-    }
   }
   const extra = [
     ...Array.from(markets, ([market, status]) => [
@@ -172,7 +162,6 @@ export function CustomerProfile({
       : []),
     ...(lead.address ? [['企业实际地址', lead.address]] : []),
     ...(lead.serviceAreas ? [['服务地区', lead.serviceAreas]] : []),
-    ...(lead.source ? [['发现来源', lead.source]] : []),
   ];
   const audience =
     (
@@ -346,48 +335,35 @@ export function CustomerProfile({
           ))}
         </details>
       )}
-      <details className="profile-more-details">
-        <summary>更多企业资料</summary>
-        <dl className="profile-extra-fields">
-          {sourceLinks.size > 0 && (
-            <div>
-              <dt>获客证据页</dt>
-              <dd>
-                {Array.from(sourceLinks, (link) => (
-                  <div key={link}>
-                    <a href={link} target="_blank" rel="noopener noreferrer">
-                      {link}
-                    </a>
-                  </div>
-                ))}
-              </dd>
-            </div>
-          )}
-          {extra.map(([label, value]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>{formatBeijingText(value)}</dd>
-            </div>
-          ))}
-          {industryProfile && (
-            <div>
-              <dt>客户行业画像</dt>
-              <dd>{formatBeijingText(industryProfile)}</dd>
-            </div>
-          )}
-          {!!lead.companyIdentity?.notes?.length && (
-            <div>
-              <dt>名称核验记录</dt>
-              <dd>{formatBeijingText(lead.companyIdentity.notes.join('\n'))}</dd>
-            </div>
-          )}
-        </dl>
-      </details>
+      {(extra.length > 0 || !!industryProfile || !!lead.companyIdentity?.notes?.length) && (
+        <details className="profile-more-details">
+          <summary>更多企业资料</summary>
+          <dl className="profile-extra-fields">
+            {extra.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{formatBeijingText(value)}</dd>
+              </div>
+            ))}
+            {industryProfile && (
+              <div>
+                <dt>客户行业画像</dt>
+                <dd>{formatBeijingText(industryProfile)}</dd>
+              </div>
+            )}
+            {!!lead.companyIdentity?.notes?.length && (
+              <div>
+                <dt>名称核验记录</dt>
+                <dd>{formatBeijingText(lead.companyIdentity.notes.join('\n'))}</dd>
+              </div>
+            )}
+          </dl>
+        </details>
+      )}
       <div className="profile-updated" aria-label="资料与评估时间">
         <span>官网取证：{formatBeijingTime(lead.updatedAt, '时间未记录')}</span>
         <span>评估更新：{formatBeijingTime(lead.assessment?.evaluatedAt, '尚未评估')}</span>
       </div>
-      <InitialAssessmentRecord assessment={lead.assessment} />
     </section>
   );
 }

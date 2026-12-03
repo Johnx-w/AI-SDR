@@ -89,36 +89,31 @@ const hrefCount = (html, prefix) => (html.match(new RegExp('href="' + prefix, 'g
 
 test('展示联系与修改入口，重复联系方式合并，分机不同仍各自保留', () => {
   const html = initialView(render());
-  assert.match(html, /修改联系方式/);
+  assert.match(html, /aria-label="修改邮箱 Sales@buyer.example.org"/);
+  assert.match(html, /aria-label="添加电话"/);
   assert.equal(hrefCount(html, 'mailto:'), 2);
   assert.equal(hrefCount(html, 'tel:'), 2);
   assert.match(html, /;ext=4/);
   assert.equal((html.match(/href="https:\/\/www\.facebook\.com\/Buyer\/?"/g) || []).length, 1);
 });
 
-test('来源证据默认收起，同一联系入口保留不同引文与出处且不重复完全相同的证据', () => {
+test('当前联系资料只出现一次，历史引文与采集网址不进入联系方式', () => {
   const html = render();
-  const visible = initialView(html);
-  assert.match(visible, /来源证据/);
   assert.doesNotMatch(
-    visible,
-    /Email our company|Our sales mailbox|Telephone for the main office|The official Facebook page|Visit our showroom|evidence\.example\.org/,
+    html,
+    /来源证据|Email our company|Our sales mailbox|Telephone for the main office|The official Facebook page|Visit our showroom|evidence\.example\.org/,
   );
-  for (const quote of [
-    'Email our company sales office.',
-    'Our sales mailbox is listed on the team page.',
-    'Telephone for the main office.',
-    'The official Facebook page.',
-    'Visit our showroom at 12 Buyer Road.',
-  ])
-    assert.ok(html.includes(quote), '完整原文仍保留：' + quote);
-  assert.equal((html.match(/Email our company sales office\./g) || []).length, 1);
-  assert.match(html, /href="https:\/\/evidence\.example\.org\/team"/);
-  for (const [tag] of html.matchAll(/<details\b[^>]*>/g))
-    assert.doesNotMatch(tag, /\sopen(?:=|[\s>])/);
+  assert.equal((html.match(/12 Buyer Road/g) || []).length, 1);
 });
 
-test('已清空的邮箱电话保持空值，历史采集记录只在折叠证据中保留', () => {
+test('多条联系方式先显示同一客户的前三项', () => {
+  const html = render({ email: 'a@buyer.org\nb@buyer.org\nc@buyer.org\nd@buyer.org' });
+  assert.equal(hrefCount(html, 'mailto:'), 3);
+  assert.match(html, /展开其余 1 个邮箱/);
+  assert.doesNotMatch(html, /d@buyer.org/);
+});
+
+test('已清空的邮箱电话保持空值，历史采集记录不重新出现', () => {
   const html = render({ email: '', phone: '', social: [], locationEvidence: [] });
   const visible = initialView(html);
   assert.match(visible, /未记录邮箱/);
@@ -126,11 +121,10 @@ test('已清空的邮箱电话保持空值，历史采集记录只在折叠证�
   assert.doesNotMatch(visible, /sales@buyer\.example\.org|9726960181/);
   assert.equal(hrefCount(html, 'mailto:'), 0);
   assert.equal(hrefCount(html, 'tel:'), 0);
-  assert.match(html, /sales@buyer\.example\.org/);
-  assert.match(html, /Telephone for the main office/);
+  assert.doesNotMatch(html, /sales@buyer\.example\.org|Telephone for the main office/);
 });
 
-test('无效邮箱电话和不安全来源作为文字保留，不生成危险链接或伪造网站出处', () => {
+test('无效邮箱电话作为文字保留，不生成危险链接或伪造网站出处', () => {
   const html = render({
     email: 'sales@buyer.example.org?bcc=other@example.org',
     phone: '+1 9726960181?foo=bar',
@@ -154,8 +148,8 @@ test('无效邮箱电话和不安全来源作为文字保留，不生成危险�
   assert.equal(hrefCount(html, 'mailto:'), 0);
   assert.equal(hrefCount(html, 'tel:'), 0);
   assert.doesNotMatch(html, /href="javascript:/);
-  assert.match(html, /javascript:alert\(1\)/);
-  assert.match(html, /来源.*未记录|来源.*未保存/);
+  assert.match(html, /sales@buyer\.example\.org\?bcc=/);
+  assert.doesNotMatch(html, /javascript:alert/);
   assert.doesNotMatch(html, /href="https:\/\/buyer\.example\.org\/research-page"/);
 });
 
@@ -175,5 +169,5 @@ test('只读或资料为空时仍展示邮箱电话空态，不生成修改权�
   );
   assert.match(html, /未记录邮箱/);
   assert.match(html, /未记录电话/);
-  assert.doesNotMatch(html, /修改联系方式|mailto:|tel:|已核实|已验证/);
+  assert.doesNotMatch(html, /aria-label="(?:添加|修改)|mailto:|tel:|已核实|已验证/);
 });

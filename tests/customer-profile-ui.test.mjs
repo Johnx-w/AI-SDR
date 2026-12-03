@@ -387,3 +387,7 @@ test('完整人工确认记录折叠保留，已核实资料不会重新变成�
   assert.match(html, /人工电话核对原文/);
   assert.match(html, /李明/);
 });
+
+test('客户画像不展示初评过程与获客来源清单', () => {
+  assert.doesNotMatch(renderProfile(), /初评记录|评估编号|获客证据页/);
+});

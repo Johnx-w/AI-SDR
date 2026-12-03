@@ -256,16 +256,10 @@
   color: var(--color-primary-text);
 }
 .profile-manual-priority,
-.profile-opportunity-limitation,
-.profile-assessment-record {
+.profile-opportunity-limitation {
   font-size: 12px;
   line-height: 1.8;
 }
 .profile-manual-priority .badge {
   margin-right: 10px;
-}
-.profile-assessment-record pre {
-  font: inherit;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }

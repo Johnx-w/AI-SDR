@@ -141,7 +141,7 @@ test('多个英文服务地区展示具体地名并保留其余条目的数量',
   assert.match(html, /Fresno, CA/);
 });
 
-test('安全来源可打开，危险地址仅作文字保留，缺少来源不会伪造官网出处', () => {
+test('安全来源可打开，危险地址隐藏，缺少来源不会伪造官网出处', () => {
   const html = render([
     {
       field: 'company_name',
@@ -158,9 +158,9 @@ test('安全来源可打开，危险地址仅作文字保留，缺少来源不�
     { field: 'company_name', value: 'Acme Three', quote: 'No source was saved.' },
   ]);
   assert.match(html, /href="https:\/\/buyer\.example\.org\/about"/);
-  assert.match(html, /javascript:alert\(1\)/);
+  assert.doesNotMatch(html, /javascript:alert\(1\)/);
   assert.doesNotMatch(html, /href="javascript:/);
-  assert.match(html, /来源.*未记录|未保存.*来源|来源.*未保存/);
+  assert.match(html, /No source was saved/);
   assert.equal((html.match(/href=/g) || []).length, 1);
   assert.doesNotMatch(initialView(html), /https:\/\/|javascript:alert/);
 });
@@ -187,7 +187,7 @@ test('多个经营网点集中在一个默认折叠项中，展开可核对每�
     (initialView(html).match(/class="website-evidence-category">经营网点</g) || []).length,
     1,
   );
-  assert.match(initialView(html), /3 条记录/);
+  assert.doesNotMatch(html, /条记录/);
   assert.match(initialView(html), /Sydney showroom、Melbourne showroom、Brisbane showroom/);
   assert.doesNotMatch(initialView(html), /Visit our|https:/);
   for (const fact of facts) {
@@ -219,4 +219,16 @@ test('同类产品集中成简短摘要，全部不同产品和各自出处仍�
     assert.match(html, new RegExp('Original product evidence ' + index));
     assert.match(html, new RegExp('href="https://buyer\\.example\\.org/product-' + index + '"'));
   }
+});
+
+test('经营国家直接展示国家，同一地址只出现一次', () => {
+  const quote = '76-200 Słupsk, ul. Portowa 16';
+  const source_url = 'https://www.sarnawindows.eu/contact_pvc/';
+  const html = render([
+    { field: 'actual_country', value: 'Poland', quote, source_url },
+    { field: 'address', value: quote, quote, source_url },
+  ]);
+  assert.match(html, /波兰|Poland/);
+  assert.equal(html.split(quote).length - 1, 1);
+  assert.doesNotMatch(html, /条记录|contact_pvc|<details/);
 });

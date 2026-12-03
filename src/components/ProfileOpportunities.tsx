@@ -191,19 +191,3 @@ export function assessmentLimitations(assessment?: AssessmentSummary | null) {
     ),
   ];
 }
-
-export function InitialAssessmentRecord({ assessment }: { assessment?: AssessmentSummary | null }) {
-  if (!assessment) return null;
-  return (
-    <details className="profile-more-details profile-assessment-record">
-      <summary>初评记录</summary>
-      <p>
-        评估编号：{assessment.id} · 规则版本：{assessment.ruleVersion}
-      </p>
-      {assessmentLimitations(assessment).map((item) => (
-        <p key={item}>研究限制：{formatBeijingText(item)}</p>
-      ))}
-      {assessment.evidenceReason && <pre>{formatBeijingText(assessment.evidenceReason)}</pre>}
-    </details>
-  );
-}
