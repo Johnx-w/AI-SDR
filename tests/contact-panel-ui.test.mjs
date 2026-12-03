@@ -241,3 +241,29 @@ test('只读或资料为空时仍展示邮箱电话空态，不生成修改权�
   assert.match(html, /暂无邮箱[\s\S]*暂无电话/);
   assert.doesNotMatch(html, /aria-label="(?:添加|修改)|mailto:|tel:|已核实|已验证/);
 });
+
+test('同平台多个不同链接直接显示账号名，旧复核中的错链邮箱不再重复显示', () => {
+  const url = lead.website;
+  const social = ['Buyer', 'BuyerBlinds'].map((name) => ({
+    ...lead.social[0],
+    url: 'https://www.facebook.com/' + name,
+  }));
+  const emailChecks = [
+    { value: 'sales@buyer.example.org', status: 'link_only' },
+    { value: 'support@buyer.example.org', status: 'mismatch', url },
+    { value: 'info@buyer.example.org', status: 'company', url },
+  ];
+  const entries = emailChecks
+    .slice(0, 2)
+    .map(({ value }) => ({ type: 'email', value, source_url: url, duty: '窗饰业务联系' }));
+  const html = render({ social, emailChecks }, { owners: [], review: { entries } });
+  assert.match(html, /<span>Buyer<\/span>.*<span>BuyerBlinds<\/span>/);
+  assert.doesNotMatch(html, /mailto:sales@/);
+  assert.match(html, /mailto:support@.*发送前请核对/);
+  assert.match(html, /公司总邮箱.*mailto:info@/);
+  const refreshed = render(
+    { emailChecks },
+    { owners: [], review: { entries: [], emailLinksChecked: true } },
+  );
+  assert.equal(hrefCount(refreshed, 'mailto:'), 0);
+});

@@ -57,6 +57,42 @@ function productPattern(value) {
   );
 }
 
+function slideshowPictures(doc) {
+  const sections = DomUtils.findAll(
+    (node) => node.attribs['data-settings']?.includes('background_slideshow_gallery'),
+    doc.children,
+  );
+  return sections.flatMap((section) => {
+    let gallery;
+    try {
+      gallery = JSON.parse(section.attribs['data-settings']).background_slideshow_gallery;
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(gallery) || !gallery.length) return [];
+    const lists = DomUtils.findAll(
+      (node) => node.attribs.class?.split(/\s+/).includes('swiper-wrapper'),
+      section.children,
+    ).map((wrapper) =>
+      DomUtils.findAll((node) => node.name === 'a', wrapper.children).map(
+        (link) => link.attribs.href,
+      ),
+    );
+    // Desktop and mobile sliders can differ. Only use a complete, unambiguous mapping.
+    const [links] = lists;
+    if (
+      !links ||
+      links.length !== gallery.length ||
+      new Set(links).size !== links.length ||
+      lists.some(
+        (list) => list.length !== links.length || list.some((url, i) => !url || url !== links[i]),
+      )
+    )
+      return [];
+    return gallery.map((image, i) => ({ src: image?.url, target: links[i] }));
+  });
+}
+
 function pageContent(content) {
   const doc = parseDocument(content);
   const headings = DomUtils.findAll(({ name }) => /^h[1-6]$/.test(name), doc.children)
@@ -68,13 +104,13 @@ function pageContent(content) {
       src: attribs['data-lazyload'] || attribs['data-src'] || attribs.src,
     }),
   );
-  return { headings, pictures };
+  return { headings, pictures: pictures.concat(slideshowPictures(doc)) };
 }
 
 function imageFor(product, page, excluded) {
   const signature = tokens(product.name);
   const brand = /^(?:zipscreen|ziptrak)\b/.exec(signature)?.[0];
-  const choices = (page?.pictures || []).flatMap(({ name, src }) => {
+  const choices = (page?.pictures || []).flatMap(({ name, src, target }) => {
     const url = src && publicLink(src, product.url);
     if (!url || excluded.has(url)) return [];
     const filename = new URL(url).pathname.split('/').pop();
@@ -83,6 +119,17 @@ function imageFor(product, page, excluded) {
     const file = tokens(filename);
     if (/(?:^| )(?:handle|crank|gear|motor|control|battery|swatch)(?: |$)/.test(file)) return [];
     if (!signature) return [];
+    if (target) {
+      const link = publicLink(target, product.url);
+      if (!link || domainKey(link) !== domainKey(product.url)) return [];
+      const slug = tokens(new URL(link).pathname.split('/').filter(Boolean).at(-1));
+      const exteriorDoor =
+        slug === 'exterior doors' && signature === 'doors with modern decorative panels';
+      if (slug !== signature && !exteriorDoor) return [];
+      return [
+        { url, caption: exteriorDoor ? '外门' : product.label, sourceUrl: product.url, score: 1 },
+      ];
+    }
     const score =
       alt === signature
         ? 3

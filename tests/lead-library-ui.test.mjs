@@ -320,7 +320,8 @@ test('档案按页签展示企业资料、官网原文、联系方式与归档�
   }
   assert.match(dossier('客户画像'), /个人客户.*our-company\/.*美国.*12 Example Street.*West Coast/);
   assert.doesNotMatch(dossier('客户画像'), /facebook\.com|sales@acme/);
-  assert.match(dossier('官网证据'), /官网列出卷帘.*catalog\/.*查看原文.*Roller Blinds/);
+  assert.match(dossier('官网证据'), /官网列出卷帘.*catalog\//);
+  assert.doesNotMatch(dossier('官网证据'), /查看原文|<blockquote/);
   assert.doesNotMatch(
     dossier('官网证据'),
     /12 Example Street|West Coast|服务客群|roller blind fabric|facebook\.com/,

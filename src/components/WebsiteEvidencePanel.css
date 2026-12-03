@@ -29,15 +29,6 @@
   color: var(--color-primary-text);
   font-size: 12px;
 }
-.website-evidence-page blockquote {
-  margin: 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--color-border);
-  color: var(--color-text-secondary);
-  font-size: 13px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-}
 .website-evidence-images {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -45,6 +36,10 @@
 }
 .website-evidence-images figure {
   margin: 0;
+}
+.website-evidence-images figure:only-child {
+  grid-column: 1 / -1;
+  max-width: 480px;
 }
 .website-evidence-images a {
   display: block;
@@ -61,14 +56,4 @@
   margin-top: 4px;
   color: var(--color-text-secondary);
   font-size: 12px;
-}
-.website-evidence-page summary {
-  width: fit-content;
-  cursor: pointer;
-  color: var(--color-primary-text);
-  font-size: 12px;
-  padding: 8px 0;
-}
-.website-evidence-page blockquote + blockquote {
-  margin-top: 6px;
 }

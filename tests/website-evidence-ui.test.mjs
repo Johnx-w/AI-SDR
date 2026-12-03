@@ -19,7 +19,7 @@ const product = (value, quote, source_url = catalog) => ({
 const render = (cards) =>
   renderToStaticMarkup(React.createElement(WebsiteEvidencePanel, { cards }));
 
-test('共享换季文案的品类各保留标题，官网图与发布页对应，中文先显示而原文折叠', () => {
+test('共享换季文案的品类各保留标题，官网图与发布页对应，页面仅展示摘要和来源配图', () => {
   const promo = "It's all about colour this season with bold patterns, metallics...";
   const cards = buildProductWebsiteEvidence(
     {
@@ -51,8 +51,11 @@ test('共享换季文案的品类各保留标题，官网图与发布页对应�
     ],
   );
   const html = render(cards);
-  assert.match(html, /官网列出卷帘和罗马帘。.*官网出处.*<img.*<details><summary>查看原文/);
-  assert.doesNotMatch(html, /<details[^>]* open|colour this season|dummy\.png|logo\.png/);
+  assert.match(html, /官网列出卷帘和罗马帘。.*官网出处.*<img/);
+  assert.doesNotMatch(
+    html,
+    /<details|查看原文|<blockquote|colour this season|dummy\.png|logo\.png/,
+  );
   assert.match(
     html,
     /<a href="https:\/\/windowshop\.example\.org\/Roller-Blinds\.jpg" target="_blank"/,
@@ -127,4 +130,39 @@ test('无匹配依据或第三方来源的宣传不能生成卡片', () => {
   assert.deepEqual(cards, []);
   assert.match(render(cards), /尚无可核对的官网产品证据/);
   assert.doesNotMatch(render(cards), /查看原文|<a\b|<img/);
+});
+
+test('按官网同一轮播的产品链接匹配背景图，图文数量或顺序冲突时不猜测', () => {
+  const terms = ['Doors with modern decorative panels', 'Mosquito nets', 'Facade blinds'];
+  const lead = { website, facts: terms.map((name) => product(name, name, website)) };
+  const slides = (items) =>
+    '<div class="swiper-wrapper">' +
+    items.map((item) => '<a href="/' + item + '/"></a>').join('') +
+    '</div>';
+  const links = ['exterior-doors', 'facade-blinds'];
+  const cards = (other) =>
+    buildProductWebsiteEvidence(lead, [
+      {
+        url: website,
+        content: `<section data-settings='{"background_slideshow_gallery":[{"url":"/door.jpg"},{"url":"/shade.webp"}]}'>${slides(links)}${slides(other)}</section>`,
+      },
+    ]);
+  assert.deepEqual(
+    cards(links).map((c) => [c.summary, c.images]),
+    [
+      [
+        '官网列出现代装饰面板门和防蚊纱网。',
+        [{ url: website + 'door.jpg', sourceUrl: website, caption: '外门' }],
+      ],
+      [
+        '官网列出外墙遮阳百叶帘。',
+        [{ url: website + 'shade.webp', sourceUrl: website, caption: '外墙遮阳百叶帘' }],
+      ],
+    ],
+  );
+  for (const order of [links.slice(1), links.slice().reverse()])
+    assert.deepEqual(
+      cards(order).flatMap((c) => c.images),
+      [],
+    );
 });

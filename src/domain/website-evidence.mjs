@@ -114,6 +114,15 @@ const enums = {
   },
 };
 const productTranslations = [
+  [/^doors? with modern decorative panels?$/i, '现代装饰面板门'],
+  [/^mosquito nets?$/i, '防蚊纱网'],
+  [/^fa[cç]ade blinds?$/i, '外墙遮阳百叶帘'],
+  [/^ripple fold drapes?$/i, '波浪褶窗帘'],
+  [/^double pleat drapes?$/i, '双褶窗帘'],
+  [/^motori[sz]ed systems?$/i, '电动控制系统'],
+  [/^blockout roller blinds?$/i, '遮光卷帘'],
+  [/^sunscreen roller blinds?$/i, '防晒卷帘'],
+  [/^vision roller blinds?$/i, 'Vision 卷帘'],
   [/^e zip blinds$/i, 'E ZIP 户外防风卷帘'],
   [/^e zip blinds\s*\/\s*zip[- ]track blinds$/i, 'E ZIP／Zip Track 户外防风卷帘'],
   [/^zip[- ]?track blinds?$/i, 'Zip Track 防风卷帘'],

@@ -1,3 +1,4 @@
+import { protectedEmail, websiteEmailChecks } from './website-email-links.mjs';
 import { normalizePhone } from './phone-format.mjs';
 import { phoneMetadata } from './phone-metadata.mjs';
 
@@ -63,7 +64,11 @@ export function extractContacts({ content, sourceUrl, country = '' }) {
     };
   };
   const found = [];
-  const html = String(content || '');
+  const html = String(content || '').replace(
+    /\[([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})\]\(mailto:([^)\s]+)\)/gi,
+    (full, label, href) =>
+      label.toLowerCase() === unescape(href.split('?')[0]).toLowerCase() ? full : label,
+  );
   const lowerHtml = html.toLowerCase();
   const pageVisible = visible(html);
   const faxPrefix = (s) =>
@@ -203,12 +208,7 @@ export function extractContacts({ content, sourceUrl, country = '' }) {
   for (const m of html.matchAll(
     /(?:data-cfemail\s*=\s*["']|\/cdn-cgi\/l\/email-protection#)([0-9a-f]{6,})/gi,
   )) {
-    const h = m[1];
-    if (h.length % 2) continue;
-    const key = parseInt(h.slice(0, 2), 16);
-    let email = '';
-    for (let i = 2; i < h.length; i += 2)
-      email += String.fromCharCode(parseInt(h.slice(i, i + 2), 16) ^ key);
+    const email = protectedEmail(m[1]);
     add('email', email, 'protected_email', '公开邮件链接：' + email);
   }
   const text = visible(html).replace(/https?:\/\/[^\s<>]+/gi, ' ');
@@ -396,6 +396,12 @@ export function extractContacts({ content, sourceUrl, country = '' }) {
   for (const contact of found) {
     const key = contactKey(contact);
     if (!unique.has(key)) unique.set(key, contact);
+  }
+  if (
+    found.some((c) => c.kind === 'email' && ['mailto_link', 'protected_email'].includes(c.method))
+  ) {
+    for (const check of websiteEmailChecks([{ content: html, url: sourceUrl }]))
+      if (check.status === 'link_only') unique.delete('email:' + check.value);
   }
   return [...unique.values()];
 }

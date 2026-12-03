@@ -1,3 +1,4 @@
+import { protectedEmail } from './website-email-links.mjs';
 import { parseDocument } from 'htmlparser2';
 import { normalizePhone } from './phone-format.mjs';
 
@@ -198,16 +199,6 @@ function contextFor(start, cache) {
     best ||= result;
   }
   return best;
-}
-
-function protectedEmail(hex) {
-  if (!/^(?:[\da-f]{2}){3,160}$/i.test(hex || '')) return '';
-  const key = Number.parseInt(hex.slice(0, 2), 16);
-  return hex
-    .slice(2)
-    .match(/../g)
-    .map((pair) => String.fromCharCode(Number.parseInt(pair, 16) ^ key))
-    .join('');
 }
 
 function contactKey(kind, value, country) {

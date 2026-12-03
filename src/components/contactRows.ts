@@ -62,6 +62,7 @@ export function contactRows(lead: Prospect, directory?: Directory) {
       type: item.type,
       value: item.value,
       purpose: duty,
+      note: item.note,
       sources: [],
     };
     addSource(
@@ -96,6 +97,27 @@ export function contactRows(lead: Prospect, directory?: Directory) {
     }
   }
   for (const row of published.values()) rows.set(row.key, row);
+  // Older reviews saved both sides of conflicting links. Reconcile them against the archived page.
+  if (!directory?.review?.emailLinksChecked) {
+    for (const check of lead.emailChecks || []) {
+      const info = link('email', check.value);
+      if (check.status === 'link_only') rows.delete(info.key);
+      else if (check.status === 'company' && info.href && !rows.has(info.key)) {
+        const row: ContactRow = {
+          ...info,
+          type: 'email',
+          value: check.value,
+          purpose: '公司总邮箱',
+          sources: [],
+        };
+        addSource(row, check.url, lead.name + ' / ' + check.value);
+        rows.set(info.key, row);
+      } else if (check.status === 'mismatch') {
+        const row = rows.get(info.key);
+        if (row) row.note = '官网文字与邮件链接不一致，发送前请核对';
+      }
+    }
+  }
   for (const entry of lead.contactEvidence || []) {
     if (entry.kind !== 'email' && entry.kind !== 'phone') continue;
     const row = rows.get(link(entry.kind, entry.value).key);

@@ -68,6 +68,7 @@ import {
 } from './research-pages.mjs';
 import { collectScraplingPage } from './scrapling-collector.mjs';
 import { assignContactResponsibilities } from './contact-responsibilities.mjs';
+import { websiteEmailChecks } from './website-email-links.mjs';
 import { buildProductWebsiteEvidence } from './product-website-evidence.mjs';
 import { createAnySearchEvidenceReader } from './anysearch-evidence.mjs';
 import {
@@ -531,6 +532,9 @@ export class NativeAcquisition {
           companyIdentity: this.store.companyIdentity(lead.id, lead.website, lead.name),
           ...(withResponsibilities
             ? {
+                emailChecks: websiteEmailChecks(websiteEvidence?.snapshots, lead.name).filter(
+                  ({ value }) => currentEmails.has(value),
+                ),
                 websiteProductEvidence: buildProductWebsiteEvidence(
                   lead,
                   websiteEvidence?.snapshots,

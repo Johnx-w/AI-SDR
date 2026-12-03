@@ -188,6 +188,10 @@ export function ContactPanel({
         {socials.map((row) => {
           const label = accountLabel(row);
           const platform = row.platform!.toLowerCase();
+          const multiple = socials.some(
+            (other) => other !== row && other.platform === row.platform,
+          );
+          const account = row.identity || (multiple && label.split(' · ').at(-1));
           return (
             <div key={row.key} className="contact-account">
               <a
@@ -200,7 +204,7 @@ export function ContactPanel({
               >
                 <SocialIcon platform={platform} />
               </a>
-              {row.identity && <span>{row.identity}</span>}
+              {account && <span>{account}</span>}
               <RowActions row={row} onEdit={onEdit} />
             </div>
           );

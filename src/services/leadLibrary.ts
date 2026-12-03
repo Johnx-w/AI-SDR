@@ -64,6 +64,7 @@ export interface Prospect {
     responsibilities?: import('../domain/contact-responsibilities.mjs').ContactResponsibility[];
   }[];
   contactResponsibilitiesLoaded?: boolean;
+  emailChecks?: { value: string; url?: string; status: 'company' | 'mismatch' | 'link_only' }[];
   websiteProductEvidence?: {
     summary: string;
     sourceUrl: string;

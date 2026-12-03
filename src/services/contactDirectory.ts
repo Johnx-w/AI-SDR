@@ -31,6 +31,7 @@ export type Directory = {
   former_website?: string;
   review: {
     reviewed_at: string;
+    emailLinksChecked?: boolean;
     pages: { url: string; live: boolean }[];
     entries: (Channel & { owner?: ContactOwner; live?: boolean; duty?: string })[];
   } | null;

@@ -18,11 +18,19 @@ export function mergeWebsiteSocial(...groups) {
     for (const account of group) {
       if (account?.platform && account.url) {
         const key = JSON.stringify([account.platform, account.url]);
-        if (accounts.get(key)?.method !== 'footer_link') accounts.set(key, account);
+        const previous = accounts.get(key);
+        if (!previous || (previous.method !== 'footer_link' && account.method !== 'json_ld'))
+          accounts.set(key, account);
       }
     }
   }
-  return [...accounts.values()];
+  const values = [...accounts.values()];
+  const linked = new Set(
+    values
+      .filter(({ method }) => ['footer_link', 'website_link'].includes(method))
+      .map(({ platform }) => platform),
+  );
+  return values.filter(({ method, platform }) => method !== 'json_ld' || !linked.has(platform));
 }
 
 export function websiteTextExcerpt(content, limit = 12000) {
@@ -642,10 +650,7 @@ export function enrichmentFields(profile, evidence, existing = {}) {
     );
   const old = profile.website_metadata || {};
   const unique = (items, key) => [...new Map(items.map((item) => [key(item), item])).values()];
-  const social = unique(
-    [...(old.social || []), ...evidence.social],
-    (x) => x.platform + ':' + x.url,
-  );
+  const social = mergeWebsiteSocial(old.social, evidence.social);
   const contacts = unique(
     [...(profile.latest_research?.contact_evidence || []), ...evidence.contacts],
     (x) =>

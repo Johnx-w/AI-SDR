@@ -56,12 +56,6 @@ export function WebsiteEvidencePanel({
                 ))}
               </div>
             )}
-            <details>
-              <summary>查看原文</summary>
-              {card.quotes.map((quote) => (
-                <blockquote key={quote}>{quote}</blockquote>
-              ))}
-            </details>
           </article>
         );
       })}

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   combineWebsiteEvidence,
+  mergeWebsiteSocial,
   enrichmentFields,
   planWebsiteContactPages,
   planWebsitePages,
@@ -199,4 +200,21 @@ test('官网渠道保留同平台多个账号，跨页归一化，分享按钮�
     [urls[0], urls[1], 'https://wa.me/6596218188', 'https://www.pinterest.com/north', urls[4]],
   );
   assert.equal(doc.social[2].source_url, pages[1].url);
+});
+
+test('同平台优先显示直接链接，保留不同业务账号，其他平台仍可回退到结构化数据', () => {
+  const profile = (method, url, platform = 'Facebook') => ({ method, url, platform });
+  const old = profile('json_ld', 'https://www.facebook.com/old');
+  const footer = profile('footer_link', 'https://www.facebook.com/main');
+  const division = profile('website_link', 'https://www.facebook.com/blinds');
+  const instagram = profile('json_ld', 'https://www.instagram.com/shop', 'Instagram');
+  assert.deepEqual(mergeWebsiteSocial([old], [footer, division, instagram]), [
+    footer,
+    division,
+    instagram,
+  ]);
+  assert.deepEqual(mergeWebsiteSocial([division], [old, { ...division, method: 'json_ld' }]), [
+    division,
+  ]);
+  assert.deepEqual(mergeWebsiteSocial([old]), [old]);
 });

@@ -1,4 +1,5 @@
 import { readPublicHtml, websiteRedirectUrl, websiteUrl } from './branding.mjs';
+import { websiteEmailChecks } from './website-email-links.mjs';
 import { extractContacts } from './contact-extractor.mjs';
 import { assignContactResponsibilities } from './contact-responsibilities.mjs';
 import { planWebsiteContactPages } from './website-metadata.mjs';
@@ -152,7 +153,11 @@ export async function reviewWebsiteContacts(lead, archived = {}, readPage = read
       evidence.set(channel.key, group);
     }
   }
+  const emailChecks = new Map(
+    websiteEmailChecks([...pages.values()], lead.name).map((check) => [check.value, check]),
+  );
   return {
+    emailLinksChecked: true,
     reviewed_at: new Date().toISOString(),
     pages: [...pages.values()].map(({ url, live }) => ({ url, live })),
     entries: [...recorded.values()].map((channel) => {
@@ -178,6 +183,39 @@ export async function reviewWebsiteContacts(lead, archived = {}, readPage = read
       const commonPhone =
         channel.type === 'phone' &&
         sources.find((source) => source.primary && !source.responsibilities?.some(responsibility));
+      const check = channel.type === 'email' && emailChecks.get(channel.value.toLowerCase());
+      if (
+        check?.status === 'company' &&
+        !best &&
+        (!other || other.match.group === 'general') &&
+        sources.some((item) => item.source_url === check.url)
+      ) {
+        return {
+          ...channel,
+          purpose: 'unknown',
+          source_url: check.url,
+          live: pages.get(check.url).live,
+          quote: lead.name + ' / ' + channel.value,
+          exclusion: '官网标注为「公司总邮箱」',
+        };
+      }
+      if (
+        check?.status === 'mismatch' &&
+        (other || best) &&
+        identities.size <= 1 &&
+        !(other && best)
+      ) {
+        const role = (other || best).match;
+        return {
+          ...channel,
+          purpose: 'unknown',
+          source_url: check.url,
+          live: pages.get(check.url).live,
+          quote: [role.original_title, channel.value].filter(Boolean).join(' / '),
+          note: '官网文字与邮件链接不一致，发送前请核对',
+          exclusion: '官网标注为「' + role.title + '」',
+        };
+      }
       if (
         identities.size === 1 &&
         !other &&
