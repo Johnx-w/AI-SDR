@@ -75,6 +75,11 @@ function contactSummary(lead) {
   if (lead.phone) return { label: '已记录电话', detail: `${count(lead.phone)} 个公开电话入口` };
   const forms = (lead.contactEvidence || []).filter((entry) => entry.kind === 'form');
   if (forms.length) return { label: '已有联系表单', detail: `${forms.length} 个官网表单` };
+  if (lead.social?.length)
+    return {
+      label: '已记录社交账号',
+      detail: [...new Set(lead.social.map((s) => s.platform))].join('、'),
+    };
   return { label: '暂无公开联系入口', detail: '官网未见公开邮箱、办公电话或联系表单' };
 }
 
@@ -133,12 +138,26 @@ export class LeadLibrary {
     this.closed = false;
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS followup_priority(scope TEXT,customer_id TEXT,marked_at TEXT,PRIMARY KEY(scope,customer_id));
+      CREATE TABLE IF NOT EXISTS removed_customers(scope TEXT NOT NULL,record_id TEXT NOT NULL,PRIMARY KEY(scope,record_id));
       CREATE TABLE IF NOT EXISTS lead_library_customers (
         scope TEXT NOT NULL, record_id TEXT NOT NULL, position INTEGER NOT NULL,
         summary TEXT NOT NULL, detail TEXT NOT NULL, version TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(scope,record_id)
       );
       CREATE INDEX IF NOT EXISTS lead_library_order ON lead_library_customers(scope,position);
+      CREATE TABLE IF NOT EXISTS lead_contact_directory (
+        scope TEXT NOT NULL, record_id TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY(scope,record_id)
+      );
+      CREATE TABLE IF NOT EXISTS lead_contact_imports (
+        scope TEXT NOT NULL, token TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY(scope,token)
+      );
+      CREATE INDEX IF NOT EXISTS lead_contact_imports_recent ON lead_contact_imports(scope,created_at DESC);
+      CREATE INDEX IF NOT EXISTS lead_contact_import_file
+        ON lead_contact_imports(scope,json_extract(data,'$.file_hash'));
+      CREATE INDEX IF NOT EXISTS lead_contact_pending_recent
+        ON lead_contact_imports(scope,created_at DESC,token) WHERE json_array_length(data,'$.pending')>0;
       CREATE TABLE IF NOT EXISTS lead_library_sync (
         scope TEXT PRIMARY KEY, synced_at TEXT NOT NULL, refreshed_at INTEGER NOT NULL,
         revision INTEGER NOT NULL
@@ -407,10 +426,29 @@ export class LeadLibrary {
     return this.localDetail(id);
   }
 
-  localDetail(id, { withMetadata = true } = {}) {
+  contactExportRecords({ market, ids, limit }) {
+    const selection = ids
+      ? ` AND record_id IN (${ids.map(() => '?').join(',')})`
+      : market
+        ? " AND lead_market(json_extract(summary,'$.market'))=?"
+        : '';
+    const args = ids || (market ? [market] : []);
+    return this.db
+      .prepare(
+        `SELECT summary FROM lead_library_customers WHERE scope=? AND ${eligible}${selection}
+        ORDER BY ${newest} LIMIT ?`,
+      )
+      .all(this.scope, ...args, limit)
+      .map(({ summary }) => JSON.parse(summary));
+  }
+
+  localDetail(id, { withMetadata = true, eligibleOnly = false } = {}) {
     this.assertOpen();
     const row = this.db
-      .prepare('SELECT detail,version FROM lead_library_customers WHERE scope=? AND record_id=?')
+      .prepare(
+        'SELECT detail,version FROM lead_library_customers WHERE scope=? AND record_id=?' +
+          (eligibleOnly ? ' AND ' + eligible : ''),
+      )
       .get(this.scope, id);
     if (!row) throw fail(404, '客户不存在，请刷新客户库');
     return {
@@ -418,6 +456,57 @@ export class LeadLibrary {
       version: row.version,
       ...(withMetadata ? this.metadata() : {}),
     };
+  }
+
+  remove(id) {
+    this.assertOpen();
+    if (this.isSyncing()) throw fail(409, '客户档案正在同步，请稍后重试');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const removed = this.db
+        .prepare('DELETE FROM lead_library_customers WHERE scope=? AND record_id=?')
+        .run(this.scope, id);
+      if (removed.changes) {
+        this.db.prepare('INSERT OR IGNORE INTO removed_customers VALUES(?,?)').run(this.scope, id);
+        this.db
+          .prepare('DELETE FROM lead_contact_directory WHERE scope=? AND record_id=?')
+          .run(this.scope, id);
+        this.db
+          .prepare('DELETE FROM customer_archive_sync WHERE scope=? AND record_id=?')
+          .run(this.scope, id);
+        this.db
+          .prepare('DELETE FROM followup_priority WHERE scope=? AND customer_id=?')
+          .run(this.scope, id);
+        if (
+          this.db
+            .prepare(
+              "SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_archive_sources'",
+            )
+            .get()
+        ) {
+          this.db
+            .prepare('DELETE FROM acquisition_archive_sources WHERE scope=? AND record_id=?')
+            .run(this.scope, id);
+        }
+        this.db
+          .prepare('UPDATE lead_library_sync SET revision=revision+1 WHERE scope=?')
+          .run(this.scope);
+      } else if (
+        !this.db
+          .prepare('SELECT 1 FROM removed_customers WHERE scope=? AND record_id=?')
+          .get(this.scope, id)
+      ) {
+        throw fail(404, '客户不存在，请刷新客户库');
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    this.meta = this.db
+      .prepare('SELECT synced_at,refreshed_at,revision FROM lead_library_sync WHERE scope=?')
+      .get(this.scope);
+    return this.metadata();
   }
 
   upsert(patch, { mirror } = {}) {
@@ -429,6 +518,13 @@ export class LeadLibrary {
         'SELECT detail,position,version FROM lead_library_customers WHERE scope=? AND record_id=?',
       )
       .get(this.scope, patch.id);
+    if (
+      !prior &&
+      this.db
+        .prepare('SELECT 1 FROM removed_customers WHERE scope=? AND record_id=?')
+        .get(this.scope, patch.id)
+    )
+      throw fail(409, '客户已从客户库删除');
     const lead = { ...(prior ? JSON.parse(prior.detail) : {}), ...patch };
     validateLead(lead);
     const projection = summarizeLead(lead);

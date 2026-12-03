@@ -1,175 +1,221 @@
-.contact-panel-toolbar,
-.contact-edit-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.contact-panel-toolbar p {
-  color: var(--color-text-muted);
-  font-size: 12px;
-}
-.contact-edit-form {
-  display: grid;
-  gap: 16px;
-  padding: 18px 0;
-}
-.contact-edit-form label {
-  display: grid;
-  gap: 8px;
-  font-size: 12px;
-}
-.contact-edit-form input,
-.contact-edit-form textarea {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  color: inherit;
-  background: var(--color-surface);
-  font: inherit;
-}
-.contact-edit-form textarea {
-  resize: vertical;
-}
-.contact-edit-actions {
-  justify-content: flex-end;
-}
-.contact-edit-error {
-  color: var(--color-danger);
-  font-size: 12px;
-  margin: 0;
-}
-.contact-panel {
+.contact-directory,
+.contact-editor,
+.contact-channels {
   display: grid;
   gap: 20px;
-}
-.contact-panel h3 {
-  margin: 0;
-  font-size: 13px;
-}
-.contact-primary-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-.contact-primary-card {
-  padding: 18px;
-  border: 1px solid var(--color-border);
-  border-radius: 12px;
-  background: var(--color-surface-muted);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
-.contact-primary-card h4 {
+.contact-channels {
+  gap: 0;
+}
+.contact-tools,
+.contact-buttons,
+.contact-social,
+.contact-account,
+.contact-group h3 {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 12px;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
+  gap: 10px;
 }
-.contact-primary-values {
-  display: grid;
-  gap: 9px;
-  overflow-wrap: anywhere;
+.contact-tools,
+.contact-social,
+.contact-buttons {
+  flex-wrap: wrap;
 }
-.contact-primary-values > a {
-  color: var(--color-primary-text);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  font-size: 14px;
-  font-weight: 500;
+.contact-tools {
+  justify-content: space-between;
 }
-.contact-not-recorded {
-  font-size: 12px;
+.contact-tools > div:first-child,
+.contact-empty,
+.contact-value small {
   color: var(--color-text-muted);
+  font-size: 13px;
+}
+.contact-directory h3 {
   margin: 0;
+  font-size: 15px;
+  font-weight: 600;
 }
-.contact-secondary h3 {
-  color: var(--color-text-secondary);
-  margin-bottom: 14px;
-  font-weight: 500;
-}
-.contact-secondary-fields {
-  margin: 0;
-  display: grid;
-  gap: 14px;
-  font-size: 12px;
-}
-.contact-secondary-fields > div {
-  display: grid;
-  grid-template-columns: 80px minmax(0, 1fr);
-  gap: 12px;
-  line-height: 1.8;
-}
-.contact-secondary-fields dt {
-  color: var(--color-text-muted);
-}
-.contact-secondary-fields dd {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.contact-secondary-fields a,
-.contact-source-record a {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--color-primary-text);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.contact-source-evidence {
-  border-top: 1px solid var(--color-border);
-  padding-top: 16px;
-  font-size: 12px;
-}
-.contact-source-evidence > summary {
+.contact-directory summary {
   cursor: pointer;
+}
+.contact-editor {
+  gap: 18px;
+}
+.contact-editor .directory-fields {
+  gap: 18px;
+  align-items: start;
+}
+.contact-editor label {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+}
+.contact-editor input {
+  min-width: 0;
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 7px;
+  padding: 8px 11px;
+  background: var(--color-surface);
+}
+.contact-editor input:focus {
+  border-color: var(--color-primary);
+}
+.contact-edit-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-danger);
+}
+.contact-social {
+  padding: 0 0 20px;
+}
+.contact-social h3 {
+  margin-right: 8px;
+}
+.contact-account {
+  gap: 6px;
+  font-size: 13px;
+  min-width: 0;
+}
+.contact-account > a,
+.contact-edit {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--color-surface-muted);
   color: var(--color-primary-text);
 }
-.contact-evidence-groups {
-  display: grid;
-  gap: 14px;
-  margin-top: 16px;
+.contact-account > a[data-platform='facebook'] {
+  color: #1877f2;
 }
-.contact-evidence-group {
-  padding: 14px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  overflow-wrap: anywhere;
+.contact-account > a[data-platform='linkedin'] {
+  color: #0a66c2;
 }
-.contact-evidence-group h4 {
-  margin: 0 0 8px;
-  color: var(--color-text-secondary);
-  font-size: 11px;
+.contact-account > a[data-platform='instagram'] {
+  color: #c13584;
 }
-.contact-evidence-value {
-  margin: 0;
-  white-space: pre-wrap;
+.contact-account > a[data-platform='tiktok'] {
+  color: var(--color-text);
 }
-.contact-source-record {
-  padding-top: 12px;
+.contact-account > a[data-platform='whatsapp'] {
+  color: #138454;
 }
-.contact-source-record + .contact-source-record {
-  margin-top: 12px;
+.contact-account > a:is([data-platform='youtube'], [data-platform='pinterest']) {
+  color: #cf142b;
+}
+.contact-account > a:hover,
+.contact-edit:hover {
+  background: var(--color-primary-soft);
+}
+.contact-group {
   border-top: 1px solid var(--color-border);
+  padding-block: 18px;
+  min-width: 0;
 }
-.contact-source-record blockquote {
-  margin: 0 0 10px;
-  padding-left: 10px;
-  border-left: 2px solid var(--color-border-strong);
-  line-height: 1.8;
-  white-space: pre-wrap;
+.contact-group h3 {
+  gap: 8px;
+  margin-bottom: 10px;
 }
-.contact-source-missing {
+.contact-group h3 svg {
+  color: var(--color-primary-text);
+}
+.contact-group h3 span {
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 400;
 }
-@media (max-width: 640px) {
-  .contact-primary-grid {
-    grid-template-columns: minmax(0, 1fr);
+.contact-line {
+  display: grid;
+  grid-template-columns: minmax(110px, 24%) minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 8px;
+  padding-block: 9px;
+  font-size: 14px;
+}
+.contact-line + .contact-line {
+  border-top: 1px solid var(--color-surface-muted);
+}
+.contact-purpose {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.contact-value small {
+  display: block;
+  margin-top: 4px;
+}
+.contact-value a,
+.contact-more > summary,
+.contact-proof > summary,
+.directory-source a {
+  color: var(--color-primary-text);
+}
+.contact-value a {
+  text-decoration: none;
+  font-weight: 500;
+}
+.contact-value a:hover {
+  text-decoration: underline;
+}
+.contact-more > summary,
+.contact-proof > summary {
+  font-size: 13px;
+  padding-block: 6px;
+}
+.contact-edit {
+  background: transparent;
+  color: var(--color-text-muted);
+  width: 32px;
+  height: 32px;
+  border: 0;
+  align-self: center;
+}
+.contact-proof[open] {
+  grid-row: 2;
+  grid-column: 2 / -1;
+}
+.contact-account:has(.contact-proof[open]) {
+  flex-wrap: wrap;
+}
+.contact-account .contact-proof[open] {
+  flex-basis: 100%;
+  order: 1;
+}
+@media (max-width: 620px) {
+  .contact-buttons {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .contact-tools > div:first-child:empty {
+    display: none;
+  }
+  .contact-buttons .btn {
+    padding-inline: 10px;
+  }
+  .contact-line {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px;
+  }
+  .contact-purpose {
+    grid-column: 1 / -1;
+  }
+  .contact-proof[open] {
+    grid-row: 3;
+    grid-column: 1 / -1;
+  }
+  .contact-social {
+    gap: 8px;
+  }
+  .contact-social h3 {
+    flex-basis: 100%;
+    margin-bottom: 5px;
+  }
+  .contact-editor .directory-fields {
+    gap: 12px;
   }
 }

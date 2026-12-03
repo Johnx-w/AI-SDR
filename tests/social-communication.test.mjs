@@ -197,7 +197,7 @@ test(
           const modal = page.getByRole('dialog');
           await modal.getByText('渠道连接服务暂不可用。', { exact: false }).waitFor();
           if (channel === 'WhatsApp') {
-            assert.equal(await modal.getByLabel('接入方式').count(), 0);
+            assert.equal(await modal.getByLabel('接入方式').locator('option').count(), 2);
             assert.equal(await modal.getByLabel('电话号码 ID').count(), 0);
             assert.equal(await modal.locator('footer button').count(), 1);
           }
@@ -249,6 +249,12 @@ test(
           .filter({ hasText: /^WhatsApp/ })
           .click();
         const modal = page.getByRole('dialog');
+        const methods = modal.getByLabel('接入方式');
+        await methods.selectOption('baileys');
+        assert.ok(await modal.getByText('管理员尚未配置 Baileys 扫码。').isVisible());
+        assert.ok(await modal.getByRole('button', { name: '生成扫码二维码' }).isDisabled());
+        assert.equal(await modal.getByLabel('电话号码 ID').count(), 0);
+        await methods.selectOption('meta');
         await modal.getByLabel('WhatsApp Business Account ID').fill('98765');
         await modal.getByLabel('电话号码 ID').fill('12345');
         await modal.getByLabel('系统用户访问令牌').fill('test-only');

@@ -855,7 +855,13 @@ export const websiteAdmissionResearchSchema = {
   required: [...companyResearchSchema.required, 'admission_facts'],
 };
 
-export function researchFields(research, evidence, existing = {}, researchPages = []) {
+export function researchFields(
+  research,
+  evidence,
+  existing = {},
+  researchPages = [],
+  { allPublishedPhones = false } = {},
+) {
   const text = (v) =>
     Array.isArray(v)
       ? v.map(text).join('\n')
@@ -957,6 +963,7 @@ export function researchFields(research, evidence, existing = {}, researchPages 
         contacts,
         contactCountry,
         research.source_url || researchPages[0]?.source_url || '',
+        allPublishedPhones,
       );
       const formatted = selected.length
         ? selected.map((c) => c.value).join('\n')

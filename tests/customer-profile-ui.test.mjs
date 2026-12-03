@@ -289,16 +289,15 @@ test('待核实的经营关联不被描述为已经发现事实冲突', () => {
   assert.doesNotMatch(visible, /解决相关冲突|存在冲突|自动首封暂不可发送/);
 });
 
-test('更多产品与企业资料默认折叠并保留完整内容', () => {
+test('地址和服务地区在企业概况直接显示，其他产品和补充描述可展开', () => {
   const html = renderProfile({
     companyIdentity: { ...lead.companyIdentity, aliases: ['Acme Screens', 'Acme Trading'] },
   });
   const visible = initialView(html);
   assert.match(visible, /其余 1 项产品/);
-  assert.doesNotMatch(
-    visible,
-    /天窗帘|Acme Trading|Sydney Region|10 Example Street|完整行业画像保留/,
-  );
+  assert.match(visible, /企业地址.*10 Example Street/);
+  assert.match(visible, /服务地区.*Sydney Region/);
+  assert.doesNotMatch(visible, /天窗帘|Acme Trading|完整行业画像保留/);
   for (const text of [
     '天窗帘',
     'Acme Trading',
@@ -309,15 +308,60 @@ test('更多产品与企业资料默认折叠并保留完整内容', () => {
     assert.ok(html.includes(text));
 });
 
-test('客户行业画像隐藏来源行，保留经营描述和依据文字', () => {
+test('补充行业画像只展示企业概况未覆盖的经营描述', () => {
   const html = renderProfile({
     industryProfile:
-      '经营窗饰制造与零售。\r\n依据：Custom window furnishings — manufacture & retail\r\n来源：https://buyer.example.org/about\r\n来源: https://buyer.example.org/company',
+      lead.mainProductPreference +
+      '\r\n经营窗饰制造与零售。\r\n依据：Custom window furnishings — manufacture & retail\r\n来源：https://buyer.example.org/about\r\n来源: https://buyer.example.org/company',
   });
   const industry = html.match(/<dt>客户行业画像<\/dt><dd>([\s\S]*?)<\/dd>/)?.[1];
   assert.ok(industry);
-  assert.match(industry, /经营窗饰制造与零售|依据：Custom window furnishings/);
-  assert.doesNotMatch(industry, /来源|https?:/);
+  assert.equal(industry, '经营窗饰制造与零售。');
+});
+
+test('官网保留原始路径，经营地区合并重叠地址和重复地区', () => {
+  const visible = initialView(
+    renderProfile({
+      website: 'https://buyer.example.org/emea/uk/',
+      market: 'United Kingdom',
+      locationEvidence: [
+        { street: '10 Example Street', city: 'Sydney' },
+        { street: '22 Legacy Road', city: 'Perth' },
+        { name: 'Sydney Region' },
+        { name: 'New South Wales' },
+      ],
+    }),
+  );
+  assert.match(visible, /企业官网.*buyer\.example\.org\/emea\/uk/);
+  assert.match(visible, /经营国家.*英国/);
+  assert.equal(visible.match(/10 Example Street/g)?.length, 1);
+  assert.equal(visible.match(/Sydney Region/g)?.length, 1);
+  assert.match(visible, /22 Legacy Road|New South Wales/);
+});
+
+test('旧客户只有已核实事实时，在画像补足经营国和地点，对照客户不显示空地址', () => {
+  const base = { address: '', serviceAreas: '' };
+  const html = renderProfile({
+    ...base,
+    facts: [
+      { field: 'actual_country', value: 'United States' },
+      {
+        field: 'address',
+        value: {
+          street: '25 Legacy Road',
+          city: 'Dallas',
+          region: 'TX',
+          postal_code: '75001',
+          country: 'US',
+        },
+      },
+      { field: 'service_areas', value: ['Texas', 'Oklahoma'] },
+    ],
+  });
+  assert.match(html, /经营国家<\/dt><dd>美国/);
+  assert.match(html, /25 Legacy Road, Dallas, TX, 75001, US/);
+  assert.match(html, /Texas.*Oklahoma/);
+  assert.doesNotMatch(renderProfile(base), /企业地址|服务地区/);
 });
 
 test('公开与人工确认的采购需求单独显示，不由供货分析生成', () => {
@@ -386,4 +430,8 @@ test('完整人工确认记录折叠保留，已核实资料不会重新变成�
   assert.match(html, /Acme Trading Ltd（人工确认）/);
   assert.match(html, /人工电话核对原文/);
   assert.match(html, /李明/);
+});
+
+test('客户画像不展示初评过程与获客来源清单', () => {
+  assert.doesNotMatch(renderProfile(), /初评记录|评估编号|获客证据页/);
 });

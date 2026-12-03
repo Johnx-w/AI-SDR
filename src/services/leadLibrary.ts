@@ -56,7 +56,21 @@ export interface Prospect {
   source: string;
   evidence: string;
   facts: { field: string; value: string; quote: string; source_url?: string }[];
-  contactEvidence: { kind: string; value: string; quote: string; source_url: string }[];
+  contactEvidence: {
+    kind: string;
+    value: string;
+    quote: string;
+    source_url: string;
+    responsibilities?: import('../domain/contact-responsibilities.mjs').ContactResponsibility[];
+  }[];
+  contactResponsibilitiesLoaded?: boolean;
+  emailChecks?: { value: string; url?: string; status: 'company' | 'mismatch' | 'link_only' }[];
+  websiteProductEvidence?: {
+    summary: string;
+    sourceUrl: string;
+    quotes: string[];
+    images: { url: string; caption: string; sourceUrl: string }[];
+  }[];
   createdAt?: number | null;
   updatedAt: string | number | null;
   fields: Record<string, string>;
@@ -372,8 +386,10 @@ export class LeadLibraryClient {
       .catch(() => {});
     return request;
   }
-  detail(id: string, local = false): Promise<Prospect> {
-    const cached = this.freshDetail(id);
+  detail(id: string, local = false, withResponsibilities = false): Promise<Prospect> {
+    const complete = (lead: Prospect | null) =>
+      lead && (!withResponsibilities || lead.contactResponsibilitiesLoaded) ? lead : undefined;
+    const cached = complete(this.freshDetail(id));
     if (cached) {
       this.details.set(id, cached);
       this.detailVersions.set(id, this.versionFor(id));
@@ -391,7 +407,7 @@ export class LeadLibraryClient {
     ).then((data) => {
       if (!data.lead || data.lead.id !== id) throw new Error('未收到完整客户档案，请重试');
       if (epoch !== this.epoch || mutation !== (this.mutations.get(id) || 0)) {
-        const current = this.freshDetail(id);
+        const current = complete(this.freshDetail(id));
         if (current) return current;
         throw new Error('客户资料已更新，请重新读取档案');
       }
@@ -415,7 +431,7 @@ export class LeadLibraryClient {
         (!this.snapshot.page || this.versionFor(id)) &&
         responseVersion !== this.versionFor(id)
       ) {
-        const current = this.freshDetail(id);
+        const current = complete(this.freshDetail(id));
         if (current) return current;
         void this.list().catch(() => {});
         throw new Error('客户资料已更新，请重试打开档案');
@@ -433,6 +449,10 @@ export class LeadLibraryClient {
       })
       .catch(() => {});
     return request;
+  }
+  async remove(id: string) {
+    await this.request('/api/v1/leads/real/' + encodeURIComponent(id), 'DELETE');
+    this.reset();
   }
   updateDetail(id: string, saved: Partial<Prospect>) {
     this.mutations.set(id, (this.mutations.get(id) || 0) + 1);

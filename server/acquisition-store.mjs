@@ -7,6 +7,7 @@ import { domainKey } from './website-identity.mjs';
 import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { exclusionDecision } from './exclusion-decision.mjs';
 import { identityIntegrityCode, identityIntegrityMessage } from './acquisition-subject.mjs';
+import { assignContactResponsibilities } from './contact-responsibilities.mjs';
 
 const identityIntegrityError = () =>
   Object.assign(new Error(identityIntegrityMessage), { status: 409, code: identityIntegrityCode });
@@ -565,12 +566,16 @@ export class AcquisitionStore {
       .get(this.scope, recordId);
     return row ? JSON.parse(row.data) : {};
   }
-  researchEmailEvidence(recordId, website) {
+  researchContactEvidence(recordId, website, { withResponsibilities = false, country } = {}) {
     const domain = domainKey(website);
-    if (!recordId || !domain) return [];
+    if (!recordId || !domain) return { contacts: [], social: [] };
     const operation = this.db
       .prepare(
-        `SELECT data FROM acquisition_operations
+        `SELECT id, json_extract(data,'$.source_url') AS source_url,
+           json_extract(data,'$.evidence.contacts') AS contacts,
+           json_extract(data,'$.evidence.social') AS social,
+           json_extract(data,'$.evidence.responsibilities_scanned') AS scanned
+         FROM acquisition_operations
          WHERE json_extract(data,'$.scope')=?
            AND json_extract(data,'$.recordId')=?
            AND json_extract(data,'$.state')='completed'
@@ -578,13 +583,14 @@ export class AcquisitionStore {
            json_extract(data,'$.updatedAt'),json_extract(data,'$.createdAt'),'') DESC,id DESC`,
       )
       .all(this.scope, recordId)
-      .map((row) => JSON.parse(row.data))
       .find((item) => domainKey(item.source_url) === domain);
     // The latest completed matching operation is authoritative. Missing evidence
     // must stay missing; do not resurrect contacts from an older research pass.
-    return (Array.isArray(operation?.evidence?.contacts) ? operation.evidence.contacts : []).filter(
+    const storedContacts = JSON.parse(operation?.contacts || '[]');
+    let contacts = (Array.isArray(storedContacts) ? storedContacts : []).filter(
       (contact) =>
-        contact?.kind === 'email' &&
+        ['email', 'phone', 'form', 'fax', 'enquiry_page'].includes(contact?.kind) &&
+        domainKey(contact.source_url) === domain &&
         typeof contact.value === 'string' &&
         typeof contact.source_url === 'string' &&
         typeof contact.quote === 'string' &&
@@ -592,6 +598,42 @@ export class AcquisitionStore {
         contact.source_url.trim() &&
         contact.quote.trim(),
     );
+    let snapshots;
+    if (withResponsibilities && operation) {
+      const attempts = (this.get(operation.id)?.collection_attempts || []).filter(
+        (attempt) =>
+          attempt.status === 'ok' &&
+          ['node', 'scrapling'].includes(attempt.method) &&
+          domainKey(attempt.final_url) === domain &&
+          attempt.snapshot_id,
+      );
+      snapshots = [...new Set(attempts.map(({ snapshot_id }) => snapshot_id))]
+        .slice(0, 12)
+        .flatMap((id) => {
+          let snapshot;
+          try {
+            snapshot = this.snapshotById(id, { verify: true });
+          } catch (error) {
+            // Verification already placed automatic acquisition on hold. Keep the
+            // existing dossier readable without using the damaged page as evidence.
+            if (error.code === identityIntegrityCode) return [];
+            throw error;
+          }
+          return snapshot
+            ? [{ url: snapshot.final_url, content: snapshot.raw_content || snapshot.content }]
+            : [];
+        });
+      if (!operation.scanned && contacts.length)
+        contacts = assignContactResponsibilities(contacts, snapshots, country);
+    }
+    const social = JSON.parse(operation?.social || '[]');
+    return {
+      social: Array.isArray(social)
+        ? social.filter((s) => s?.platform && s.url && domainKey(s.source_url) === domain)
+        : [],
+      contacts,
+      ...(snapshots ? { snapshots } : {}),
+    };
   }
   saveContactCorrections(recordId, corrections) {
     this.db

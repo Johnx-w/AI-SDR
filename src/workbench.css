@@ -858,14 +858,6 @@ main {
   font-size: 20px;
   margin: 0;
 }
-.prospect-title p {
-  font-size: 11px;
-  color: var(--color-text-muted);
-  margin: 5px 0 0;
-}
-.prospect-title > .badge {
-  margin-left: auto;
-}
 .detail-tabs {
   display: flex;
   gap: 25px;
@@ -1353,9 +1345,6 @@ main {
   }
   .prospect-title h2 {
     font-size: 17px;
-  }
-  .prospect-title .badge {
-    margin-left: 0;
   }
   .detail-tabs {
     gap: 18px;

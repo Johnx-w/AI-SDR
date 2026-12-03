@@ -152,9 +152,9 @@ test('电话尾行不会拼入邮政地址；仅收集支持的企业社媒账�
   assert.equal(e.addresses[0].street, '535 S. Nolen Drive Ste 200');
   assert.deepEqual(
     e.social.map((s) => s.platform),
-    ['X', 'Instagram'],
+    ['YouTube', 'X', 'Instagram'],
   );
-  assert.equal(e.social[0].url, 'https://x.com/acme');
+  assert.equal(e.social[1].url, 'https://x.com/acme');
 });
 
 test('卡片式服务城市只从明确服务标题中提取，后续产品区不混入', () => {

@@ -301,8 +301,10 @@ function InboxDialog({
     state.inbox?.name ?? state.linked?.name ?? state.reauthorize?.name ?? '',
   );
   const [manual, setManual] = useState(false);
-  const [methods, setMethods] = useState<WhatsAppMethod[]>([]);
-  const [method, setMethod] = useState<WhatsAppMethod>();
+  const methods: WhatsAppMethod[] = state.reauthorize ? ['meta'] : ['meta', 'baileys'];
+  const [enabledMethods, setEnabledMethods] = useState<WhatsAppMethod[]>([]);
+  const [method, setMethod] = useState<WhatsAppMethod>('meta');
+  const whatsappAvailable = enabledMethods.includes(method);
   const [link, setLink] = useState<{ id: string } | undefined>(state.linked);
   const baileys = Boolean(link) || method === 'baileys';
   const [linkInfo, setLinkInfo] = useState<{
@@ -335,8 +337,8 @@ function InboxDialog({
     setReady(false);
     setError('');
     if (channel === 'whatsapp' && !ticket) {
-      setMethods([]);
-      setMethod(undefined);
+      setEnabledMethods([]);
+      setMethod('meta');
     }
     void connectionRequest(
       ticket ? 'sessions/' + encodeURIComponent(ticket) + '/assets' : channel + '/availability',
@@ -372,9 +374,8 @@ function InboxDialog({
           const enabled = (Object.keys(whatsappMethods) as WhatsAppMethod[]).filter(
             (key) => data[key] === true && (key === 'meta' || !state.reauthorize),
           );
-          if (!enabled.length) throw new Error('当前环境尚未配置可用的 WhatsApp 接入方式。');
-          setMethods(enabled);
-          setMethod(enabled[0]);
+          setEnabledMethods(enabled);
+          setMethod(enabled[0] ?? 'meta');
         } else if (data.available !== true) {
           throw new Error('该渠道尚未配置。');
         }
@@ -416,6 +417,7 @@ function InboxDialog({
     event.preventDefault();
     if (!channel || busy) return;
     if (!state.inbox && !ready && !link) return;
+    if (channel === 'whatsapp' && !state.inbox && !link && !ticket && !whatsappAvailable) return;
     const form = event.currentTarget;
     const controller = new AbortController();
     pending.current = controller;
@@ -655,8 +657,7 @@ function InboxDialog({
                   <p role="status">正在检查接入方式…</p>
                 )}
                 {channel === 'whatsapp' &&
-                  ready &&
-                  method &&
+                  (ready || error) &&
                   (methods.length > 1 ? (
                     <label>
                       接入方式
@@ -665,12 +666,13 @@ function InboxDialog({
                         value={method}
                         onChange={(e) => {
                           setMethod(e.target.value as WhatsAppMethod);
-                          setError('');
+                          if (ready) setError('');
                         }}
                       >
                         {methods.map((key) => (
                           <option key={key} value={key}>
                             {whatsappMethods[key]}
+                            {ready && !enabledMethods.includes(key) ? '（未配置）' : ''}
                           </option>
                         ))}
                       </select>
@@ -678,6 +680,13 @@ function InboxDialog({
                   ) : (
                     <p>{whatsappMethods[method]}</p>
                   ))}
+                {channel === 'whatsapp' && ready && !whatsappAvailable && (
+                  <p role="status">
+                    {method === 'meta'
+                      ? '管理员尚未配置 Meta Cloud API。'
+                      : '管理员尚未配置 Baileys 扫码。'}
+                  </p>
+                )}
                 {channel === 'facebook' && (
                   <label>
                     接入方式
@@ -739,7 +748,7 @@ function InboxDialog({
                         inputMode="numeric"
                         pattern="[0-9]+"
                         autoComplete="off"
-                        disabled={busy}
+                        disabled={!whatsappAvailable || busy}
                       />
                     </label>
                     <label>
@@ -750,7 +759,7 @@ function InboxDialog({
                         inputMode="numeric"
                         pattern="[0-9]+"
                         autoComplete="off"
-                        disabled={!ready || busy}
+                        disabled={!whatsappAvailable || busy}
                       />
                     </label>
                     <label>
@@ -760,7 +769,7 @@ function InboxDialog({
                         type="password"
                         required
                         autoComplete="off"
-                        disabled={!ready || busy}
+                        disabled={!whatsappAvailable || busy}
                       />
                     </label>
                   </>
@@ -801,6 +810,7 @@ function InboxDialog({
                   required
                   maxLength={60}
                   onChange={(e) => setName(e.target.value)}
+                  disabled={channel === 'whatsapp' && !state.inbox && !ticket && !whatsappAvailable}
                 />
               </label>
             )}
@@ -896,7 +906,7 @@ function InboxDialog({
             <button type="button" className="social-button" onClick={() => dialog.current?.close()}>
               取消
             </button>
-            {(channel !== 'whatsapp' || state.inbox || link || ticket || (ready && method)) && (
+            {(channel !== 'whatsapp' || state.inbox || link || ticket || ready) && (
               <button
                 className="social-button social-primary"
                 disabled={
@@ -907,6 +917,7 @@ function InboxDialog({
                       ? !name.trim() || (Boolean(project) && override && !instruction.trim())
                       : !ready ||
                         (!!ticket && (!selected || !name.trim())) ||
+                        (!ticket && channel === 'whatsapp' && !whatsappAvailable) ||
                         (!ticket && method === 'baileys' && !name.trim()))
                 }
               >
@@ -1422,14 +1433,7 @@ export default function SocialCommunicationPrototype() {
         {settings ? (
           <section className="social-settings" aria-label="渠道设置">
             <header>
-              <div>
-                <h2>收件箱管理</h2>
-              </div>
-              {canManage && (
-                <button className="social-button social-primary" onClick={() => setDialog({})}>
-                  <Plus size={16} /> 添加收件箱
-                </button>
-              )}
+              <h2>收件箱管理</h2>
             </header>
             {canManage && (
               <div className="social-platforms" aria-label="可添加的渠道">
@@ -2080,7 +2084,7 @@ export default function SocialCommunicationPrototype() {
                     </div>
                   </form>
                 </>
-              ) : inboxes.length ? (
+              ) : inboxes.length || !canManage ? (
                 <Empty title="暂无会话" description="有匹配的对话时，会显示在这里。" />
               ) : (
                 <div className="social-empty">
@@ -2090,8 +2094,9 @@ export default function SocialCommunicationPrototype() {
                   <strong>连接第一个社媒账号</strong>
                   <p>接入后，在这里查看和回复客户私信。</p>
                   <button
+                    type="button"
                     className="social-button social-primary"
-                    onClick={() => setDialog({ channel: selectedChannel })}
+                    onClick={() => setParams({ view: 'settings' })}
                   >
                     <Plus size={15} />
                     添加收件箱
