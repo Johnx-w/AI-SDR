@@ -51,7 +51,8 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
     mobile = [],
     modelCalls = [],
     graphCalls = [],
-    sockets = [];
+    sockets = [],
+    historyRequests = [];
   let offset = 0,
     version = 0;
   const now = () => Date.now() + offset;
@@ -59,7 +60,7 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
   let hold;
   const sdk = {
     Browsers: { macOS: () => ['ShadeFlow', 'macOS', '1'] },
-    makeWASocket: ({ auth }) => {
+    makeWASocket: ({ auth, syncFullHistory }) => {
       const ev = new EventEmitter();
       const socket = {
         ev,
@@ -67,6 +68,14 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
         end() {},
         async logout() {
           socket.loggedOut = true;
+        },
+        async fetchMessageHistory(count, key, time) {
+          historyRequests.push({ count, key, time });
+          return 'history-request';
+        },
+        async profilePictureUrl(address) {
+          if (address === customer + '@s.whatsapp.net')
+            return 'https://pps.whatsapp.net/fixture-contact.png';
         },
         async sendMessage(address, body, { messageId }) {
           sent.push({
@@ -84,7 +93,7 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
           return { key: { id: messageId } };
         },
       };
-      sockets.push({ socket, auth });
+      sockets.push({ socket, auth, syncFullHistory });
       setTimeout(() => ev.emit('connection.update', { qr: 'fixture-qr' }), 5).unref();
       return socket;
     },
@@ -276,11 +285,11 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
   function linkedEvent(
     id,
     body,
-    { outgoing = false, time = now(), history = false, address } = {},
+    { outgoing = false, time = now(), history = false, address, name = '同一客户' } = {},
   ) {
     sockets.at(-1).socket.ev.emit('messages.upsert', {
       type: history ? 'append' : 'notify',
-      messages: [packet(id, body, outgoing, time, address)],
+      messages: [{ ...packet(id, body, outgoing, time, address), pushName: name }],
     });
   }
   async function connectMeta(phone = metaPhone, previous) {
@@ -367,6 +376,8 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
     modelCalls,
     graphCalls,
     sockets,
+    historyRequests,
+    packet,
     now,
     path,
     request,

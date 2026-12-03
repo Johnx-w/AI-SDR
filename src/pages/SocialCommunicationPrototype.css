@@ -191,6 +191,9 @@
   border-left: 1px solid #d8d9e7;
 }
 .social-nav-accounts button {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
   padding: 6px 7px;
   border: none;
   border-radius: 6px;
@@ -200,6 +203,10 @@
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;
+}
+.social-nav-accounts small {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 .social-nav-footer {
   margin-top: auto;
@@ -367,6 +374,14 @@
 .social-avatar[data-tone='violet'] {
   background: #e2dcf8;
   color: #4c3e93;
+}
+.social-avatar > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
 }
 .social-avatar[data-tone='mint'] {
   background: #dbf0e5;
@@ -592,6 +607,7 @@
 }
 .social-composer-mode {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 7px 9px 0;
 }
@@ -611,6 +627,13 @@
   background: var(--social-tint);
   color: var(--social-accent);
   font-weight: 650;
+}
+.social-composer-mode button.social-ai-entry {
+  color: var(--social-accent);
+  font-weight: 650;
+}
+.social-composer-mode button.social-ai-entry[aria-expanded='true'] {
+  background: var(--social-tint);
 }
 .social-composer[data-note='true'] button[aria-pressed='true'] {
   background: #f9edc9;
@@ -872,6 +895,14 @@
 }
 .social-whatsapp-tools p {
   margin: 0;
+}
+.social-history-sync {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--social-muted);
+  font-size: 12px;
 }
 .social-whatsapp-draft {
   display: grid;

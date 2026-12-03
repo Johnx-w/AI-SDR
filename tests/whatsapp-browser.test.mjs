@@ -8,6 +8,8 @@ import {
   eventually,
   faqId,
   metaPhone,
+  unboundPhone,
+  customer,
   hours,
   users,
 } from './helpers/whatsapp-fixture.mjs';
@@ -37,6 +39,15 @@ test(
     });
     const pageErrors = [];
     desktop.on('pageerror', (err) => pageErrors.push(err.message));
+    await desktop.route('https://pps.whatsapp.net/fixture-contact.png', (route) =>
+      route.fulfill({
+        contentType: 'image/png',
+        body: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jO2YAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      }),
+    );
     const go = async (page) => {
       await page.goto(f.origin);
       const menu = page.getByRole('button', { name: '展开导航' });
@@ -97,10 +108,35 @@ test(
     await dialog.getByLabel('电话号码 ID').waitFor();
     assert.equal(await dialog.getByLabel('收件箱名称').count(), 0);
     await dialog.getByLabel('接入方式').selectOption('baileys');
+    await dialog.getByLabel('收件箱名称').fill('取消这个二维码');
+    const reserved = desktop.waitForResponse(
+      (response) =>
+        response.url().endsWith('/whatsapp/baileys') && response.request().method() === 'POST',
+    );
+    await dialog.getByRole('button', { name: '生成扫码二维码' }).click();
+    const reservation = await (await reserved).json();
+    await dialog.getByRole('img', { name: 'WhatsApp 关联设备二维码' }).waitFor();
+    assert.deepEqual(await f.inboxes(), []);
+    assert.equal(await dialog.getByRole('button', { name: '完成', exact: true }).count(), 0);
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await eventually(
+      async () =>
+        (
+          await desktop.request.get(
+            f.origin + '/api/v1/social/connections/whatsapp/baileys/' + reservation.id,
+          )
+        ).status() === 404,
+    );
+    dialog = await add();
+    await dialog.getByLabel('接入方式').selectOption('baileys');
     await dialog.getByLabel('收件箱名称').fill('手机售后');
+    const created = desktop.waitForResponse(
+      (response) =>
+        response.url().endsWith('/whatsapp/baileys') && response.request().method() === 'POST',
+    );
     await dialog.getByRole('button', { name: '生成扫码二维码' }).click();
     await dialog.getByRole('img', { name: 'WhatsApp 关联设备二维码' }).waitFor();
-    const linked = (await f.inboxes()).find((n) => n.transport === 'baileys');
+    const linked = await (await created).json();
     await f.completeLink(linked.id);
     await dialog.getByRole('button', { name: '完成', exact: true }).click();
     await settings.getByRole('button', { name: '编辑 手机售后', exact: true }).click();
@@ -125,13 +161,47 @@ test(
     await dialog.getByRole('button', { name: '保存', exact: true }).click();
     await settings.getByText(/同号共存 · 共同项目/).waitFor();
 
+    await f.connectMeta(unboundPhone);
     await desktop.getByRole('button', { name: /^全部会话/ }).click();
     await f.metaEvent(metaPhone, 'browser-incoming', hours);
-    f.linkedEvent('browser-incoming', hours);
-    await desktop.getByLabel('按项目筛选').selectOption({ label: '共同项目' });
+    await f.metaEvent(unboundPhone, 'browser-incoming', hours);
+    f.sockets
+      .at(-1)
+      .socket.ev.emit('contacts.upsert', [
+        { id: customer + '@s.whatsapp.net', name: '手机通讯录联系人' },
+      ]);
+    f.linkedEvent('browser-incoming', hours, { name: '' });
     const list = desktop.getByRole('region', { name: '会话列表' });
-    await list.getByRole('button', { name: /北美销售/ }).click();
     const thread = desktop.getByRole('region', { name: '会话内容' });
+    await list.getByRole('button', { name: /接待备用号/ }).click();
+    await thread.getByRole('button', { name: 'AI 起草', exact: true }).click();
+    await thread.getByText('绑定项目后，AI 会使用该项目的素材起草回复。').waitFor();
+    assert.equal(await thread.getByRole('button', { name: '前往渠道设置' }).count(), 1);
+    await desktop.getByRole('button', { name: '全部会话 3', exact: true }).waitFor();
+    await desktop.getByRole('button', { name: 'WhatsApp 3', exact: true }).click();
+    await desktop.getByRole('button', { name: '手机售后 1', exact: true }).waitFor();
+    await desktop.getByLabel('按项目筛选').selectOption({ label: '共同项目' });
+    await desktop.getByRole('button', { name: 'WhatsApp 3', exact: true }).waitFor();
+    const linkedItem = list.getByRole('button', { name: /手机通讯录联系人.*手机售后/ });
+    await linkedItem.click();
+    await linkedItem.locator('img').waitFor();
+    await eventually(() =>
+      linkedItem.locator('img').evaluate((img) => img.complete && img.naturalWidth > 0),
+    );
+    await thread.getByRole('button', { name: '同步更早消息' }).click();
+    await desktop.getByText('已向 WhatsApp 请求更早的消息。收到后会显示在会话中。').waitFor();
+    assert.equal(f.historyRequests[0].key.id, 'browser-incoming');
+    const older = f.now() - 48 * 60 * 60 * 1000;
+    f.sockets.at(-1).socket.ev.emit('messaging-history.set', {
+      messages: [
+        f.packet('browser-older-in', '扫描前的来信', false, older),
+        f.packet('browser-older-out', '扫描前的手机回复', true, older + 1000),
+      ],
+    });
+    await thread.getByText('扫描前的来信', { exact: true }).waitFor();
+    await thread.getByText('扫描前的手机回复', { exact: true }).waitFor();
+    await list.getByRole('button', { name: /北美销售/ }).click();
+    await thread.getByRole('button', { name: 'AI 起草', exact: true }).waitFor();
     await thread.getByRole('button', { name: '使用草稿' }).click();
     const composer = thread.getByRole('textbox', { name: '回复内容' });
     assert.match(await composer.inputValue(), /简洁 周一至周五/);
@@ -151,8 +221,11 @@ test(
     mobile.on('pageerror', (err) => pageErrors.push(err.message));
     await go(mobile);
     const mobileList = mobile.getByRole('region', { name: '会话列表' });
+    await mobile.getByRole('button', { name: '全部会话 2', exact: true }).waitFor();
+    assert.equal(await mobileList.getByRole('button', { name: /接待备用号/ }).count(), 0);
     await mobileList.getByRole('button', { name: /手机售后/ }).click();
     const mobileThread = mobile.getByRole('region', { name: '会话内容' });
+    await mobileThread.getByRole('button', { name: 'AI 起草', exact: true }).waitFor();
     const mobileIdentity = mobileThread.locator('.social-thread-whatsapp-account');
     assert.match(await mobileIdentity.innerText(), /\+86\d+ · 共同项目/);
     assert.equal(

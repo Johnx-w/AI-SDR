@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Facebook,
   Globe2,
+  History,
   Inbox as InboxIcon,
   Instagram,
   Linkedin,
@@ -23,6 +24,7 @@ import {
   Search,
   Send,
   Settings2,
+  Sparkles,
   Tag,
   X,
 } from 'lucide-react';
@@ -84,13 +86,24 @@ function ChannelIcon({ channel }: { channel: Channel }) {
 }
 
 function Avatar({ conversation, brand }: { conversation: Conversation; brand?: Channel }) {
+  const [failedUrl, setFailedUrl] = useState('');
+  const avatarUrl = conversation.avatarUrl;
   return (
     <span className="social-avatar" data-tone={conversation.tone} aria-hidden="true">
-      {conversation.name
-        .split(' ')
-        .slice(0, 2)
-        .map((part) => part[0])
-        .join('')}
+      {avatarUrl && avatarUrl !== failedUrl ? (
+        <img
+          src={avatarUrl}
+          alt=""
+          referrerPolicy="no-referrer"
+          onError={() => setFailedUrl(avatarUrl)}
+        />
+      ) : (
+        conversation.name
+          .split(' ')
+          .slice(0, 2)
+          .map((part) => part[0])
+          .join('')
+      )}
       {brand && <ChannelIcon channel={brand} />}
     </span>
   );
@@ -148,9 +161,14 @@ function InboxDialog({
   const [manual, setManual] = useState(false);
   const [methods, setMethods] = useState<WhatsAppMethod[]>([]);
   const [method, setMethod] = useState<WhatsAppMethod>();
-  const [link, setLink] = useState(state.linked);
+  const [link, setLink] = useState<{ id: string } | undefined>(state.linked);
   const baileys = Boolean(link) || method === 'baileys';
-  const [linkInfo, setLinkInfo] = useState<{ status: string; qr?: string; issue?: string }>();
+  const [linkInfo, setLinkInfo] = useState<{
+    status: string;
+    qr?: string;
+    issue?: string;
+    inbox?: Inbox;
+  }>();
   const [project, setProject] = useState(state.inbox?.projectId ?? null);
   const [mode, setMode] = useState(state.inbox?.mode ?? 'draft');
   const [override, setOverride] = useState(typeof state.inbox?.instruction === 'string');
@@ -284,7 +302,13 @@ function InboxDialog({
       }
       if (baileys && !ticket) {
         if (linkInfo?.status === 'connected' && link) {
-          onSave(link);
+          if (
+            !isInbox(linkInfo.inbox) ||
+            linkInfo.inbox.id !== link.id ||
+            linkInfo.inbox.transport !== 'baileys'
+          )
+            throw new Error('无法确认已关联的号码。');
+          onSave(linkInfo.inbox);
           return;
         }
         if (link) {
@@ -293,14 +317,15 @@ function InboxDialog({
           );
           setAttempt((n) => n + 1);
         } else {
-          const { inbox } = await connectionRequest(
+          const result = await connectionRequest(
             'whatsapp/baileys',
             { name: name.trim() },
             controller.signal,
           );
-          if (!isInbox(inbox) || inbox.transport !== 'baileys')
-            throw new Error('无法确认扫码收件箱。');
-          setLink(inbox);
+          if (typeof result.id !== 'string' || !/^baileys-[a-f0-9-]{36}$/.test(result.id))
+            throw new Error('无法确认扫码会话。');
+          setLinkInfo(result);
+          setLink({ id: result.id });
         }
       } else if (ticket) {
         const result = await connectionRequest(
@@ -377,7 +402,11 @@ function InboxDialog({
     <dialog
       className="social-dialog"
       ref={dialog}
-      onClose={onClose}
+      onClose={() => {
+        if (link && !state.linked && linkInfo?.status !== 'connected')
+          void connectionRequest('whatsapp/baileys/' + link.id + '/cancel', {}).catch(() => {});
+        onClose();
+      }}
       aria-labelledby="social-inbox-dialog-title"
     >
       <header>
@@ -431,7 +460,9 @@ function InboxDialog({
             ) : link ? (
               <div className="social-whatsapp-qr">
                 {linkInfo?.status === 'connected' ? (
-                  <p role="status">号码已连接。完成后可绑定项目并设置回复方式。</p>
+                  <p role="status">
+                    {linkInfo.inbox?.account} 已连接。完成后可绑定项目并设置回复方式。
+                  </p>
                 ) : (
                   <>
                     <p>在手机 WhatsApp 打开「已关联设备」，选择「关联设备」后扫描二维码。</p>
@@ -804,6 +835,12 @@ export default function SocialCommunicationPrototype() {
     whatsapp?: WhatsAppThread;
   } | null>(null);
   const [workingAI, setWorkingAI] = useState(false);
+  const [draftPanel, setDraftPanel] = useState<{ id: number; open: boolean }>();
+  const [historySync, setHistorySync] = useState<{
+    id: number;
+    busy: boolean;
+    feedback?: string;
+  }>();
   const requests = useRef(new Map<string, string>());
   const [offsets, setOffsets] = useState([0]);
   const [moreConversations, setMoreConversations] = useState(false);
@@ -860,7 +897,8 @@ export default function SocialCommunicationPrototype() {
       }
       if (!controller.signal.aborted) {
         setLoadingWorkspace(false);
-        if (!settings && offset === 0) timer = setTimeout(refresh, serverFilters ? 6000 : 15000);
+        if (!settings && (serverFilters || offset === 0))
+          timer = setTimeout(refresh, serverFilters ? 6000 : 15000);
       }
     }
     if (deferSearch) timer = setTimeout(refresh, 180);
@@ -885,6 +923,17 @@ export default function SocialCommunicationPrototype() {
     value === 'all' ||
     conversation.inbox === value ||
     inboxes.some((inbox) => inbox.channel === value && conversation.inbox === inbox.id);
+  const scopeCount = (value: string) =>
+    serverFilters
+      ? inboxes.reduce(
+          (count, inbox) =>
+            count +
+            (value === 'all' || value === inbox.channel || value === inbox.id
+              ? (inbox.conversationCount ?? 0)
+              : 0),
+          0,
+        )
+      : conversations.filter((item) => item.status === 'open' && inScope(item, value)).length;
   const displayStatus = status === 'default' ? (serverFilters ? 'all' : 'open') : status;
   const filtered = serverFilters
     ? conversations
@@ -952,6 +1001,17 @@ export default function SocialCommunicationPrototype() {
   const draft = selected ? editingMessage[selected.id] : undefined;
   const whatsapp = detail && detail.id === activeId ? detail.whatsapp : undefined;
   const whatsappDraft = whatsapp?.draft;
+  const draftPanelOpen =
+    draftPanel && draftPanel.id === activeId ? draftPanel.open : Boolean(whatsappDraft);
+  const draftBlocked = !activeInbox?.projectId
+    ? '绑定项目后，AI 会使用该项目的素材起草回复。'
+    : activeInbox.status === 'disconnected'
+      ? '重新连接号码后可继续起草。'
+      : !whatsapp
+        ? '正在读取会话…'
+        : !whatsapp.pendingId || selected?.status === 'resolved'
+          ? '这段会话暂无需要起草的来信。'
+          : '';
 
   useEffect(() => {
     const thread = threadScroll.current;
@@ -1047,6 +1107,20 @@ export default function SocialCommunicationPrototype() {
       setRevision((n) => n + 1);
     }
   }
+  async function syncThreadHistory() {
+    if (!selected || historySync?.busy) return;
+    const id = selected.id;
+    setHistorySync({ id, busy: true });
+    let feedback;
+    try {
+      const result = await connectionRequest('threads/' + id + '/history', {});
+      if (result.status !== 'requested') throw new Error('无法确认历史消息请求。');
+      feedback = '已向 WhatsApp 请求更早的消息。收到后会显示在会话中。';
+    } catch (e) {
+      feedback = e instanceof Error ? e.message : '无法同步历史消息，请重试。';
+    }
+    setHistorySync({ id, busy: false, feedback });
+  }
   async function changeStatus(item: Conversation, next: Status) {
     try {
       const result = await connectionRequest('threads/' + item.id + '/status', { status: next });
@@ -1122,7 +1196,7 @@ export default function SocialCommunicationPrototype() {
                 <InboxIcon size={16} />
               </span>
               <span>全部会话</span>
-              <small>{conversations.filter((item) => item.status === 'open').length}</small>
+              <small>{scopeCount('all')}</small>
             </button>
           </div>
           <div className="social-nav-channels">
@@ -1154,13 +1228,7 @@ export default function SocialCommunicationPrototype() {
                 >
                   <ChannelIcon channel={channel} />
                   <span>{channels[channel].name}</span>
-                  <small>
-                    {
-                      conversations.filter(
-                        (item) => item.status === 'open' && inScope(item, channel),
-                      ).length
-                    }
-                  </small>
+                  <small>{scopeCount(channel)}</small>
                 </button>
                 {!settings && selectedChannel === channel && (
                   <div className="social-nav-accounts">
@@ -1173,7 +1241,8 @@ export default function SocialCommunicationPrototype() {
                           aria-current={scope === inbox.id ? 'page' : undefined}
                           onClick={() => selectScope(inbox.id)}
                         >
-                          {inbox.name}
+                          <span>{inbox.name}</span>
+                          {serverFilters && <small>{scopeCount(inbox.id)}</small>}
                         </button>
                       ))}
                   </div>
@@ -1563,6 +1632,27 @@ export default function SocialCommunicationPrototype() {
                         加载更早消息
                       </button>
                     )}
+                    {!moreMessages &&
+                      activeInbox.transport === 'baileys' &&
+                      activeInbox.status === 'connected' &&
+                      whatsapp && (
+                        <div className="social-history-sync">
+                          <button
+                            type="button"
+                            className="social-button"
+                            disabled={historySync?.busy}
+                            onClick={() => void syncThreadHistory()}
+                          >
+                            <History size={14} />
+                            {historySync?.id === selected.id && historySync.busy
+                              ? '正在请求…'
+                              : '同步更早消息'}
+                          </button>
+                          {historySync?.id === selected.id && historySync.feedback && (
+                            <span role="status">{historySync.feedback}</span>
+                          )}
+                        </div>
+                      )}
                     {selected.messages.map((message, index) => (
                       <div className="social-message" data-kind={message.kind} key={index}>
                         {message.kind === 'incoming' && <Avatar conversation={selected} />}
@@ -1600,9 +1690,75 @@ export default function SocialCommunicationPrototype() {
                     data-note={draft?.note || false}
                     onSubmit={send}
                   >
+                    <div className="social-composer-mode">
+                      <button
+                        type="button"
+                        aria-pressed={!draft?.note}
+                        onClick={() =>
+                          setEditingMessage((value) => ({
+                            ...value,
+                            [selected.id]: {
+                              text: draft?.text ?? '',
+                              note: false,
+                              target: draft?.note ? whatsapp?.pendingId : draft?.target,
+                            },
+                          }))
+                        }
+                      >
+                        <MessageCircle size={15} /> 回复
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={!!draft?.note}
+                        onClick={() =>
+                          setEditingMessage((value) => ({
+                            ...value,
+                            [selected.id]: { text: draft?.text ?? '', note: true },
+                          }))
+                        }
+                      >
+                        <LockKeyhole size={14} /> 私密备注
+                      </button>
+                      {activeInbox.transport && (
+                        <button
+                          type="button"
+                          className="social-ai-entry"
+                          aria-expanded={draftPanelOpen}
+                          aria-controls="social-whatsapp-draft-panel"
+                          onClick={() => {
+                            setDraftPanel({ id: selected.id, open: !draftPanelOpen });
+                            if (!draftPanelOpen && !whatsappDraft && !draftBlocked)
+                              void runThreadAction('draft');
+                          }}
+                        >
+                          <Sparkles size={15} /> AI 起草
+                        </button>
+                      )}
+                    </div>
                     {activeInbox.transport && (
-                      <div className="social-whatsapp-tools">
-                        {whatsappDraft && (
+                      <div className="social-whatsapp-tools" id="social-whatsapp-draft-panel">
+                        {draftPanelOpen && !whatsappDraft && (
+                          <div className="social-whatsapp-draft">
+                            <p role="status">
+                              {draftBlocked ||
+                                (workingAI
+                                  ? '正在请求 AI 起草…'
+                                  : '根据项目素材起草，可编辑后发送。')}
+                            </p>
+                            {!activeInbox.projectId && canManage && (
+                              <div>
+                                <button
+                                  type="button"
+                                  className="social-button"
+                                  onClick={() => setParams({ view: 'settings' })}
+                                >
+                                  前往渠道设置
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {draftPanelOpen && whatsappDraft && (
                           <div className="social-whatsapp-draft" role="status">
                             <strong>
                               {whatsappDraft.state === 'queued'
@@ -1666,37 +1822,38 @@ export default function SocialCommunicationPrototype() {
                             </p>
                           )}
                         <div className="social-whatsapp-actions">
-                          {activeInbox.status !== 'disconnected' && whatsappDraft?.body && (
-                            <button
-                              type="button"
-                              className="social-button"
-                              onClick={() =>
-                                setEditingMessage((value) => ({
-                                  ...value,
-                                  [selected.id]: {
-                                    text: whatsappDraft.body,
-                                    note: false,
-                                    target: whatsapp?.pendingId,
-                                  },
-                                }))
-                              }
-                            >
-                              使用草稿
-                            </button>
-                          )}
-                          {activeInbox.status !== 'disconnected' &&
-                            activeInbox.projectId &&
-                            whatsapp?.pendingId &&
-                            selected.status !== 'resolved' &&
-                            whatsappDraft?.state !== 'queued' &&
-                            whatsappDraft?.state !== 'scheduled' && (
+                          {draftPanelOpen &&
+                            activeInbox.status !== 'disconnected' &&
+                            whatsappDraft?.body && (
+                              <button
+                                type="button"
+                                className="social-button"
+                                onClick={() =>
+                                  setEditingMessage((value) => ({
+                                    ...value,
+                                    [selected.id]: {
+                                      text: whatsappDraft.body,
+                                      note: false,
+                                      target: whatsapp?.pendingId,
+                                    },
+                                  }))
+                                }
+                              >
+                                使用草稿
+                              </button>
+                            )}
+                          {draftPanelOpen &&
+                            !draftBlocked &&
+                            whatsappDraft &&
+                            whatsappDraft.state !== 'queued' &&
+                            whatsappDraft.state !== 'scheduled' && (
                               <button
                                 type="button"
                                 className="social-button"
                                 disabled={workingAI}
                                 onClick={() => void runThreadAction('draft')}
                               >
-                                {whatsappDraft ? '重新起草' : 'AI 起草'}
+                                重新起草
                               </button>
                             )}
                           {whatsapp?.uncertainId && (
@@ -1712,36 +1869,6 @@ export default function SocialCommunicationPrototype() {
                         </div>
                       </div>
                     )}
-                    <div className="social-composer-mode">
-                      <button
-                        type="button"
-                        aria-pressed={!draft?.note}
-                        onClick={() =>
-                          setEditingMessage((value) => ({
-                            ...value,
-                            [selected.id]: {
-                              text: draft?.text ?? '',
-                              note: false,
-                              target: draft?.note ? whatsapp?.pendingId : draft?.target,
-                            },
-                          }))
-                        }
-                      >
-                        <MessageCircle size={15} /> 回复
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={!!draft?.note}
-                        onClick={() =>
-                          setEditingMessage((value) => ({
-                            ...value,
-                            [selected.id]: { text: draft?.text ?? '', note: true },
-                          }))
-                        }
-                      >
-                        <LockKeyhole size={14} /> 私密备注
-                      </button>
-                    </div>
                     <textarea
                       aria-label={draft?.note ? '私密备注内容' : '回复内容'}
                       placeholder={draft?.note ? '输入私密备注…' : '输入回复内容…'}

@@ -111,14 +111,16 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
   }
   if (path === 'whatsapp/baileys' && method === 'POST') {
     adminOnly(user);
-    return reply({ inbox: await inbox.addLinkedNumber(await body()) });
+    return reply(await inbox.addLinkedNumber(await body()));
   }
-  const linked = /^whatsapp\/baileys\/(baileys-[a-f0-9-]{36})$/.exec(path);
+  const linked = /^whatsapp\/baileys\/(baileys-[a-f0-9-]{36})(\/cancel)?$/.exec(path);
   if (linked) {
     adminOnly(user);
     if (store.number(linked[1])?.transport !== 'baileys')
       throw whatsappError(404, '没有找到此扫码号码');
-    if (method === 'GET') return reply(inbox.links.status(linked[1]));
+    if (linked[2] && method === 'POST') return reply(await inbox.cancelLinkedNumber(linked[1]));
+    if (linked[2]) throw whatsappError(404, '接口不存在');
+    if (method === 'GET') return reply(inbox.links.status(linked[1], true));
     if (method === 'POST') return reply(await inbox.connectLinkedNumber(linked[1]));
   }
   const session = /^sessions\/([a-f0-9-]{36})\/(assets|bind)$/.exec(path);
@@ -143,13 +145,15 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     const id = store.saveProject(input);
     return reply({ project: store.projects(user, true).find((p) => p.id === id) });
   }
-  const thread = /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile))?$/.exec(path);
+  const thread = /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile|history))?$/.exec(path);
   if (thread) {
     const id = integer(thread[1]),
       action = thread[2];
     if (method === 'GET' && !action) {
       const row = store.authorizedThread(id, user),
         account = store.number(row.phone);
+      if (account.transport === 'baileys' && !account.disconnected)
+        inbox.links.refreshAvatar(account.id, row.address);
       return reply(
         store.detail(
           row,
@@ -172,6 +176,7 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
       if (action === 'status') return reply(inbox.setStatus(id, user, input?.status));
       if (action === 'draft') return reply(inbox.retryDraft(id, user));
       if (action === 'reconcile') return reply(inbox.clearUncertain(id, user, input));
+      if (action === 'history') return reply(await inbox.syncThreadHistory(id, user));
     }
   }
   throw whatsappError(404, '接口不存在');

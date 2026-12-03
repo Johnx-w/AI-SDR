@@ -83,12 +83,17 @@ export class WhatsAppInbox {
       now,
       loadSdk:
         loadBaileys ?? baileysRuntime(env.WHATSAPP_BAILEYS_RUNTIME, env.WHATSAPP_BAILEYS_PROXY_URL),
-      onMessages: (id, messages, live) =>
+      onMessages: (id, messages, live, historical) =>
         this.db &&
         this.db.isOpen &&
         this.store.atomic(() => {
-          if (this.store.number(id)?.disconnected) return;
-          for (const event of messages) this.ingest(id, event, event.outgoing, live);
+          const account = this.store.number(id);
+          if (!account?.display || account.disconnected) return;
+          const imported = historical ? new Set() : null;
+          for (const event of messages) this.ingest(id, event, event.outgoing, live, imported);
+          if (imported)
+            for (const thread of imported)
+              this.store.refresh(thread, this.now(), false, false, true);
         }),
       onReceipt: (id, provider, status) =>
         this.store.atomic(() => this.receipt(id, provider, status)),
@@ -234,9 +239,20 @@ export class WhatsAppInbox {
       VALUES(?,'','',?,'',1,'baileys','等待扫码')`,
       )
       .run(id, name);
-    // The account remains visible in settings if the connection fails during initial setup.
     await this.links.connect(id).catch(() => {});
-    return this.store.publicNumber(this.store.number(id), true);
+    return { id, ...this.links.status(id) };
+  }
+
+  async cancelLinkedNumber(id) {
+    if (this.store.number(id)?.display) return { cancelled: false };
+    // disconnect removes the socket from the session map before it can receive an open event.
+    const stopping = this.links.disconnect(id);
+    this.store.atomic(() => {
+      this.db.prepare('DELETE FROM wa_baileys_auth WHERE phone=?').run(id);
+      this.db.prepare("DELETE FROM wa_numbers WHERE id=? AND display=''").run(id);
+    });
+    await stopping;
+    return { cancelled: true };
   }
 
   async connectLinkedNumber(id) {
@@ -253,7 +269,7 @@ export class WhatsAppInbox {
 
   async disconnectNumber(id, version) {
     const current = this.store.number(id);
-    if (!current) throw whatsappError(404, '号码不存在');
+    if (!current?.display) throw whatsappError(404, '号码不存在');
     if (this.disconnecting.has(id)) throw whatsappError(409, '号码正在断开连接');
     const saved = () => {
       const row = this.store.number(id);
@@ -349,7 +365,7 @@ export class WhatsAppInbox {
     });
   }
 
-  ingest(phone, event, outgoing, live) {
+  ingest(phone, event, outgoing, live, imported = null) {
     const now = this.now();
     const existing = this.db
       .prepare('SELECT * FROM wa_messages WHERE phone=? AND provider=?')
@@ -418,7 +434,8 @@ export class WhatsAppInbox {
         outgoing ? 'phone' : null,
         Number(changed),
       );
-    this.store.refresh(thread, now, !outgoing, live && !outgoing && !changed);
+    if (imported) imported.add(thread);
+    else this.store.refresh(thread, now, !outgoing, live && !outgoing && !changed);
   }
 
   receipt(phone, provider, status, client) {
@@ -476,6 +493,22 @@ export class WhatsAppInbox {
       );
       return { status: 'queued' };
     });
+  }
+
+  async syncThreadHistory(id, user) {
+    const thread = this.store.authorizedThread(id, user);
+    const number = this.store.number(thread.phone);
+    if (number.transport !== 'baileys' || number.disconnected)
+      throw whatsappError(409, '仅已连接的 WhatsApp 扫码会话支持请求更早记录');
+    const anchor = this.db
+      .prepare(
+        `SELECT provider,kind,time FROM wa_messages
+      WHERE thread=? AND provider IS NOT NULL AND kind IN ('incoming','reply')
+      AND (kind='incoming' OR status IN ('sent','delivered','read')) ORDER BY time,id LIMIT 1`,
+      )
+      .get(id);
+    await this.links.requestHistory(number.id, thread.address, anchor);
+    return { status: 'requested' };
   }
 
   clearUncertain(id, user, input) {

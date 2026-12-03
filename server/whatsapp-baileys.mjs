@@ -5,6 +5,21 @@ import { whatsappError } from './whatsapp-api.mjs';
 
 export const baileysMessageId = (id) => typeof id === 'string' && /^[\w+/=-]{5,150}$/.test(id);
 const jid = (v) => (typeof v === 'string' && /^\d+@(s\.whatsapp\.net|lid)$/.test(v) ? v : '');
+function profileUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048) return;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol === 'https:' &&
+      /(^|\.)(whatsapp\.net|fbcdn\.net)$/.test(url.hostname) &&
+      !url.username &&
+      !url.password
+    )
+      return url.href;
+  } catch {
+    // Contact updates may contain placeholders in place of a URL.
+  }
+}
 export const baileysStatus = (status) =>
   ({ 0: 'failed', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'read' })[status];
 
@@ -157,14 +172,105 @@ export class WhatsAppLinkedDevice {
     };
   }
 
-  status(id) {
+  status(id, includeInbox = false) {
     const session = this.sessions.get(id);
+    const row = this.store.number(id);
     return {
       status: session?.status || 'disconnected',
       synchronized: session?.status === 'connected' && session.synced === true,
       qr: session?.qrExpires > this.now() ? session.qr : '',
-      issue: this.store.number(id)?.issue || '',
+      issue: row?.issue || '',
+      ...(includeInbox &&
+        session?.status === 'connected' &&
+        row?.display && {
+          inbox: this.store.publicNumber(
+            { ...row, project_name: this.store.project(row.project)?.name },
+            true,
+          ),
+        }),
     };
+  }
+
+  contacts(id, contacts) {
+    if (!Array.isArray(contacts) || !contacts.length) return;
+    this.store.atomic(() => {
+      for (const item of contacts) {
+        const name =
+          [item?.name, item?.notify, item?.verifiedName, item?.username]
+            .find((value) => typeof value === 'string' && value.trim())
+            ?.trim()
+            .slice(0, 150) || '';
+        const image = item?.imgUrl;
+        const avatarUrl = image === null || image === 'removed' ? '' : profileUrl(image);
+        if (!name && avatarUrl === undefined && image !== 'changed') continue;
+        const addresses = new Set(
+          [item.id, item.lid, item.phoneNumber].map((value) =>
+            jid(this.sdk.jidNormalizedUser(typeof value === 'string' ? value : '')),
+          ),
+        );
+        addresses.delete('');
+        if (image === 'changed') this.refreshAvatar(id, addresses.values().next().value, true);
+        if (name || avatarUrl !== undefined)
+          for (const address of addresses)
+            this.store.saveLinkedContact(id, address, name, avatarUrl);
+      }
+    });
+  }
+
+  refreshAvatar(id, address, force = false) {
+    const session = this.sessions.get(id);
+    if (session?.status !== 'connected' || !jid(address) || !session.socket.profilePictureUrl)
+      return;
+    if (
+      (!force && (session.avatarChecked.get(address) ?? 0) > this.now()) ||
+      session.avatarLoading >= 6
+    )
+      return;
+    if (session.avatarChecked.size >= 1000)
+      session.avatarChecked.delete(session.avatarChecked.keys().next().value);
+    session.avatarChecked.set(address, this.now() + 15 * 60_000);
+    session.avatarLoading++;
+    void (async () => {
+      try {
+        const url = await session.socket.profilePictureUrl(address, 'preview', 5000);
+        const avatarUrl = url ? profileUrl(url) : '';
+        if (avatarUrl !== undefined && this.sessions.get(id) === session)
+          this.store.saveLinkedContact(id, address, '', avatarUrl);
+      } catch (error) {
+        if ([401, 404].includes(error?.output?.statusCode) && this.sessions.get(id) === session)
+          this.store.saveLinkedContact(id, address, '', '');
+      } finally {
+        session.avatarLoading--;
+      }
+    })().catch(() => {});
+  }
+
+  async requestHistory(id, address, anchor) {
+    const session = this.sessions.get(id);
+    if (session?.status !== 'connected' || !session.socket.fetchMessageHistory)
+      throw whatsappError(409, '请先连接扫码号码，再同步历史消息');
+    if (!jid(address) || !baileysMessageId(anchor?.provider))
+      throw whatsappError(409, '这段会话暂无可用于获取更早记录的 WhatsApp 消息');
+    const requested = session.historyRequest;
+    if (requested && this.now() - requested.time < 5000)
+      throw whatsappError(429, '历史消息请求已提交，请稍后再试');
+    const request = { time: this.now() };
+    session.historyRequest = request;
+    try {
+      const receipt = await session.socket.fetchMessageHistory(
+        50,
+        {
+          id: anchor.provider,
+          remoteJid: address,
+          fromMe: anchor.kind === 'reply',
+        },
+        anchor.time,
+      );
+      if (!receipt) throw new Error('Missing WhatsApp history request ID');
+    } catch {
+      if (session.historyRequest === request) session.historyRequest = null;
+      throw whatsappError(502, '历史消息请求未送达，请检查手机和扫码连接后重试');
+    }
   }
 
   async connect(id, attempt = 0) {
@@ -174,7 +280,13 @@ export class WhatsAppLinkedDevice {
     if (row?.transport !== 'baileys') throw whatsappError(404, '没有找到此扫码号码');
     if (row.disconnected) throw whatsappError(409, '号码已断开连接');
     if (this.sessions.has(id)) return this.status(id);
-    const session = { status: 'connecting', attempt };
+    const session = {
+      status: 'connecting',
+      attempt,
+      initial: [],
+      avatarChecked: new Map(),
+      avatarLoading: 0,
+    };
     this.sessions.set(id, session);
     const current = () => !this.closed && this.sessions.get(id) === session;
     try {
@@ -195,8 +307,8 @@ export class WhatsAppLinkedDevice {
         ...(agent && { agent, fetchAgent: agent, options: { dispatcher } }),
         logger: this.sdk.logger,
         browser: this.sdk.Browsers.macOS('ShadeFlow'),
-        syncFullHistory: false,
-        shouldSyncHistoryMessage: () => false,
+        syncFullHistory: true,
+        shouldSyncHistoryMessage: () => true,
         markOnlineOnConnect: false,
         generateHighQualityLinkPreview: false,
         emitOwnEvents: true,
@@ -222,13 +334,35 @@ export class WhatsAppLinkedDevice {
       event('connection.update', (update) =>
         this.connection(id, session, update, current, saveCreds),
       );
+      const paired = (consume) => {
+        if (session.status === 'connected') consume();
+        else session.initial.push(consume);
+      };
+      const parse = (messages) =>
+        (Array.isArray(messages) ? messages : [])
+          .map((message) => baileysMessage(this.sdk, message))
+          .filter(Boolean);
+      event('messaging-history.set', ({ messages, contacts }) =>
+        paired(() => {
+          this.contacts(id, contacts);
+          this.onMessages(
+            id,
+            parse(messages).sort((a, b) => a.time - b.time),
+            false,
+            true,
+          );
+        }),
+      );
+      for (const name of ['contacts.upsert', 'contacts.update'])
+        event(name, (contacts) => paired(() => this.contacts(id, contacts)));
       event('messages.upsert', ({ messages, type }) => {
-        if (session.status !== 'connected' || !Array.isArray(messages)) return;
-        this.onMessages(
-          id,
-          messages.map((m) => baileysMessage(this.sdk, m)).filter(Boolean),
-          type === 'notify',
-        );
+        const live = session.status === 'connected' && type === 'notify';
+        paired(() => {
+          const items = parse(messages);
+          this.onMessages(id, items, live);
+          if (live)
+            for (const item of items) if (!item.outgoing) this.refreshAvatar(id, item.address);
+        });
       });
       event('messages.update', (updates) => {
         for (const { key, update } of updates) {
@@ -298,6 +432,7 @@ export class WhatsAppLinkedDevice {
       session.status = 'connected';
       session.qr = '';
       session.attempt = 0;
+      for (const consume of session.initial.splice(0)) consume();
     }
     if (update.connection === 'close') {
       this.sessions.delete(id);

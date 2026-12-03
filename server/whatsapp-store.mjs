@@ -61,7 +61,8 @@ export class WhatsAppStore {
         customer TEXT NOT NULL, bsuid TEXT NOT NULL, name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'open', activity INTEGER NOT NULL DEFAULT 0,
         version INTEGER NOT NULL DEFAULT 1, pending_id INTEGER, last_in INTEGER NOT NULL DEFAULT 0,
-        snippet TEXT NOT NULL DEFAULT '', snippet_kind TEXT NOT NULL DEFAULT 'incoming'
+        snippet TEXT NOT NULL DEFAULT '', snippet_kind TEXT NOT NULL DEFAULT 'incoming',
+        avatar_url TEXT NOT NULL DEFAULT ''
       );
       CREATE UNIQUE INDEX IF NOT EXISTS wa_threads_bsuid ON wa_threads(phone,bsuid) WHERE bsuid<>'';
       CREATE INDEX IF NOT EXISTS wa_threads_customer ON wa_threads(phone,customer) WHERE customer<>'';
@@ -91,6 +92,10 @@ export class WhatsAppStore {
         phone TEXT NOT NULL REFERENCES wa_numbers(id), category TEXT NOT NULL,
         key TEXT NOT NULL, cipher TEXT NOT NULL, PRIMARY KEY (phone,category,key)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS wa_baileys_contacts(
+        phone TEXT NOT NULL REFERENCES wa_numbers(id), jid TEXT NOT NULL,
+        name TEXT NOT NULL, avatar_url TEXT NOT NULL, PRIMARY KEY (phone,jid)
+      ) WITHOUT ROWID;
     `);
     this.atomic(() => {
       if (
@@ -100,6 +105,13 @@ export class WhatsAppStore {
           .some((c) => c.name === 'disconnected')
       )
         this.db.exec('ALTER TABLE wa_numbers ADD COLUMN disconnected INTEGER NOT NULL DEFAULT 0');
+      if (
+        !this.db
+          .prepare('PRAGMA table_info(wa_threads)')
+          .all()
+          .some((c) => c.name === 'avatar_url')
+      )
+        this.db.exec("ALTER TABLE wa_threads ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
     });
   }
 
@@ -242,7 +254,8 @@ export class WhatsAppStore {
   }
 
   saveNumber(id, input, now) {
-    if (!this.number(id)) throw whatsappError(404, '号码不存在');
+    const number = this.number(id);
+    if (!number?.display) throw whatsappError(404, '号码不存在');
     const name = text(input?.name, 60, true);
     const { projectId, mode } = input;
     if (projectId !== null && (!Number.isSafeInteger(projectId) || !this.project(projectId)))
@@ -308,13 +321,14 @@ export class WhatsAppStore {
   workspace(user, query) {
     const { scope, project, status, q, offset, settings } = query;
     const permission = user.admin
-      ? '1'
-      : 'n.project IN (SELECT project FROM wa_members WHERE username=?)';
+      ? "n.display<>''"
+      : "n.display<>'' AND n.project IN (SELECT project FROM wa_members WHERE username=?)";
     const args = user.admin ? [] : [user.name];
     const numbers = this.db
       .prepare(
         `SELECT n.id,n.name,n.display,n.issue,n.coexistence,n.echo_at,n.disconnected,
-      n.mode,n.version,n.project,n.transport,${settings && user.admin ? 'n.instruction,' : ''}p.name AS project_name
+      n.mode,n.version,n.project,n.transport,${settings && user.admin ? 'n.instruction,' : ''}p.name AS project_name,
+      (SELECT count(*) FROM wa_threads WHERE phone=n.id) AS conversation_count
       FROM wa_numbers n LEFT JOIN wa_projects p ON p.id=n.project WHERE ${permission}
       ORDER BY n.name,n.id`,
       )
@@ -322,7 +336,10 @@ export class WhatsAppStore {
     const result = {
       canManage: user.admin,
       filtersOnServer: true,
-      inboxes: numbers.map((row) => this.publicNumber(row, settings && user.admin)),
+      inboxes: numbers.map((row) => ({
+        ...this.publicNumber(row, settings && user.admin),
+        conversationCount: row.conversation_count,
+      })),
       projects: this.projects(user, settings),
     };
     if (settings) return { ...result, conversations: [], total: 0, more: false };
@@ -360,6 +377,7 @@ export class WhatsAppStore {
         id: row.id,
         inbox: row.phone,
         name: row.name || row.customer || row.bsuid,
+        ...(row.avatar_url && { avatarUrl: row.avatar_url }),
         handle: row.customer ? '+' + row.customer : row.bsuid,
         company: '',
         label: '',
@@ -429,7 +447,49 @@ export class WhatsAppStore {
       .get(id);
   }
 
+  saveLinkedContact(phone, address, name, avatarUrl) {
+    const customer = address.endsWith('@s.whatsapp.net') ? address.split('@')[0] : '';
+    this.db
+      .prepare(
+        `INSERT INTO wa_baileys_contacts VALUES(?,?,?,?)
+      ON CONFLICT(phone,jid) DO UPDATE SET
+        name=COALESCE(NULLIF(excluded.name,''),wa_baileys_contacts.name),
+        avatar_url=COALESCE(?,wa_baileys_contacts.avatar_url)`,
+      )
+      .run(phone, address, name, avatarUrl ?? '', avatarUrl ?? null);
+    this.db
+      .prepare(
+        `UPDATE wa_threads SET name=COALESCE(NULLIF(?,''),name),
+      avatar_url=COALESCE(?,avatar_url),version=version+1
+      WHERE phone=? AND (address=? OR bsuid=? OR (?<>'' AND customer=?))
+      AND ((?<>'' AND name<>?) OR (? IS NOT NULL AND avatar_url<>?))`,
+      )
+      .run(
+        name,
+        avatarUrl ?? null,
+        phone,
+        address,
+        address,
+        customer,
+        customer,
+        name,
+        name,
+        avatarUrl ?? null,
+        avatarUrl ?? null,
+      );
+  }
+
   findCustomer(phone, customer, bsuid, name, address = '') {
+    const addresses = address ? [address, customer && customer + '@s.whatsapp.net', bsuid] : [];
+    const contacts = [...new Set(addresses)]
+      .filter(Boolean)
+      .map((key) =>
+        this.db
+          .prepare('SELECT name,avatar_url FROM wa_baileys_contacts WHERE phone=? AND jid=?')
+          .get(phone, key),
+      );
+    const contactName = contacts.find((c) => c?.name)?.name;
+    const avatarUrl = contacts.find((c) => c?.avatar_url)?.avatar_url;
     let thread =
       bsuid &&
       this.db
@@ -447,12 +507,15 @@ export class WhatsAppStore {
     }
     if (thread) {
       this.db
-        .prepare(`UPDATE wa_threads SET customer=?,bsuid=?,name=?,address=? WHERE id=?`)
+        .prepare(
+          `UPDATE wa_threads SET customer=?,bsuid=?,name=?,address=?,avatar_url=? WHERE id=?`,
+        )
         .run(
           customer || thread.customer,
           bsuid || thread.bsuid,
-          name || thread.name,
+          contactName || name || thread.name,
           address || thread.address,
+          avatarUrl || thread.avatar_url,
           thread.id,
         );
       return thread.id;
@@ -460,10 +523,10 @@ export class WhatsAppStore {
     return Number(
       this.db
         .prepare(
-          `INSERT INTO wa_threads(phone,customer,bsuid,name,address)
-      VALUES(?,?,?,?,?)`,
+          `INSERT INTO wa_threads(phone,customer,bsuid,name,address,avatar_url)
+      VALUES(?,?,?,?,?,?)`,
         )
-        .run(phone, customer, bsuid, name, address).lastInsertRowid,
+        .run(phone, customer, bsuid, contactName || name, address, avatarUrl || '').lastInsertRowid,
     );
   }
 
@@ -500,7 +563,7 @@ export class WhatsAppStore {
       .run(row.id, incoming.id, row.version, incoming.received, now, Number(auto));
   }
 
-  refresh(id, now, customerChanged = false, auto = false) {
+  refresh(id, now, customerChanged = false, auto = false, historical = false) {
     const thread = this.thread(id),
       account = this.number(thread.phone);
     const pending = this.unanswered(id, 1)[0];
@@ -527,13 +590,14 @@ export class WhatsAppStore {
       .run(
         pendingId,
         lastIn,
-        changed ? (pending ? 'open' : 'resolved') : thread.status,
+        changed || !thread.activity ? (pending ? 'open' : 'resolved') : thread.status,
         latest?.time ?? 0,
         (latest?.body ?? '').slice(0, 200),
         latest?.kind ?? 'incoming',
         id,
       );
-    if (!pending) this.db.prepare('DELETE FROM wa_drafts WHERE thread=?').run(id);
+    if (!pending || (historical && changed))
+      this.db.prepare('DELETE FROM wa_drafts WHERE thread=?').run(id);
     else if (changed && account.project !== null && !account.disconnected)
       this.enqueue(this.thread(id), pending, now, auto);
   }

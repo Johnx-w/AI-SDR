@@ -43,6 +43,7 @@ export type Inbox = {
   mode?: 'draft' | 'auto';
   instruction?: string | null;
   version?: number;
+  conversationCount?: number;
 };
 
 export type WhatsAppProject = {
@@ -78,6 +79,7 @@ export type Conversation = {
   id: number;
   inbox: string;
   name: string;
+  avatarUrl?: string;
   company: string;
   region: string;
   handle: string;
@@ -99,7 +101,9 @@ export function isInbox(value: unknown): value is Inbox {
         (field) => typeof field === 'string' && field.trim(),
       ) &&
       (item.issue == null || typeof item.issue === 'string') &&
-      (item.status == null || typeof item.status === 'string'),
+      (item.status == null || typeof item.status === 'string') &&
+      (item.conversationCount == null ||
+        (Number.isSafeInteger(item.conversationCount) && item.conversationCount >= 0)),
   );
 }
 
@@ -128,6 +132,7 @@ export function isConversation(value: unknown): value is Conversation {
       Number.isSafeInteger(item.unread) &&
       typeof item.status === 'string' &&
       Object.hasOwn(statuses, item.status) &&
+      (item.avatarUrl == null || typeof item.avatarUrl === 'string') &&
       [item.inbox, item.name, item.company, item.region, item.handle, item.tone, item.label].every(
         (field) => typeof field === 'string',
       ) &&

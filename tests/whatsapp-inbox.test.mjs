@@ -15,6 +15,94 @@ import {
   social,
 } from './helpers/whatsapp-fixture.mjs';
 
+test('扫码后才新增收件箱，取消待扫码连接不影响已连接号码', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const meta = await f.connectMeta();
+  const pending = await f.api('whatsapp/baileys', { body: { name: '未扫码' } });
+  assert.deepEqual(
+    (await f.inboxes()).map((n) => n.id),
+    [meta.id],
+  );
+  assert.equal(pending.inbox, undefined);
+  const path = 'whatsapp/baileys/' + pending.id;
+  await f.api(path + '/cancel', { body: {} });
+  assert.equal((await f.request(social + path)).status, 404);
+  const linked = await f.api('whatsapp/baileys', { body: { name: '已扫码' } });
+  await f.completeLink(linked.id);
+  assert.equal((await f.api('whatsapp/baileys/' + linked.id)).inbox.account, '+' + linkedNumber);
+  await f.api('whatsapp/baileys/' + linked.id + '/cancel', { body: {} });
+  assert.equal((await f.inboxes()).find((n) => n.id === linked.id).status, 'connected');
+});
+
+test('历史消息和联系人按号码归属，侧栏汇总独立于筛选且遵守项目权限', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const meta = await f.connectMeta();
+  const unbound = await f.connectMeta(unboundPhone);
+  const linked = await f.api('whatsapp/baileys', { body: { name: '售后' } });
+  await f.completeLink(linked.id);
+  const project = await f.addProject('售后项目', '', []);
+  await f.saveNumber(linked.id, { projectId: project.id, mode: 'auto' });
+  await f.saveNumber(meta.id, { projectId: project.id });
+  const { socket, syncFullHistory } = f.sockets[0];
+  assert.equal(syncFullHistory, true);
+  const jid = customer + '@s.whatsapp.net';
+  const older = f.now() - 48 * 60 * 60 * 1000;
+  const packets = [
+    f.packet('older-out', '手机上的旧回复', true, older + 1000),
+    { ...f.packet('older-in', '旧来信', false, older), pushName: '' },
+  ];
+  const history = { contacts: [{ id: jid, name: '通讯录姓名' }], messages: packets };
+  socket.ev.emit('messaging-history.set', history);
+  socket.ev.emit('messaging-history.set', history);
+  await eventually(async () => (await f.threads('scope=' + linked.id)).length === 1);
+  const [thread] = await f.threads('scope=' + linked.id);
+  assert.equal(thread.name, '通讯录姓名');
+  assert.equal(thread.status, 'resolved');
+  assert.deepEqual(
+    (await f.detail(thread.id)).messages.map((m) => m.text),
+    ['旧来信', '手机上的旧回复'],
+  );
+  await f.api('threads/' + thread.id + '/history', { user: 'helper', body: {} });
+  assert.deepEqual(f.historyRequests[0], {
+    count: 50,
+    key: { id: 'older-in', remoteJid: jid, fromMe: false },
+    time: Math.floor(older / 1000) * 1000,
+  });
+  assert.equal(
+    (await f.request(social + 'threads/' + thread.id + '/history', { user: 'outside', body: {} }))
+      .status,
+    404,
+  );
+  const unanswered = { ...f.packet('unanswered-import', hours, false, older + 2000), pushName: '' };
+  socket.ev.emit('messaging-history.set', { messages: [unanswered] });
+  await eventually(async () => (await f.detail(thread.id)).whatsapp.pendingId !== null);
+  assert.equal((await f.detail(thread.id)).whatsapp.draft, null);
+  assert.equal(f.modelCalls.length, 0);
+  assert.equal(f.sent.length, 0);
+  f.linkedEvent('new-linked', '可以打折吗？', { name: '' });
+  await f.metaEvent(meta.id, 'new-meta', '可以打折吗？');
+  await f.metaEvent(unbound.id, 'new-unbound', hours);
+  await eventually(async () => {
+    const [item] = await f.threads('scope=' + linked.id);
+    return item?.status === 'review' && item.avatarUrl;
+  });
+  const filtered = await f.api('workspace?scope=' + linked.id + '&q=没有匹配', { user: 'helper' });
+  assert.equal(filtered.total, 0);
+  assert.deepEqual(Object.fromEntries(filtered.inboxes.map((n) => [n.id, n.conversationCount])), {
+    [linked.id]: 1,
+    [meta.id]: 1,
+  });
+  const [contact] = await f.threads('scope=' + linked.id, 'helper');
+  assert.equal(contact.name, '通讯录姓名');
+  assert.equal(contact.avatarUrl, 'https://pps.whatsapp.net/fixture-contact.png');
+  assert.equal((await f.threads('scope=' + meta.id, 'helper'))[0].name, '同一客户');
+  assert.equal((await f.threads('scope=' + meta.id, 'helper'))[0].avatarUrl, undefined);
+  assert.equal((await f.inboxes()).find((n) => n.id === unbound.id).conversationCount, 1);
+  assert.deepEqual((await f.api('workspace', { user: 'outside' })).inboxes, []);
+});
+
 test('两条 WhatsApp 通道按号码同步，项目成员只看到所属号码，素材和提示词随项目及号码设置', async (t) => {
   const f = await startWhatsAppFixture();
   t.after(f.close);
@@ -35,7 +123,7 @@ test('两条 WhatsApp 通道按号码同步，项目成员只看到所属号码�
   });
   const meta = await f.connectMeta();
   const unbound = await f.connectMeta(unboundPhone);
-  const linked = (await f.api('whatsapp/baileys', { body: { name: '中国售后' } })).inbox;
+  const linked = await f.api('whatsapp/baileys', { body: { name: '中国售后' } });
   assert.equal(
     (await f.request(social + 'whatsapp/baileys/' + linked.id, { user: 'helper' })).status,
     403,
@@ -184,7 +272,7 @@ test('待发任务区分优惠、特例和同步延迟，手机先回或关闭�
   const f = await startWhatsAppFixture({ autoDelayMs: 1000 });
   t.after(f.close);
   const meta = await f.connectMeta();
-  const linked = (await f.api('whatsapp/baileys', { body: { name: '中国售后' } })).inbox;
+  const linked = await f.api('whatsapp/baileys', { body: { name: '中国售后' } });
   await f.completeLink(linked.id);
   await f.saveFaq(faqId(1), '09:00–17:00 北美。');
   const project = await f.addProject('北美项目', '热情简洁', [faqId(1)]);
@@ -304,7 +392,7 @@ test('发送失败可恢复，未知结果以回执或人工核对解除，重�
 test('扫码通道断开后恢复加密会话，重复回放不会重复入库，解除关联后需重新扫码', async (t) => {
   const f = await startWhatsAppFixture();
   t.after(f.close);
-  const linked = (await f.api('whatsapp/baileys', { body: { name: '扫码恢复' } })).inbox;
+  const linked = await f.api('whatsapp/baileys', { body: { name: '扫码恢复' } });
   await f.completeLink(linked.id);
   f.linkedEvent('before-reconnect', hours);
   await eventually(async () => (await f.threads()).length === 1);
@@ -365,7 +453,7 @@ test('断开两种收件箱后停止收发并保留会话，重新连接原收�
   t.after(f.close);
   const meta = await f.connectMeta();
   const sibling = await f.connectMeta(unboundPhone);
-  const linked = (await f.api('whatsapp/baileys', { body: { name: '扫码售后' } })).inbox;
+  const linked = await f.api('whatsapp/baileys', { body: { name: '扫码售后' } });
   await f.completeLink(linked.id);
   await f.saveFaq(faqId(1), '周一 09:00–17:00');
   const project = await f.addProject('售后', '', [faqId(1)]);
@@ -460,9 +548,9 @@ test('按项目、权限和关键字在 SQLite 过滤后分页，代表规模下
   });
   const numbers = store.db
     .prepare(`INSERT INTO wa_numbers(id,waba,display,name,secret,coexistence,project)
-    VALUES(?,'100','',?,'',0,?)`);
-  numbers.run('1001', '甲', id);
-  numbers.run('1002', '未绑定', null);
+    VALUES(?,'100',?,?,'',0,?)`);
+  numbers.run('1001', '+12025550101', '甲', id);
+  numbers.run('1002', '+12025550102', '未绑定', null);
   const insert = store.db
     .prepare(`INSERT INTO wa_threads(phone,customer,bsuid,name,activity,snippet)
     VALUES(?,?,'',?,?,?)`);
