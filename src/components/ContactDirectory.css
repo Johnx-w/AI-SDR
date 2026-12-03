@@ -159,6 +159,22 @@
   max-height: min(74vh, 860px);
   overflow: auto;
 }
+.modal.wide[open]:has(> .directory-transfer--export) {
+  display: flex;
+  flex-direction: column;
+  max-width: 720px;
+  max-height: 90dvh;
+  overflow: hidden;
+}
+.directory-transfer--export {
+  min-height: 0;
+}
+.directory-export-fields {
+  grid-template-columns: minmax(0, 1fr) 120px;
+}
+.directory-export-fields .geo__menu {
+  min-width: 0;
+}
 .directory-changes {
   max-height: 380px;
   overflow: auto;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowDownToLine, ClipboardCopy } from 'lucide-react';
 import {
   channelTypes,
@@ -96,6 +96,7 @@ export function ContactTransfer({
   selected: string[];
   onClose: () => void;
 }) {
+  const body = useRef<HTMLDivElement>(null);
   const [modeSelected, setModeSelected] = useState(!!selected.length);
   const [market, setMarket] = useState(country);
   const [limit, setLimit] = useState(25);
@@ -171,7 +172,12 @@ export function ContactTransfer({
       wide
       onClose={onClose}
     >
-      <div className="directory-transfer">
+      <div
+        ref={body}
+        className={
+          mode === 'export' ? 'directory-transfer directory-transfer--export' : 'directory-transfer'
+        }
+      >
         {mode === 'export' ? (
           <form
             className="directory-editor"
@@ -194,13 +200,14 @@ export function ContactTransfer({
               </select>
             </label>
             {!modeSelected && (
-              <div className="directory-fields">
+              <div className="directory-fields directory-export-fields">
                 <SearchableLocation
                   id="contact-export-country"
                   label="导出国家"
                   options={countryFilters}
                   value={market}
                   onChange={setMarket}
+                  menuBoundary={body}
                 />
                 <label>
                   最多导出家数
