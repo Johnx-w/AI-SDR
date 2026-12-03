@@ -76,7 +76,13 @@ function stableId(value) {
 }
 const recordKey = (record) =>
   JSON.stringify([record.label, record.value, record.quote, record.source_url]);
-const contactLabels = { email: '邮箱', phone: '电话', form: '业务联系表单' };
+const contactLabels = {
+  email: '邮箱',
+  phone: '电话',
+  fax: '传真',
+  enquiry_page: '官网咨询入口',
+  form: '业务联系表单',
+};
 
 // Presentation only: saved contact strings remain untouched for edit/version checks.
 export function buildContactPresentation(lead = {}) {

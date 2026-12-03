@@ -434,6 +434,10 @@ export class LeadLibraryClient {
       .catch(() => {});
     return request;
   }
+  async remove(id: string) {
+    await this.request('/api/v1/leads/real/' + encodeURIComponent(id), 'DELETE');
+    this.reset();
+  }
   updateDetail(id: string, saved: Partial<Prospect>) {
     this.mutations.set(id, (this.mutations.get(id) || 0) + 1);
     this.acceptedSequence = ++this.sequence;

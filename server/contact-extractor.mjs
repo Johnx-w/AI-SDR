@@ -69,7 +69,7 @@ export function extractContacts({ content, sourceUrl, country = '' }) {
   const faxPrefix = (s) =>
     /(?:fax(?:\s*(?:number|no\.?))?|传真(?:号码)?)\s*[:：]?\s*\[?\s*$/i.test(s);
   const add = (kind, value, method, quote, primary = false) => {
-    if (kind === 'phone') {
+    if (kind === 'phone' || kind === 'fax') {
       const parsed = phone(value);
       if (!parsed) return;
       found.push({
@@ -133,6 +133,7 @@ export function extractContacts({ content, sourceUrl, country = '' }) {
         }),
       );
     }
+    if (/^fax:/i.test(href)) add('fax', href.slice(4), 'fax_link', context);
     if (/^mailto:/i.test(href)) add('email', href, 'mailto_link', context);
   }
   for (const m of html.matchAll(/\]\(\s*((?:tel|callto|mailto):[^\s<>]+)\s*\)/gi)) {
@@ -150,16 +151,35 @@ export function extractContacts({ content, sourceUrl, country = '' }) {
       html.slice(Math.max(0, m.index - 70), m.index + m[0].length + 100),
     );
   }
+  // Some Markdown readers resolve an original tel: link as a site-relative path.
+  for (const match of html.matchAll(
+    /\[([+\d() .-]{7,32})\]\((https?:\/\/[^\s)]+\/tel:(\+\d{7,15}))\)/gi,
+  )) {
+    let link, source;
+    try {
+      link = new URL(match[2]);
+      source = new URL(sourceUrl);
+    } catch {
+      continue;
+    }
+    const digits = match[1].replace(/\D/g, '');
+    if (link.origin === source.origin && digits.length >= 7 && match[3].endsWith(digits)) {
+      add('phone', match[3], 'markdown_link', match[0]);
+    }
+  }
   // JSON-LD 中的 telephone / email 是显式联系字段，不扫描普通脚本中的数字。
   const walk = (v, depth = 0) => {
     if (!v || typeof v !== 'object' || depth > 15) return;
     for (const [k, x] of Object.entries(v)) {
       if (/^(telephone|faxNumber|email)$/i.test(k)) {
-        if (k.toLowerCase() === 'faxnumber') continue;
         for (const value of Array.isArray(x) ? x : [x])
           if (typeof value === 'string')
             add(
-              k === 'email' ? 'email' : 'phone',
+              k.toLowerCase() === 'email'
+                ? 'email'
+                : k.toLowerCase() === 'faxnumber'
+                  ? 'fax'
+                  : 'phone',
               value,
               'json_ld',
               k + ': ' + value,
@@ -199,6 +219,11 @@ export function extractContacts({ content, sourceUrl, country = '' }) {
       'visible_text',
       text.slice(Math.max(0, m.index - 65), m.index + m[0].length + 100),
     );
+  for (const match of text.matchAll(
+    /(?:\bfax(?:\s*(?:number|no\.?))?|传真(?:号码)?)\s*[:：]?\s*(\+?[\d(][\d ().-]{5,24}\d)/gi,
+  )) {
+    add('fax', match[1], 'labeled_text', match[0]);
+  }
   const patterns = [/(?<![\w\d])\+[1-9](?:[\s().-]*\d){6,14}(?!\d)/g];
   if (region === 'US')
     patterns.push(
@@ -334,11 +359,43 @@ export function extractContacts({ content, sourceUrl, country = '' }) {
       status: '公开未验证',
     });
   }
+  for (const script of html.matchAll(
+    /<script\b([^>]*\bsqs-form-block-context\b[^>]*)>([\s\S]*?)<\/script>/gi,
+  )) {
+    try {
+      const config = JSON.parse(script[2]);
+      const page = new URL(sourceUrl);
+      if (
+        page.protocol !== 'https:' ||
+        page.username ||
+        page.password ||
+        !/(?:^|\/)contact(?:[-_]?us)?\/?$/i.test(page.pathname)
+      )
+        continue;
+      const fields = Array.isArray(config?.formFields) ? config.formFields : [];
+      const question = fields.find(
+        (f) => f?.type === 'textarea' && /message|enquir|inquir|project/i.test(f.title),
+      );
+      if (question && fields.some((f) => f?.type === 'email') && config.formSubmitButtonText) {
+        found.push({
+          kind: 'enquiry_page',
+          value: page.href,
+          normalized: page.href,
+          source_url: page.href,
+          method: 'website_form_configuration',
+          quote: question.title,
+          status: '公开未验证',
+        });
+      }
+    } catch {
+      // Other widgets may contain malformed JSON.
+    }
+  }
   const contactKey = (contact) => contact.kind + ':' + (contact.form_id || contact.normalized);
-  return [...new Map(found.map((c) => [contactKey(c), c])).values()]
-    .map((c) => {
-      const first = found.find((f) => contactKey(f) === contactKey(c));
-      return first;
-    })
-    .slice(0, 40);
+  const unique = new Map();
+  for (const contact of found) {
+    const key = contactKey(contact);
+    if (!unique.has(key)) unique.set(key, contact);
+  }
+  return [...unique.values()];
 }

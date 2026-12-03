@@ -43,7 +43,7 @@ test('企业结构化地址与服务地区独立，分享链接不作为社媒�
   assert.equal(e.addresses[0].city, 'Lavon');
   assert.equal(e.addresses[0].region, 'TX');
   assert.equal(e.service_areas[0].name, 'Miami, Florida');
-  assert.deepEqual(e.social.map((x) => x.platform).sort(), ['Instagram']);
+  assert.deepEqual(e.social.map((x) => x.platform).sort(), ['Instagram', 'YouTube']);
   assert.equal(e.contacts[0].normalized, '+14699427193');
   for (const s of e.social) assert.ok(html.includes(s.quote));
   const result = enrichmentFields({ task_target: { city: 'Miami', region: 'Florida' } }, e).fields;
@@ -117,6 +117,7 @@ test('官网联系页与 About 页优先于重复商品分页，保留主目录�
       '/pages/contact-us',
     ],
     ['https://shade-dealer.example.org', '/shop', '/company/about', '/contact'],
+    ['https://windows.example.org', '/products', '/about-us', '/contact_pvc/'],
   ]) {
     const links = [
       catalog,
@@ -134,4 +135,37 @@ test('官网联系页与 About 页优先于重复商品分页，保留主目录�
       ['/', catalog, contact, about, catalog + '?page=2'].map((path) => root + path),
     );
   }
+});
+
+test('官网渠道保留同平台多个账号，跨页归一化，分享按钮和视频不入档', () => {
+  const urls = [
+    'https://www.youtube.com/@North',
+    'https://www.youtube.com/channel/UC123',
+    'https://api.whatsapp.com/send?phone=6596218188&text=hello',
+    'https://nz.pinterest.com/north/pins/',
+    'https://www.tiktok.com/@north',
+  ];
+  const anchors = (list) => list.map((link) => '<a href="' + link + '">link</a>').join('');
+  const pages = [
+    {
+      url,
+      content: anchors([
+        ...urls,
+        'https://www.youtube.com/watch?v=1',
+        'https://www.facebook.com/sharer.php?u=x',
+      ]),
+    },
+    { url: new URL('/contact', url).href, content: anchors(['https://wa.me/6596218188']) },
+  ];
+  const evidence = combineWebsiteEvidence(pages);
+  const saved = enrichmentFields({}, evidence);
+  const doc = mapFeishuRecord({
+    record_id: 'north',
+    fields: { ...saved.fields, 画像JSON: JSON.stringify(saved.profile) },
+  });
+  assert.deepEqual(
+    doc.social.map((s) => s.url),
+    [urls[0], urls[1], 'https://wa.me/6596218188', 'https://www.pinterest.com/north', urls[4]],
+  );
+  assert.equal(doc.social[2].source_url, pages[1].url);
 });

@@ -106,8 +106,13 @@ export function ContactPanel({
     }
   };
   const presentation = buildContactPresentation(lead);
+  const otherChannels = presentation.evidenceGroups.filter(
+    (group) =>
+      group.label === '传真' ||
+      (['业务联系表单', '官网咨询入口'].includes(group.label) && webUrl(group.value)),
+  );
   const hasSecondary =
-    (!editing && lead.contact) || lead.address || lead.serviceAreas || presentation.social.length;
+    (!editing && lead.contact) || lead.address || lead.serviceAreas || otherChannels.length;
   return (
     <section className="contact-panel" aria-label="联系方式">
       <div className="contact-panel-toolbar">
@@ -223,28 +228,10 @@ export function ContactPanel({
           ))}
         </div>
       )}
-      {Boolean(hasSecondary) && (
-        <section className="contact-secondary" aria-label="其他联系资料">
-          <h3>其他联系资料</h3>
+      {presentation.social.length > 0 && (
+        <section className="contact-secondary" aria-label="社交账号">
+          <h3>社交账号</h3>
           <dl className="contact-secondary-fields">
-            {!editing && lead.contact && (
-              <div>
-                <dt>联系人</dt>
-                <dd>{lead.contact}</dd>
-              </div>
-            )}
-            {lead.address && (
-              <div>
-                <dt>企业地址</dt>
-                <dd>{lead.address}</dd>
-              </div>
-            )}
-            {lead.serviceAreas && (
-              <div>
-                <dt>服务地区</dt>
-                <dd>{lead.serviceAreas}</dd>
-              </div>
-            )}
             {presentation.social.map((social) => (
               <div key={social.platform + social.url}>
                 <dt>{social.platform}</dt>
@@ -259,6 +246,45 @@ export function ContactPanel({
                 </dd>
               </div>
             ))}
+          </dl>
+        </section>
+      )}
+      {Boolean(hasSecondary) && (
+        <section className="contact-secondary" aria-label="其他联系资料">
+          <h3>其他联系资料</h3>
+          <dl className="contact-secondary-fields">
+            {!editing && lead.contact && (
+              <div>
+                <dt>联系人</dt>
+                <dd>{lead.contact}</dd>
+              </div>
+            )}
+            {otherChannels.map((group) => (
+              <div key={group.id}>
+                <dt>{group.label}</dt>
+                <dd>
+                  {group.label === '传真' ? (
+                    group.value
+                  ) : (
+                    <a href={webUrl(group.value)} target="_blank" rel="noopener noreferrer">
+                      {group.value} <ArrowUpRight size={12} />
+                    </a>
+                  )}
+                </dd>
+              </div>
+            ))}
+            {lead.address && (
+              <div>
+                <dt>企业地址</dt>
+                <dd>{lead.address}</dd>
+              </div>
+            )}
+            {lead.serviceAreas && (
+              <div>
+                <dt>服务地区</dt>
+                <dd>{lead.serviceAreas}</dd>
+              </div>
+            )}
           </dl>
         </section>
       )}

@@ -54,6 +54,7 @@ import { readPublicHtml, websiteRedirectUrl, websiteUrl } from './branding.mjs';
 import {
   planWebsitePages,
   combineWebsiteEvidence,
+  mergeWebsiteSocial,
   websitePagePriority,
   websiteRegionPath,
   websiteScope,
@@ -495,6 +496,7 @@ export class NativeAcquisition {
       ...data,
       leads: data.leads.map((lead) => {
         lead = applyContactCorrections(lead, this.store.contactCorrections(lead.id));
+        const websiteEvidence = this.store.researchContactEvidence?.(lead.id, lead.website);
         const currentEmails = new Set(
           String(lead.email || '')
             .split(/[\s,;，；、]+/u)
@@ -503,10 +505,7 @@ export class NativeAcquisition {
         );
         const contactEvidence = [
           ...new Map(
-            [
-              ...(lead.contactEvidence || []),
-              ...(this.store.researchEmailEvidence?.(lead.id, lead.website) || []),
-            ]
+            [...(lead.contactEvidence || []), ...(websiteEvidence?.contacts || [])]
               .filter(
                 (contact) =>
                   contact.kind !== 'email' ||
@@ -521,6 +520,7 @@ export class NativeAcquisition {
         lead = {
           ...lead,
           contactEvidence,
+          social: mergeWebsiteSocial(lead.social, websiteEvidence?.social),
           companyIdentity: this.store.companyIdentity(lead.id, lead.website, lead.name),
         };
         const stored = lead.assessment?.id
@@ -2390,6 +2390,23 @@ export class NativeAcquisition {
         企业官网: item.source_url,
         最近研究时间: Date.now(),
       };
+      if (this.feishu.localFirst && !item.phone_only && page.website_metadata.social?.length) {
+        try {
+          const profile = JSON.parse(fieldText(old?.fields?.['画像JSON']) || '{}');
+          if (profile && typeof profile === 'object' && !Array.isArray(profile)) {
+            const social = mergeWebsiteSocial(
+              profile.website_metadata?.social,
+              page.website_metadata.social,
+            );
+            raw['画像JSON'] = JSON.stringify({
+              ...profile,
+              website_metadata: { ...profile.website_metadata, social },
+            });
+          }
+        } catch {
+          // Keep a malformed legacy profile intact. The operation retains its website evidence.
+        }
+      }
       if (old) {
         raw = mergeResearchFields(old.fields, raw);
         const corrections = this.store.contactCorrections(old.record_id);

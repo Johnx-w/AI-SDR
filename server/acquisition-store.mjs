@@ -565,12 +565,14 @@ export class AcquisitionStore {
       .get(this.scope, recordId);
     return row ? JSON.parse(row.data) : {};
   }
-  researchEmailEvidence(recordId, website) {
+  researchContactEvidence(recordId, website) {
     const domain = domainKey(website);
-    if (!recordId || !domain) return [];
+    if (!recordId || !domain) return { contacts: [], social: [] };
     const operation = this.db
       .prepare(
-        `SELECT data FROM acquisition_operations
+        `SELECT json_extract(data,'$.source_url') AS source_url,
+           json_extract(data,'$.evidence.contacts') AS contacts,
+           json_extract(data,'$.evidence.social') AS social FROM acquisition_operations
          WHERE json_extract(data,'$.scope')=?
            AND json_extract(data,'$.recordId')=?
            AND json_extract(data,'$.state')='completed'
@@ -578,20 +580,27 @@ export class AcquisitionStore {
            json_extract(data,'$.updatedAt'),json_extract(data,'$.createdAt'),'') DESC,id DESC`,
       )
       .all(this.scope, recordId)
-      .map((row) => JSON.parse(row.data))
       .find((item) => domainKey(item.source_url) === domain);
     // The latest completed matching operation is authoritative. Missing evidence
     // must stay missing; do not resurrect contacts from an older research pass.
-    return (Array.isArray(operation?.evidence?.contacts) ? operation.evidence.contacts : []).filter(
-      (contact) =>
-        contact?.kind === 'email' &&
-        typeof contact.value === 'string' &&
-        typeof contact.source_url === 'string' &&
-        typeof contact.quote === 'string' &&
-        contact.value.trim() &&
-        contact.source_url.trim() &&
-        contact.quote.trim(),
-    );
+    const contacts = JSON.parse(operation?.contacts || '[]');
+    const social = JSON.parse(operation?.social || '[]');
+    return {
+      social: Array.isArray(social)
+        ? social.filter((s) => s?.platform && s.url && domainKey(s.source_url) === domain)
+        : [],
+      contacts: (Array.isArray(contacts) ? contacts : []).filter(
+        (contact) =>
+          ['email', 'phone', 'form', 'fax', 'enquiry_page'].includes(contact?.kind) &&
+          domainKey(contact.source_url) === domain &&
+          typeof contact.value === 'string' &&
+          typeof contact.source_url === 'string' &&
+          typeof contact.quote === 'string' &&
+          contact.value.trim() &&
+          contact.source_url.trim() &&
+          contact.quote.trim(),
+      ),
+    };
   }
   saveContactCorrections(recordId, corrections) {
     this.db

@@ -407,3 +407,33 @@ test('空数据库启动、查看及手动推送均不导入飞书独有客户',
     await server.close();
   }
 });
+
+test('删除只作用于指定客户；重复删除、列表、导出和详情一致', async () => {
+  const server = await open(
+    {
+      env,
+      fetchImpl: async () => {
+        throw Error('offline');
+      },
+    },
+    [record('one', 'First'), record('two', 'Second')],
+  );
+  try {
+    const remove = (id) => fetch(server.base + '/' + id, { method: 'DELETE' });
+    assert.equal((await remove('missing')).status, 404);
+    for (const id of ['one', 'one']) {
+      assert.equal((await remove(id)).status, 200);
+      for (const suffix of ['/list', ''])
+        assert.deepEqual(
+          (await (await fetch(server.base + suffix)).json()).leads.map((s) => s.id),
+          ['two'],
+        );
+      assert.equal((await fetch(server.base + '/one?local=1')).status, 404);
+      assert.equal((await fetch(server.base + '/two?local=1')).status, 200);
+    }
+    assert.equal((await remove('two')).status, 200);
+    assert.equal((await (await fetch(server.base + '/list')).json()).total, 0);
+  } finally {
+    await server.close();
+  }
+});

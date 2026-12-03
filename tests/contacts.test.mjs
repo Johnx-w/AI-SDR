@@ -88,3 +88,13 @@ test('飞书字段为空时读取已有画像联系证据；原始字段保留',
   assert.equal(lead.email, 'sales@shadeboys.com');
   assert.equal(lead.fields['电话'], undefined);
 });
+
+test('联系页转成 Markdown 后，修复同站且与显示号码一致的电话链接', () => {
+  const sourceUrl = 'https://company.example.org/contact/';
+  const contacts = extractContacts({
+    sourceUrl,
+    country: 'Poland',
+    content: 'Tel. [608 678 944](https://company.example.org/contact/tel:+48608678944)',
+  });
+  assert.equal(contacts.find((c) => c.kind === 'phone')?.normalized, '+48608678944');
+});

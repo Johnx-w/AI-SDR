@@ -9,6 +9,7 @@ import {
   ChevronRight,
   RefreshCw,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { PageHeading } from '../components/PageHeading';
 import { useWorkspace } from '../app/WorkspaceProvider';
@@ -85,6 +86,9 @@ export function LeadLibrary({
   const [detailError, setDetailError] = useState('');
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [, setCacheVersion] = useState(0);
+  const [deleteTarget, setDeleteTarget] = useState<Prospect | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [exporting, setExporting] = useState(false);
   const [query, setQuery] = useState(params.get('q') || '');
   const [market, setMarket] = useState('');
@@ -213,6 +217,22 @@ export function LeadLibrary({
   };
   const warmDossier = (id: string) => void leadLibrary.detail(id, true).catch(() => {});
   const close = () => setParams({ dataset: 'real' });
+  const remove = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await leadLibrary.remove(deleteTarget.id);
+      setDeleteTarget(null);
+      close();
+      notify('已从客户库删除 ' + deleteTarget.name);
+      await load();
+    } catch (error) {
+      setDeleteError((error as Error).message);
+    } finally {
+      setDeleting(false);
+    }
+  };
   const download = async () => {
     setExporting(true);
     try {
@@ -608,6 +628,16 @@ export function LeadLibrary({
                         ))}
                     </p>
                   </div>
+                  <button
+                    className="btn secondary prospect-remove"
+                    onClick={() => {
+                      setDeleteError('');
+                      setDeleteTarget(viewed);
+                    }}
+                  >
+                    <Trash2 size={15} />
+                    删除客户
+                  </button>
                 </div>
                 {supplement ? (
                   <SupplementPanel<Prospect>
@@ -694,6 +724,35 @@ export function LeadLibrary({
                 )}
               </>
             )}
+          </div>
+        </Modal>
+      )}
+      {deleteTarget && (
+        <Modal
+          title="删除客户"
+          onClose={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+        >
+          <div className="modal-body customer-delete-confirmation">
+            <p>从客户库删除「{deleteTarget.name}」？已有沟通记录和飞书记录将保留。</p>
+            {deleteError && (
+              <p className="contact-edit-error" role="alert">
+                {deleteError}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button
+                className="btn secondary"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+              >
+                取消
+              </button>
+              <button className="btn danger" disabled={deleting} onClick={() => void remove()}>
+                {deleting ? '正在删除…' : '确认删除'}
+              </button>
+            </div>
           </div>
         </Modal>
       )}

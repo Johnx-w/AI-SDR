@@ -1000,6 +1000,8 @@ export function createApp({
               : async () => provider.decorateLeads(await loadLeads()),
           );
         const leadRoute = url.pathname.match(/^\/api\/v1\/leads\/real\/([\w-]{1,100})$/);
+        if (leadRoute && request.method === 'DELETE')
+          return json(response, 200, library().remove(leadRoute[1]));
         if (leadRoute && request.method === 'GET')
           return await leadJson(response, 'detail', async () => {
             if (url.searchParams.has('local')) return localDossier(leadRoute[1]);
