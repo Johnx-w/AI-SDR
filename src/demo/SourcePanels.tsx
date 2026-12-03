@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Globe2, Ship, Store, BookOpen, Layers, ChevronRight, History } from 'lucide-react';
+import { ChevronRight, History } from 'lucide-react';
 import { PageHeading } from '../components/PageHeading';
-import { DirectoryImport } from './DirectoryImport';
+import { AcquisitionSources, type PickerProps } from '../components/AcquisitionSources';
 import {
   labels,
   queryCustoms,
@@ -13,25 +13,19 @@ import {
   type Entry,
 } from './sourceModel';
 import { statusLabels, useCustomsConnection } from './customsConnection';
-import './sources.css';
-const icons = { web: Globe2, customs: Ship, fair: Store, directory: BookOpen };
-function Customs({
-  settingsState,
+import '../components/acquisition-sources.css';
+function CustomsPreview({
   config,
-  update,
   country,
   products,
+  ready,
 }: {
-  settingsState: object;
   config: Config;
-  update: (v: Config) => void;
   country: string;
   products: string[];
+  ready: boolean;
 }) {
-  const connection = useCustomsConnection();
-  const ready = connection?.status === 'connected';
   const q = config.query;
-  const patch = (p: Partial<Config['query']>) => update({ ...config, query: { ...q, ...p } });
   const [res, setRes] = useState<Entry[]>([]),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(false),
@@ -67,45 +61,7 @@ function Customs({
     };
   }, [q, country, productKey, attempt, ready]);
   return (
-    <section className="src-sub">
-      <h3>
-        <Ship size={16} />
-        海关查询
-      </h3>
-      <div className="customs-status">
-        <span>{connection ? statusLabels[connection.status] : '未配置海关连接'}</span>
-        <Link className="btn secondary" to="/settings?tab=customs" state={settingsState}>
-          {ready ? '管理海关连接' : '配置海关连接'}
-        </Link>
-      </div>
-      <div className="src-segments">
-        {(['product', 'exporter'] as const).map((m) => (
-          <button
-            type="button"
-            key={m}
-            aria-pressed={q.mode === m}
-            onClick={() => {
-              if (q.mode !== m) patch({ mode: m, term: '' });
-            }}
-          >
-            {m === 'product' ? '按产品查' : '按出口商查'}
-          </button>
-        ))}
-      </div>
-      <div className="src-fields">
-        <label>
-          {q.mode === 'product' ? '货品关键词' : '出口商名称'}
-          <input value={q.term} onChange={(e) => patch({ term: e.target.value })} />
-        </label>
-        <label>
-          起始日期
-          <input type="date" value={q.start} onChange={(e) => patch({ start: e.target.value })} />
-        </label>
-        <label>
-          结束日期
-          <input type="date" value={q.end} onChange={(e) => patch({ end: e.target.value })} />
-        </label>
-      </div>
+    <>
       {!ready ? (
         <p>连接测试通过后即可查询提单。</p>
       ) : loading ? (
@@ -129,79 +85,35 @@ function Customs({
       ) : (
         <p>没有匹配的提单，可调整货品、出口商、国家或日期。</p>
       )}
-    </section>
+    </>
   );
 }
-export function SourceOptions({
-  settingsState,
-  config,
-  update,
-  country,
-  products,
-  pending,
-  onCustomsConnectionChange,
-}: {
-  config: Config;
-  update: (v: Config) => void;
-  country: string;
-  products: string[];
-  settingsState: object;
-  onCustomsConnectionChange: (connected: boolean) => void;
-  pending: (s: Source, b: boolean) => void;
-}) {
-  const connected = useCustomsConnection()?.status === 'connected';
-  useEffect(() => onCustomsConnectionChange(connected), [connected, onCustomsConnectionChange]);
+export function DemoSourceOptions(
+  props: PickerProps & {
+    country: string;
+    products: string[];
+    onCustomsConnectionChange: (connected: boolean) => void;
+  },
+) {
+  const connection = useCustomsConnection();
+  const ready = connection?.status === 'connected';
+  const { onCustomsConnectionChange } = props;
+  useEffect(() => onCustomsConnectionChange(ready), [ready, onCustomsConnectionChange]);
   return (
-    <section className="panel acq-config-section src-box">
-      <header>
-        <span className="acq-step-number">
-          <Layers size={18} />
-        </span>
-        <div>
-          <h2>获客来源</h2>
-          <p>可多选，结果合并至同一份客户名单</p>
-        </div>
-      </header>
-      <div className="src-options">
-        {(Object.keys(labels) as Source[]).map((s) => {
-          const Icon = icons[s],
-            checked = config.sources.includes(s);
-          return (
-            <label key={s} className={checked ? 'selected' : ''}>
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={() => {
-                  pending(s, false);
-                  update({
-                    ...config,
-                    sources: checked
-                      ? config.sources.filter((v) => v !== s)
-                      : [...config.sources, s],
-                  });
-                }}
-              />
-              <Icon size={16} />
-              {labels[s]}
-            </label>
-          );
-        })}
-      </div>
-      {config.sources.includes('customs') && (
-        <Customs {...{ config, update, country, products, settingsState }} />
-      )}
-      {(['fair', 'directory'] as const)
-        .filter((s) => config.sources.includes(s))
-        .map((s) => (
-          <DirectoryImport
-            key={s}
-            source={s}
-            entries={config[s]}
-            onChange={(rows) => update({ ...config, [s]: rows })}
-            onPending={(b) => pending(s, b)}
-          />
-        ))}
-    </section>
+    <AcquisitionSources
+      {...props}
+      connected={ready}
+      connectionStatus={connection ? statusLabels[connection.status] : '未配置海关连接'}
+      customsPreview={
+        <CustomsPreview
+          config={props.config}
+          country={props.country}
+          products={props.products}
+          ready={ready}
+        />
+      }
+      canImport
+    />
   );
 }
 export function SourceResults() {
