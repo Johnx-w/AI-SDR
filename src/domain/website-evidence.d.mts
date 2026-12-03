@@ -22,3 +22,4 @@ export function groupWebsiteEvidence(
   facts?: WebsiteEvidenceInput[] | null,
   identityEvidence?: WebsiteEvidenceInput[] | null,
 ): WebsiteEvidenceGroup[];
+export function translatedProduct(value: string): string;

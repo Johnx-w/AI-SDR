@@ -665,8 +665,8 @@ export function LeadLibrary({
                     )}
                     {tab === '官网证据' && (
                       <WebsiteEvidencePanel
-                        facts={viewed.facts}
-                        identityEvidence={viewed.companyIdentity?.evidence}
+                        cards={viewed.websiteProductEvidence}
+                        loading={!viewed.contactResponsibilitiesLoaded && !detailError}
                       />
                     )}
                     {tab === '联系方式' &&

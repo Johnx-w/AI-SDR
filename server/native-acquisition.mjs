@@ -68,6 +68,7 @@ import {
 } from './research-pages.mjs';
 import { collectScraplingPage } from './scrapling-collector.mjs';
 import { assignContactResponsibilities } from './contact-responsibilities.mjs';
+import { buildProductWebsiteEvidence } from './product-website-evidence.mjs';
 import { createAnySearchEvidenceReader } from './anysearch-evidence.mjs';
 import {
   commercialArchiveLink,
@@ -528,6 +529,14 @@ export class NativeAcquisition {
           contactEvidence,
           social: mergeWebsiteSocial(lead.social, websiteEvidence?.social),
           companyIdentity: this.store.companyIdentity(lead.id, lead.website, lead.name),
+          ...(withResponsibilities
+            ? {
+                websiteProductEvidence: buildProductWebsiteEvidence(
+                  lead,
+                  websiteEvidence?.snapshots,
+                ),
+              }
+            : {}),
         };
         const stored = lead.assessment?.id
           ? this.assessments.summary(lead.assessment.id)

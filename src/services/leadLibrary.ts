@@ -64,6 +64,12 @@ export interface Prospect {
     responsibilities?: import('../domain/contact-responsibilities.mjs').ContactResponsibility[];
   }[];
   contactResponsibilitiesLoaded?: boolean;
+  websiteProductEvidence?: {
+    summary: string;
+    sourceUrl: string;
+    quotes: string[];
+    images: { url: string; caption: string; sourceUrl: string }[];
+  }[];
   createdAt?: number | null;
   updatedAt: string | number | null;
   fields: Record<string, string>;

@@ -598,7 +598,8 @@ export class AcquisitionStore {
         contact.source_url.trim() &&
         contact.quote.trim(),
     );
-    if (withResponsibilities && operation && !operation.scanned && contacts.length) {
+    let snapshots;
+    if (withResponsibilities && operation) {
       const attempts = (this.get(operation.id)?.collection_attempts || []).filter(
         (attempt) =>
           attempt.status === 'ok' &&
@@ -606,7 +607,7 @@ export class AcquisitionStore {
           domainKey(attempt.final_url) === domain &&
           attempt.snapshot_id,
       );
-      const pages = [...new Set(attempts.map(({ snapshot_id }) => snapshot_id))]
+      snapshots = [...new Set(attempts.map(({ snapshot_id }) => snapshot_id))]
         .slice(0, 12)
         .flatMap((id) => {
           const snapshot = this.snapshotById(id, { verify: true });
@@ -614,7 +615,8 @@ export class AcquisitionStore {
             ? [{ url: snapshot.final_url, content: snapshot.raw_content || snapshot.content }]
             : [];
         });
-      contacts = assignContactResponsibilities(contacts, pages, country);
+      if (!operation.scanned && contacts.length)
+        contacts = assignContactResponsibilities(contacts, snapshots, country);
     }
     const social = JSON.parse(operation?.social || '[]');
     return {
@@ -622,6 +624,7 @@ export class AcquisitionStore {
         ? social.filter((s) => s?.platform && s.url && domainKey(s.source_url) === domain)
         : [],
       contacts,
+      ...(snapshots ? { snapshots } : {}),
     };
   }
   saveContactCorrections(recordId, corrections) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { LeadLibrary } from '../server/lead-library.mjs';
+import { buildProductWebsiteEvidence } from '../server/product-website-evidence.mjs';
 import { createModuleLoader } from './helpers/modules.mjs';
 
 const lead = {
@@ -304,12 +305,13 @@ test('档案按页签展示企业资料、官网原文、联系方式与归档�
       { field: 'audience', value: 'C', quote: 'We supply blinds to homeowners.' },
       {
         field: 'products',
-        value: 'roller blind fabric',
-        quote: 'We stock woven material for roller blinds.',
+        value: 'Roller Blinds',
+        quote: 'We stock Roller Blinds.',
         source_url: 'https://acme.example.org/catalog/',
       },
     ],
   };
+  customer.websiteProductEvidence = buildProductWebsiteEvidence(customer);
   const dossier = (tab) => renderLibrary(tab, [customer]).split('<div class="prospect-title">')[1];
   for (const tab of ['客户画像', '官网证据', '联系方式', '原始字段']) {
     const title = dossier(tab).split('<div class="detail-tabs">')[0];
@@ -318,7 +320,7 @@ test('档案按页签展示企业资料、官网原文、联系方式与归档�
   }
   assert.match(dossier('客户画像'), /个人客户.*our-company\/.*美国.*12 Example Street.*West Coast/);
   assert.doesNotMatch(dossier('客户画像'), /facebook\.com|sales@acme/);
-  assert.match(dossier('官网证据'), /catalog\/.*We stock woven material/);
+  assert.match(dossier('官网证据'), /官网列出卷帘.*catalog\/.*查看原文.*Roller Blinds/);
   assert.doesNotMatch(
     dossier('官网证据'),
     /12 Example Street|West Coast|服务客群|roller blind fabric|facebook\.com/,

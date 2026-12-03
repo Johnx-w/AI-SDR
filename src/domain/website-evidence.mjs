@@ -120,11 +120,22 @@ const productTranslations = [
   [/^zip[- ]?track screens?$/i, 'Zip Track 纱网系统'],
   [/^(?:outdoor )?zip screens?(?: outdoor blinds)?$/i, '户外防风帘'],
   [/^(?:roller blinds?|roller shades?)$/i, '卷帘'],
+  [/^zipscreen(?:®)?(?: outdoor)? blinds?(?:®)?$/i, 'Zipscreen 户外防风帘'],
+  [/^ziptrak(?:®)? external blinds?$/i, 'Ziptrak 户外遮阳帘'],
+  [/^automatic awnings?$/i, '自动遮阳篷'],
+  [/^straight drop blinds?$/i, '直落帘'],
+  [/^fixed guide awnings?$/i, '固定导轨遮阳篷'],
+  [/^wire guide blinds?$/i, '钢丝导轨遮阳帘'],
+  [/^pivot arm awnings?$/i, '支臂遮阳篷'],
+  [/^commercial blinds?$/i, '商用遮阳帘'],
+  [/^external awnings?\s*&\s*sunblinds?$/i, '户外遮阳篷与遮阳帘'],
+  [/^custom[- ]made curtains?$/i, '定制布艺帘'],
+  [/^tracks and rods$/i, '窗帘轨道和窗帘杆'],
   [/^outdoor awnings?$/i, '户外遮阳篷'],
   [/^folding arm awnings?$/i, '曲臂遮阳篷'],
   [/^plantation shutters?$/i, '种植园百叶窗'],
   [/^roller shutters?$/i, '卷式百叶窗'],
-  [/^venetian blinds?$/i, '威尼斯百叶帘'],
+  [/^ven(?:et|it)ian blinds?$/i, '威尼斯百叶帘'],
   [/^roman (?:blinds?|shades?)$/i, '罗马帘'],
   [/^(?:cellular|honeycomb) (?:blinds?|shades?)$/i, '蜂巢帘'],
   [/^vertical (?:blinds?|shades?)$/i, '垂直帘'],
@@ -193,7 +204,7 @@ function brief(value, limit = 100) {
   const text = value.replace(/\s+/g, ' ').trim();
   return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
 }
-function translatedProduct(value) {
+export function translatedProduct(value) {
   const text = value.trim().replace(/\s*(?:产品线|product line)$/i, '');
   return productTranslations.find(([pattern]) => pattern.test(text))?.[1] || text;
 }

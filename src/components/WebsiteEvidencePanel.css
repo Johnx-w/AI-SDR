@@ -38,3 +38,37 @@
   line-height: 1.65;
   white-space: pre-wrap;
 }
+.website-evidence-images {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.website-evidence-images figure {
+  margin: 0;
+}
+.website-evidence-images a {
+  display: block;
+}
+.website-evidence-images img {
+  display: block;
+  width: 100%;
+  height: clamp(105px, 20vw, 200px);
+  object-fit: contain;
+  background: var(--color-surface-muted);
+  border-radius: 8px;
+}
+.website-evidence-images figcaption {
+  margin-top: 4px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.website-evidence-page summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--color-primary-text);
+  font-size: 12px;
+  padding: 8px 0;
+}
+.website-evidence-page blockquote + blockquote {
+  margin-top: 6px;
+}
