@@ -82,7 +82,7 @@ export function normalizePhoneLines(values, country = '', preserveUnparsed = fal
   return [...unique.values()].join('\n');
 }
 
-export function selectBusinessPhones(contacts, country = '', sourceUrl = '') {
+export function selectBusinessPhones(contacts, country = '', sourceUrl = '', allPublished = false) {
   const key = (url) =>
     String(url || '')
       .replace(/^https?:\/\/(?:www\.)?/i, '')
@@ -107,6 +107,7 @@ export function selectBusinessPhones(contacts, country = '', sourceUrl = '') {
       unique.set(parsed.normalized, { ...contact, ...parsed, ownPage, priority });
   }
   const ranked = [...unique.values()].sort((a, b) => b.priority - a.priority);
+  if (allPublished) return ranked.map(({ ownPage, priority, ...contact }) => contact);
   const local = ranked.filter((c) => c.ownPage);
   // A location/product page identifies the relevant contact. Supplemental pages
   // may contribute the company switchboard, rather than every branch number.

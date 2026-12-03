@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   combineWebsiteEvidence,
   enrichmentFields,
+  planWebsiteContactPages,
   planWebsitePages,
   extractWebsiteMetadata,
 } from '../server/website-metadata.mjs';
@@ -106,6 +107,36 @@ test('限制站内补全范围，拒绝私有域名与跨站联系页', () => {
     ['https://vtrackscreens.com/', 'https://vtrackscreens.com/contact/'],
   );
   assert.deepEqual(planWebsitePages('https://127.0.0.1/'), []);
+});
+
+test('联系方式从页脚优先发现，跳过跨站和畸形链接', () => {
+  const root = 'https://windows.example.org/';
+  const html = [
+    '<a href="/contact/">Contact</a>',
+    '<a href="/blog/">Blog</a>',
+    '<a href="/contact/&quot;&quot;">Contact</a>',
+    '<a href="">Contact</a>',
+    '<a href="https://other.example.org/showrooms/">Showrooms</a>',
+    '<a href="https://instagram.com/windowshop">Instagram</a>',
+    '<footer><a href="/showrooms/">Visit us</a>',
+    '<a href="/contact/">Contact</a>',
+    '<a href="https://instagram.com/windowshop">Our Instagram</a></footer>',
+  ].join('');
+  assert.deepEqual(planWebsiteContactPages(root, html), [root + 'showrooms/', root + 'contact/']);
+  const accounts = extractWebsiteMetadata({ content: html, sourceUrl: root }).social;
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0].method, 'footer_link');
+});
+
+test('全部窗饰业务跟进官网自身的窗饰子目录，略过同级无关产品', () => {
+  const root = 'https://windows.example.org/';
+  const plan = planWebsitePages(
+    root,
+    '<a href="/collections">Catalog</a><a href="/collections/hose">Hoses</a>' +
+      '<a href="/collections/company-blinds">Company Blinds</a>',
+    { includeProducts: true, target: { product_scope: 'all' }, matchedPages: new Set() },
+  );
+  assert.deepEqual(plan, [root, root + 'collections/company-blinds', root + 'collections']);
 });
 
 test('官网联系页与 About 页优先于重复商品分页，保留主目录与站内约束', () => {

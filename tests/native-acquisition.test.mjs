@@ -16,6 +16,7 @@ import { AcquisitionStore } from '../server/acquisition-store.mjs';
 import { FeishuClient } from '../server/feishu-direct.mjs';
 import { BatchJobs } from '../server/batch-jobs.mjs';
 import { createApp } from '../server/app.mjs';
+import { websiteAdmissionVersion } from '../server/customer-eligibility.mjs';
 import { mapFeishuRecord } from '../server/feishu.mjs';
 import { collectScraplingPage } from '../server/scrapling-collector.mjs';
 import { withApp } from './helpers/http.mjs';
@@ -3441,6 +3442,69 @@ test('精简后的中部经营证据贯通研究、初评、模拟写入及读�
   }
 });
 
+test('门店页补足邮箱和所有公开电话，同页不重复读取且不进入模型', async () => {
+  const f = fixture({
+    pageText:
+      '<p>' +
+      sourceText +
+      '</p><footer><a href="/showrooms/">Showrooms</a>' +
+      '<a href="/showrooms/?utm_source=footer">Locations</a>' +
+      '<a href="https://www.instagram.com/acmescreens">Instagram</a></footer>',
+    modelOverrides: { actual_country: policyFact('United States', sourceText) },
+  });
+  const svc = f.make({ admissionVersion: websiteAdmissionVersion });
+  const reads = [];
+  svc.readPage = async (url) => {
+    reads.push(url.href);
+    if (url.pathname !== '/showrooms/') return f.readPage(url);
+    return {
+      html:
+        '<h2>Unique showroom marker</h2><a href="mailto:store@acme.example.org">Store</a>' +
+        ['2025550111', '2025550122', '2025550133', '2025550144']
+          .map((phone) => `<a href="tel:+1${phone}">+1 ${phone}</a>`)
+          .join(''),
+    };
+  };
+  try {
+    const operationId = 'published-showroom-contacts';
+    const result = await svc.research(input, { source_url: site, operation_id: operationId });
+    assert.equal(result.新增, 1);
+    const saved = f.records[0].fields;
+    assert.deepEqual(saved.邮箱.split('\n'), ['sales@acme.example.org', 'store@acme.example.org']);
+    assert.deepEqual(saved.电话.split('\n'), [
+      '+1 2025550111',
+      '+1 2025550122',
+      '+1 2025550133',
+      '+1 2025550144',
+    ]);
+    assert.deepEqual(reads, [site, site + 'contact', site + 'showrooms/']);
+    const model = f.calls.filter((call) => call.url.endsWith('/responses'));
+    assert.equal(model.length, 2);
+    assert.doesNotMatch(JSON.stringify(model), /Unique showroom marker|store@acme/);
+    const op = svc.store.get(operationId);
+    assert.ok(op.evidence.checked_urls.includes(site + 'showrooms/'));
+    assert.ok(!op.checked_urls.includes(site + 'showrooms/'));
+    const restored = await svc.collect(site, {
+      unified: true,
+      op,
+      operationId,
+      restoring: true,
+      previousAttempts: op.collection_attempts,
+    });
+    assert.ok(
+      restored.collection_attempts.every((attempt) => attempt.reason !== 'contact_supplement'),
+    );
+    assert.ok(
+      (await restored.collectContacts('United States')).contacts.some(
+        ({ value }) => value === 'store@acme.example.org',
+      ),
+    );
+    assert.deepEqual(reads, [site, site + 'contact', site + 'showrooms/']);
+  } finally {
+    svc.close();
+  }
+});
+
 for (const [product_scope, country] of [
   ['all', 'United States'],
   ['specific', 'United States'],
@@ -4858,8 +4922,16 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
       [restrepoRow, restrepo],
       [studioRow, brook],
     ]) {
-      const nodePages = row.collection_attempts.filter(({ method }) => method === 'node');
+      const nodePages = row.collection_attempts.filter(
+        ({ method, reason }) => method === 'node' && reason !== 'contact_supplement',
+      );
       assert.equal(new Set(nodePages.map(({ final_url }) => final_url)).size, 5);
+      assert.deepEqual(
+        row.collection_attempts
+          .filter(({ reason }) => reason === 'contact_supplement')
+          .map(({ requested_url }) => requested_url),
+        row === studioRow ? [studio + '/contact/team'] : [],
+      );
       const { lead } = await (await fetch(api + '/leads/real/' + row.record_id)).json();
       assert.equal(lead.name, scenario.name);
       assert.equal(lead.companyIdentity.legal_name, scenario.name);

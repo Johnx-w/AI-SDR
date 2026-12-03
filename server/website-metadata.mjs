@@ -2,13 +2,24 @@ import { countryFor } from '../src/domain/country-catalog.ts';
 import { extractContacts } from './contact-extractor.mjs';
 import { normalizePhoneLines } from './phone-format.mjs';
 import { productsRelevant } from './relevance.mjs';
+
+const withoutHiddenLinks = (html) =>
+  html.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+const linksIn = (html) =>
+  html.matchAll(
+    /<a\b[^>]*?\s+href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))[^>]*>([\s\S]*?)<\/a>/gi,
+  );
+const footersIn = (html) =>
+  [...html.matchAll(/<footer\b[^>]*>[\s\S]*?<\/footer>/gi)].map(([part]) => part).join('\n');
 export function mergeWebsiteSocial(...groups) {
   const accounts = new Map();
   for (const group of groups) {
     if (!Array.isArray(group)) continue;
     for (const account of group) {
-      if (account?.platform && account.url)
-        accounts.set(JSON.stringify([account.platform, account.url]), account);
+      if (account?.platform && account.url) {
+        const key = JSON.stringify([account.platform, account.url]);
+        if (accounts.get(key)?.method !== 'footer_link') accounts.set(key, account);
+      }
     }
   }
   return [...accounts.values()];
@@ -214,14 +225,17 @@ export function extractWebsiteMetadata({ content, sourceUrl }) {
         status: '公开未验证',
       });
   };
-  const visibleLinks = html.replace(
-    /<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi,
-    ' ',
-  );
-  for (const m of visibleLinks.matchAll(
-    /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>[\s\S]*?<\/a>/gi,
-  ))
-    addSocial(m[1], 'website_link', m[0]);
+  const visibleLinks = withoutHiddenLinks(html);
+  const footer = footersIn(visibleLinks);
+  for (const [section, method] of [
+    [footer, 'footer_link'],
+    [visibleLinks, 'website_link'],
+  ])
+    for (const m of linksIn(section)) {
+      const href = m[1] || m[2] || m[3];
+      if (method === 'website_link' && footer.includes(m[0])) continue;
+      addSocial(href, method, m[0]);
+    }
   for (const m of visibleLinks.matchAll(/\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/gi))
     addSocial(m[1], 'markdown_link', m[0]);
   const addAddress = (address, method, quote, owner = '', mapUrl = null) => {
@@ -396,6 +410,32 @@ const aboutPage = /\/about(?:[-_]us)?(?:\.html?)?\/?$/i;
 const productDetail = /\/motorized-shad(?:es|ing)(?:\.html?)?\/?$/i;
 const productIndex =
   /\/(?:products?|collections?|shop|services?|blinds(?:-range)?|shutters|curtains|awnings)\/?$/i;
+const contactPath =
+  /(?:^|[\s/_-])(?:contacts?(?:us|o)?|kontakt|contatti|contacto|showrooms?|locations?|stores?|branches|stockists?)(?=$|[\s/_.-])/i;
+
+export function planWebsiteContactPages(sourceUrl, content) {
+  const source = websiteScope(sourceUrl);
+  if (!source) return [];
+  const html = withoutHiddenLinks(String(content || ''));
+  const candidates = new Set();
+  for (const section of [footersIn(html), html]) {
+    for (const [, quoted, single, bare, label] of linksIn(section)) {
+      const href = quoted ?? single ?? bare;
+      if (!href || /["'<>\\]|&(?:quot|apos|#(?:34|39|x22|x27));/i.test(href)) continue;
+      const next = websiteScope(href, source.url);
+      if (
+        next?.domain !== source.domain ||
+        /\/(?:wp-content|wp-includes|wp-json|policies)\/|\.(?:pdf|jpe?g|png|gif|svg|zip)$/i.test(
+          next.path,
+        )
+      )
+        continue;
+      if (contactPath.test(next.path) || contactPath.test(label.replace(/<[^>]*>/g, ' ')))
+        candidates.add(next.url);
+    }
+  }
+  return [...candidates];
+}
 
 function productIndexPath(path) {
   return path.replace(/\/page\/\d+\/?$/i, '');
@@ -457,11 +497,13 @@ export function planWebsitePages(
       .trim();
     const matchedProduct =
       includeProducts &&
-      target?.product_scope === 'specific' &&
       next?.domain === base.domain &&
       /\/(?:products?|collections?)\/[^/]/i.test(next.path) &&
       label.length <= 100 &&
-      productsRelevant([label], target) === 'matched';
+      (target?.product_scope === 'specific'
+        ? productsRelevant([label], target) === 'matched'
+        : target?.product_scope === 'all' &&
+          /(?:^|[\s/_-])(?:blinds|shutters|curtains|drapes|awnings)(?:[\s/_-]|$)/i.test(next.path));
     if (
       next &&
       next.domain === base.domain &&

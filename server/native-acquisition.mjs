@@ -26,6 +26,7 @@ import {
   discoveryUrlKey,
   identityIntegrityCode,
   subjectName,
+  verificationUrlKey,
   verifiedRegistration,
 } from './acquisition-subject.mjs';
 import { activitySources, verifyCompanyActivity } from './activity-verification.mjs';
@@ -52,6 +53,7 @@ import {
 import { calculateHandoffReadiness } from './handoff-readiness.mjs';
 import { readPublicHtml, websiteRedirectUrl, websiteUrl } from './branding.mjs';
 import {
+  planWebsiteContactPages,
   planWebsitePages,
   combineWebsiteEvidence,
   mergeWebsiteSocial,
@@ -1017,20 +1019,29 @@ export class NativeAcquisition {
     const retain = ({ content, raw_content, links, ...attempt }, reused = false) => {
       if (reused && operationId) this.store.referencePageSnapshot(operationId, attempt.snapshot_id);
       if (attempt.status === 'ok' && evidenceRegion(attempt.final_url)) {
-        addPage(
-          attempt.final_url,
-          content,
-          attempt.snapshot_id,
-          attempt.requested_url,
-          fallbackMethod(attempt.method),
-        );
-        if (raw_content && raw_content !== content)
+        if (attempt.reason === 'contact_supplement') {
           pages.push({
             url: attempt.final_url,
-            content: raw_content,
-            fromFallback: fallbackMethod(attempt.method),
+            content: raw_content || content,
+            contactOnly: true,
           });
-        if (links?.length) enqueue(attempt.final_url, links.map((url) => `[](${url})`).join('\n'));
+        } else {
+          addPage(
+            attempt.final_url,
+            content,
+            attempt.snapshot_id,
+            attempt.requested_url,
+            fallbackMethod(attempt.method),
+          );
+          if (raw_content && raw_content !== content)
+            pages.push({
+              url: attempt.final_url,
+              content: raw_content,
+              fromFallback: fallbackMethod(attempt.method),
+            });
+          if (links?.length)
+            enqueue(attempt.final_url, links.map((url) => `[](${url})`).join('\n'));
+        }
       }
       const trace = {
         ...attempt,
@@ -1060,9 +1071,10 @@ export class NativeAcquisition {
         domainKey(stored.final_url) === domain &&
         evidenceRegion(stored.final_url)
       ) {
-        visited.add(stored.requested_url);
-        retain(stored, true);
+        if (attempt.reason !== 'contact_supplement') visited.add(stored.requested_url);
+        retain({ ...stored, reason: attempt.reason }, true);
       } else collection_attempts.push(attempt);
+      if (attempt.reason === 'contact_supplement') continue;
       if (
         attempt.method === 'node' &&
         attempt.requested_url === attempt.final_url &&
@@ -1087,7 +1099,12 @@ export class NativeAcquisition {
     }
     for (const page of pinned.values()) {
       if (!validFallback(page)) continue;
-      if (page.status === 'ok' && evidenceRegion(page.final_url)) visited.add(page.requested_url);
+      if (
+        page.status === 'ok' &&
+        evidenceRegion(page.final_url) &&
+        page.reason !== 'contact_supplement'
+      )
+        visited.add(page.requested_url);
       retain(page, true);
     }
     const record = ({
@@ -1153,12 +1170,15 @@ export class NativeAcquisition {
       if (status === 'ok') visited.add(verifiedPage.requested_url);
     }
     // Discover contact/about/service links from complete HTML before limiting AI input.
-    const readPlanned = async () => {
-      while (queue.length && visited.size < 5) {
+    const readPlanned = async (supplementUrl) => {
+      const contactOnly = Boolean(supplementUrl);
+      const pending = contactOnly ? [supplementUrl] : queue;
+      const reason = contactOnly ? 'contact_supplement' : 'initial_read';
+      while (pending.length && (contactOnly || visited.size < 5)) {
         check();
-        const original = queue.shift();
+        const original = pending.shift();
         if (visited.has(original) || resolved.has(original)) continue;
-        visited.add(original);
+        if (!contactOnly) visited.add(original);
         if (blocked.has(original)) continue;
         let url = websiteUrl(original),
           content = '',
@@ -1170,23 +1190,26 @@ export class NativeAcquisition {
             .filter(
               (page) =>
                 validFallback(page) &&
+                (contactOnly || page.reason !== 'contact_supplement') &&
                 domainKey(page.final_url) === domain &&
                 evidenceRegion(page.final_url),
             );
           if (cached.length) {
-            cached.forEach((page) => retain(page, true));
+            cached.forEach((page) => retain(contactOnly ? { ...page, reason } : page, true));
             continue;
           }
         }
         if (unified && !this.store.canPersistPageBodies()) {
-          failures.add(original);
-          diskDeferred.add(original);
+          if (!contactOnly) {
+            failures.add(original);
+            diskDeferred.add(original);
+          }
           record({
             requested_url: original,
             final_url: null,
             method: 'node',
             status: 'deferred',
-            reason: 'initial_read',
+            reason,
             failure_reason: 'snapshot_capacity',
           });
           continue;
@@ -1211,8 +1234,9 @@ export class NativeAcquisition {
                     final_url: next?.href ?? null,
                     method: 'node',
                     status,
-                    reason:
-                      next && domainKey(next.href) === domain
+                    reason: contactOnly
+                      ? reason
+                      : next && domainKey(next.href) === domain
                         ? 'other_region_redirect'
                         : 'off_site_redirect',
                   });
@@ -1225,27 +1249,35 @@ export class NativeAcquisition {
               const verification =
                 response.verification_required || humanVerificationPage(response.html || '');
               if (unified && (verification || [401, 403].includes(httpStatus))) {
-                if (httpStatus === 403 && url.href === original) fallbackEligible.add(original);
+                if (!contactOnly && httpStatus === 403 && url.href === original)
+                  fallbackEligible.add(original);
                 status = 'blocked';
                 blocked.add(original);
-                failures.add(original);
+                if (!contactOnly) failures.add(original);
                 record({
                   requested_url: original,
                   final_url: url.href,
                   method: 'node',
                   status,
-                  reason: 'initial_read',
+                  reason,
                   failure_reason: verification ? 'human_verification' : 'origin_access_denied',
                   http_status: httpStatus,
                 });
-                enqueue(url.href, '');
+                if (!contactOnly) enqueue(url.href, '');
                 break;
               }
               content = response.html || '';
               status =
                 httpStatus >= 400
                   ? 'failed'
-                  : hasUsableResearchText(researchPageText(content, content.length), content)
+                  : (
+                        contactOnly
+                          ? Boolean(content.trim())
+                          : hasUsableResearchText(
+                              researchPageText(content, content.length),
+                              content,
+                            )
+                      )
                     ? 'ok'
                     : 'empty';
               break;
@@ -1253,7 +1285,7 @@ export class NativeAcquisition {
           }
           if (!unified && !addPage(url.href, content, undefined, original)) failures.add(original);
         } catch (error) {
-          failures.add(original);
+          if (!contactOnly) failures.add(original);
           if (unified && !signal?.aborted && (deadline?.aborted || error.name === 'TimeoutError'))
             status = 'timeout';
           if (unified && error.code === 'WEBSITE_NOT_PUBLIC') {
@@ -1264,7 +1296,7 @@ export class NativeAcquisition {
               final_url: url?.href ?? null,
               method: 'node',
               status,
-              reason: 'non_public_source',
+              reason: contactOnly ? reason : 'non_public_source',
             });
           }
         }
@@ -1274,15 +1306,17 @@ export class NativeAcquisition {
             final_url: url?.href ?? null,
             method: 'node',
             status,
-            reason: 'initial_read',
+            reason,
             content,
             http_status: httpStatus,
             failure_reason: status === 'timeout' ? 'page_timeout' : undefined,
           });
           if (status !== 'ok') {
-            if (status === 'timeout' && url.href === original) fallbackEligible.add(original);
-            failures.add(original);
-            enqueue(url.href, content);
+            if (!contactOnly) {
+              if (status === 'timeout' && url.href === original) fallbackEligible.add(original);
+              failures.add(original);
+              enqueue(url.href, content);
+            }
           }
         }
       }
@@ -1555,7 +1589,7 @@ export class NativeAcquisition {
       researchPages.size > 0 &&
       collection_attempts.some(({ status }) => status === 'ok') &&
       collection_attempts
-        .filter(({ status }) => status === 'ok')
+        .filter(({ status, reason }) => status === 'ok' && reason !== 'contact_supplement')
         .every(({ method }) => fallbackMethod(method));
     // Supplement failed or dynamically rendered pages, bounded to the same five URLs.
     while (!isBusinessDirectory() && !onlyFallbackPages()) {
@@ -1610,11 +1644,12 @@ export class NativeAcquisition {
       bounded.stats.originalChars = originalChars;
       bounded.stats.compactedChars =
         originalChars - compacted.reduce((sum, page) => sum + page.text.length, 0);
-      const metadata = combineWebsiteEvidence(pages);
+      const researchInputs = pages.filter(({ contactOnly }) => !contactOnly);
+      const metadata = combineWebsiteEvidence(researchInputs);
       let contactPages = bounded.pages;
-      if (pages.some(({ fromFallback }) => fromFallback)) {
+      if (researchInputs.some(({ fromFallback }) => fromFallback)) {
         const liveMetadata = combineWebsiteEvidence(
-          pages.filter(({ fromFallback }) => !fromFallback),
+          researchInputs.filter(({ fromFallback }) => !fromFallback),
         );
         metadata.contacts = liveMetadata.contacts;
         metadata.social = liveMetadata.social;
@@ -1641,10 +1676,53 @@ export class NativeAcquisition {
         is_business_directory: isBusinessDirectory(),
         fallback_only: onlyFallbackPages(),
         checked_urls: [...researchPages.keys()],
-        ...(unified ? { collection_attempts, evidence_by_url: researchPages } : {}),
+        ...(unified
+          ? {
+              collection_attempts: collection_attempts.filter(
+                ({ reason }) => reason !== 'contact_supplement',
+              ),
+              evidence_by_url: researchPages,
+            }
+          : {}),
       };
     };
     const first = result();
+    if (unified)
+      first.collectContacts = async (country) => {
+        // Contact-only captures are retained for auditing, outside the research/model input.
+        const home = verificationUrlKey(initial.origin + (regionPath || '') + '/');
+        const liveContactPages = () =>
+          pages
+            .filter(({ fromFallback }) => !fromFallback)
+            .sort(
+              (a, b) =>
+                Number(verificationUrlKey(b.url) === home) -
+                Number(verificationUrlKey(a.url) === home),
+            );
+        const alreadyRead = new Set(
+          [
+            ...visited,
+            ...pages.map(({ url }) => url),
+            ...collection_attempts.flatMap((attempt) =>
+              attempt.reason === 'contact_supplement' ? [attempt.requested_url] : [],
+            ),
+          ].map(verificationUrlKey),
+        );
+        const previousCount = collection_attempts.filter(
+          ({ reason }) => reason === 'contact_supplement',
+        ).length;
+        const readLinks = () =>
+          liveContactPages()
+            .flatMap(({ url, content }) => planWebsiteContactPages(url, content))
+            .find((url) => evidenceRegion(url) && !alreadyRead.has(verificationUrlKey(url)));
+        for (let count = previousCount; count < 4; count++) {
+          const url = readLinks();
+          if (!url) break;
+          alreadyRead.add(verificationUrlKey(url));
+          await readPlanned(url);
+        }
+        return combineWebsiteEvidence(liveContactPages(), country);
+      };
     if (unified)
       first.supplement = async (reason) => {
         const preferredPath =
@@ -2322,6 +2400,16 @@ export class NativeAcquisition {
       op.stage = 'prepare';
       this.store.save(op);
       check();
+      if (page.collectContacts && !item.phone_only) {
+        const contacts = await page.collectContacts(
+          research.address?.country || research.actual_country,
+        );
+        page.website_metadata.contacts = contacts.contacts;
+        page.website_metadata.social = contacts.social;
+        page.website_metadata.checked_urls = contacts.checked_urls;
+        op.evidence = page.website_metadata;
+        this.store.save(op);
+      }
       if (scopedIdentity && !item.target_record_id) {
         const registration = verifiedRegistration(research.company_identity, research.facts);
         op.acquisition = {
@@ -2385,6 +2473,7 @@ export class NativeAcquisition {
           page.website_metadata,
           canonicalCustomerFields(old?.fields || {}),
           page.contact_pages,
+          { allPublishedPhones: unified && !item.phone_only },
         ),
         来源链接: customerSource(old?.fields || {}) || item.source_url,
         企业官网: item.source_url,
