@@ -383,7 +383,11 @@ function admissionGap(research) {
     )
   )
     return null;
-  if (!research.company_identity?.name || research.company_identity.status === 'identity_conflict')
+  if (
+    !research.company_identity?.name ||
+    research.company_identity.status === 'identity_conflict' ||
+    research.eligibility?.code === 'entity_unknown'
+  )
     return 'missing_company_identity';
   if (research.eligibility?.status !== 'eligible' || research.product_match !== 'matched')
     return 'missing_operating_evidence';
@@ -1232,7 +1236,12 @@ export class NativeAcquisition {
                 evidenceRegion(page.final_url),
             );
           if (cached.length) {
-            cached.forEach((page) => retain(contactOnly ? { ...page, reason } : page, true));
+            cached.forEach((page) =>
+              retain(
+                contactOnly || reason === 'targeted_search' ? { ...page, reason } : page,
+                true,
+              ),
+            );
             continue;
           }
         }
@@ -1683,7 +1692,7 @@ export class NativeAcquisition {
       const terms = {
         missing_operating_evidence:
           'company about manufacturer made to measure blinds shutters curtains products',
-        missing_company_identity: 'legal registered office',
+        missing_company_identity: 'about company locations showroom legal registered office',
         missing_page_body: 'company about manufacturer blinds shutters curtains products',
       };
       const query = ownerHints
@@ -1717,7 +1726,7 @@ export class NativeAcquisition {
       const rank = (url) => {
         const path = new URL(url).pathname;
         if (reason === 'missing_company_identity')
-          return /about|company|terms|legal|impressum|locations/.test(path) ? 2 : 0;
+          return /about|company|terms|legal|impressum|locations|showroom/.test(path) ? 2 : 0;
         return /\/(?:news|blog|local)\//.test(path)
           ? -2
           : /manufactur|\/(?:cat|collections?|products?)\/|about|product-range/.test(path)
@@ -1780,7 +1789,14 @@ export class NativeAcquisition {
     const result = () => {
       const captured = [...researchPages.values()];
       const originalChars = captured.reduce((sum, page) => sum + page.text.length, 0);
-      const compacted = captured.map((page) => ({
+      // Preserve the primary pages and make room within the same model budget for new proof.
+      const supplemental = collection_attempts
+        .filter(({ reason, status }) => reason === 'targeted_search' && status === 'ok')
+        .reverse()
+        .map(({ final_url }) => researchPages.get(final_url))
+        .filter(Boolean);
+      const ordered = [...new Set([...captured.slice(0, 2), ...supplemental, ...captured])];
+      const compacted = ordered.map((page) => ({
         source_url: page.source_url,
         text: unified
           ? page.selected.join(RESEARCH_GAP)

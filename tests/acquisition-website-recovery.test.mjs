@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { CustomerArchive } from '../server/customer-archive.mjs';
 import { LeadLibrary } from '../server/lead-library.mjs';
 import { NativeAcquisition } from '../server/native-acquisition.mjs';
-import { publicRegistration } from '../server/acquisition-subject.mjs';
+import { acquisitionIdentityVersion, publicRegistration } from '../server/acquisition-subject.mjs';
+import { unifiedExecutionVersion } from '../server/search-plan.mjs';
 import {
   ownedWebsiteLink,
   regionalParentStatement,
@@ -122,6 +123,108 @@ test('Tavily verification interstitials cannot supply business evidence', async 
     assert.deepEqual(direct, []);
   } finally {
     app.close();
+  }
+});
+
+test('normal acquisition can use supplemental operator proof after five initial pages', async () => {
+  for (const [slug, name, operatorPath] of [
+    ['valley-showrooms', 'Valley Showrooms', '/locations/'],
+    ['countyside-shades', 'Countywide Shades', '/about-us/'],
+    ['catalog-only', 'Catalog Only', null],
+  ]) {
+    const home = `https://${slug}.example.org/`;
+    const operator = operatorPath ? new URL(operatorPath, home).href : null;
+    const local = `${name} is a locally owned window treatment retailer in the United States.`;
+    const supplied = 'We supply made-to-measure roller blinds for commercial windows.';
+    const modelPages = [];
+    const queries = [];
+    const fetched = [];
+    const library = new LeadLibrary();
+    const archive = new CustomerArchive({ library: () => library, remote: {} });
+    const app = new NativeAcquisition({
+      env: { TAVILY_API_KEY: 'test', DEEPSEEK_API_KEY: 'test' },
+      feishu: archive,
+      readPage: async () => ({ html: '' }),
+      readScraplingPage: async () => ({ status: 'unavailable' }),
+      providers: {
+        web: {
+          provider: 'tavily',
+          search: async ({ query }) => {
+            queries.push(query);
+            return {
+              results: operator
+                ? [{ url: operator }]
+                : [{ url: 'https://other.example.net/locations/' }],
+            };
+          },
+          extract: async ({ urls }) => ({
+            results: urls.map((url) => {
+              fetched.push(url);
+              return {
+                url,
+                raw_content:
+                  url === home
+                    ? `${name}\nBased in the United States.\n${supplied}\n[All Products](/products/)\n[Roller Blinds](/products/roller-blinds/)\n[Contact](/contact/)\n[About](/about/)\n[Privacy Policy](/privacy-policy/)\n[Terms](/terms/)`
+                    : url === operator
+                      ? local
+                      : 'Discover our products and window furnishing inspiration.',
+              };
+            }),
+          }),
+        },
+        model: {
+          provider: 'deepseek',
+          research: async ({ messages }) => {
+            const { pages, sources } = JSON.parse(messages[1].content);
+            if (pages) modelPages.push(pages);
+            const evidence = (value, quote, source_url = home) => ({ value, quote, source_url });
+            const raw = sources
+              ? { result: 'relevant', sources: sources.map(({ i }) => i), reason: '官网核实供货' }
+              : {
+                  company_name: evidence(name, name),
+                  actual_country: evidence('United States', 'Based in the United States.'),
+                  entity_type: pages.some((p) => p.text.includes(local))
+                    ? evidence('business', local, operator)
+                    : null,
+                  admission_facts: [evidence('complete_supply', supplied)],
+                  products: [
+                    { ...evidence('roller blinds', supplied), window_use: 'window_covering' },
+                  ],
+                };
+            return {
+              choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(raw) } }],
+            };
+          },
+        },
+      },
+    });
+    try {
+      const result = await app.research(
+        { query_mode: 'auto', product_scope: 'all', customer_profile: 'all', country: 'worldwide' },
+        { source_url: home, operation_id: slug },
+        { identityVersion: acquisitionIdentityVersion, executionVersion: unifiedExecutionVersion },
+      );
+      assert.equal(modelPages[0].length, 5);
+      if (operator) {
+        assert.ok(fetched.includes(operator));
+        assert.equal(modelPages.length, 2);
+        assert.equal(modelPages[1].length, 5);
+        assert.ok(modelPages[1].some((p) => p.source_url === home));
+        assert.ok(modelPages[1].some((p) => p.source_url === operator));
+        assert.equal(result.research.entity_type, 'business');
+        assert.equal(result.新增, 1);
+        assert.equal((await library.all()).leads[0].name, name);
+      } else {
+        assert.equal(modelPages.length, 1);
+        assert.equal(result.research.eligibility.code, 'entity_unknown');
+        assert.equal(result.新增, 0);
+        assert.ok(!fetched.some((url) => url.includes('other.example.net')));
+      }
+      assert.match(queries[0], /legal registered office/);
+    } finally {
+      app.close();
+      library.close();
+    }
   }
 });
 
