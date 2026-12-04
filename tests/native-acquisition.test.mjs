@@ -2513,7 +2513,7 @@ test('自然搜索中的承包商目录商家档案保持待核实，客户库�
       job.rows[0].collection_attempts
         .filter(({ status }) => status === 'ok')
         .map(({ requested_url }) => requested_url),
-      [profile, root],
+      [root, profile],
     );
   });
 });
@@ -4807,7 +4807,9 @@ test('获客任务按官网证据收录两家，空壳与参展商待核实，�
       ['Vision Decor', vision],
     ]);
     const raw = svc.store.snapshotById(
-      job.rows[0].collection_attempts.find((a) => a.method === 'scrapling').snapshot_id,
+      job.rows[0].collection_attempts.find(
+        ({ method, status, final_url }) => method === 'scrapling' && status === 'ok' && final_url === hillarys,
+      ).snapshot_id,
     );
     assert.match(raw.content, /Hunter Douglas UK Retail Limited/);
     assert.equal(raw.raw_content, shell);
