@@ -39,7 +39,8 @@
 | 获客       | /api/v1/acquisition 下的 status、locations、products、search-preview、jobs、schedules                                                   |
 | 批量任务   | GET／POST /jobs，GET /jobs/:id，POST /jobs/:id/stop、resume                                                                             |
 | 定时计划   | GET／POST /schedules，POST /schedules/:id/pause、resume、close                                                                          |
-| 客户读取   | GET /api/v1/leads/real/list、/:id、/metrics；POST /api/v1/leads/real/refresh；GET /api/v1/leads/real 用于完整快照／导出兼容             |
+| 客户读取   | GET /api/v1/leads/real/list、/:id、/metrics；POST /api/v1/leads/real/refresh；GET /api/v1/leads/real 读取完整快照                       |
+| 客户导出   | POST /api/v1/leads/exports 创建任务；GET /api/v1/leads/exports、/:id 查询记录；POST /:id/retry[/:number]；GET /:id/download[/:number]   |
 | 评估与补充 | GET /api/v1/assessments/rules；GET／POST /api/v1/leads/real/:id/assessments、supplements                                                |
 | 素材管理   | `/api/v1/materials` 负责分页筛选、上传、批量管理、审核和版本；产品主键延用现有知识库                                                    |
 | 素材原件   | `/api/v1/materials/:id/document/:documentId` 读取原件，`/rows` 分页读取工作簿；`/:id/versions` 上传新版本                               |
@@ -81,7 +82,7 @@ T1/T3 与独立 T4 目标分别同步，共享同一份去重日志，避免多�
 
 客户库、客户档案、当前触达计划与邮箱管理的同源直接导航，使用同一套页面组件和本地 SQLite 数据生成首屏 HTML，再由浏览器接管交互。首屏含客户数据，不允许缓存；跨站、嵌入和维护期间只提供静态外壳。浏览器端继续按原接口更新。后台准备获客关联计划时按该轮已确认客户编号分批读取档案，前次联系核对仅读客户、归属及状态字段。额度和镜像统计只读发送状态、账号及时间，不反复载入历史邮件正文。
 
-客户联系人库按客户库作用域、客户编号存入同一个 SQLite 文件，回填批次按作用域保存，可随客户库备份。原始采集字段、飞书镜像和邮件关系保留原有存储路径。导出先按国家或稳定编号和数量取客户摘要，再从主键索引取所选客户的联系人；预览只核对返回文件涉及的客户，普通列表不加载联系人明细。确认在同一事务内重算预览和版本，写入可合并渠道和待核实记录。联系人编辑传入当前版本，客户档案或联系人在预览后变化则要求重新预览。官网复核只在显式发起时读取站内页面；AI 查找在本系统外完成。见 [客户联系人使用方式](customer-data.md#ai-查找与回填)。
+客户联系人库按客户库作用域、客户编号存入同一个 SQLite 文件，回填批次按作用域保存，可随客户库备份。原始采集字段、飞书镜像和邮件关系保留原有存储路径。导出提交复用客户库的筛选规则，在 SQLite 中保存有序的客户编号并持久化任务。后台每次按编号读取最多 100 家客户后让出事件循环，CSV 下载按顺序流式读取就绪片段，AI 文件可逐批下载。任务、进度和文件按客户库作用域读取，后台在重启后继续处理已排队的批次。预览只核对返回文件涉及的客户，普通列表不加载联系人明细。确认在同一事务内重算预览和版本，写入可合并渠道和待核实记录。联系人编辑传入当前版本，客户档案或联系人在预览后变化则要求重新预览。官网复核只在显式发起时读取站内页面；AI 查找在本系统外完成。见 [客户导出](customer-data.md#客户导出)和 [AI 查找与回填](customer-data.md#ai-查找与回填)。
 
 同源直接打开收件箱时，浏览器在页面代码就绪前读取首屏会话列表及链接指定的会话。直接打开计划的客户跟进页时，外壳也让计划列表、计划概况和客户跟进记录并行读取。当前只在概况页读取其样信，客户跟进页按点击的客户读取已经发出的首封正文。沟通中心文档和数据接口禁止缓存，嵌入、跨站或维护中的文档不提前发出这些数据请求。
 

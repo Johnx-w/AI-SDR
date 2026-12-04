@@ -300,22 +300,6 @@ test('切换连接后立即清空缓存，切换前的读取和刷新不能重�
   }
 });
 
-test('导出按需读取完整档案，连接变更时拒绝混入另一张表的数据', async () => {
-  const calls = [];
-  let exportScope = 'one';
-  const client = new LeadLibraryClient(async (url) => {
-    calls.push(url);
-    return Response.json(
-      url.endsWith('/list') ? snapshot() : { ...snapshot(exportScope), leads: [lead] },
-    );
-  });
-  await client.list();
-  assert.equal(calls.length, 1);
-  assert.deepEqual(await client.exportDetails(), [lead]);
-  exportScope = 'two';
-  await assert.rejects(client.exportDetails(), /客户连接已变更/);
-});
-
 const versionedSnapshot = (revision = 1, first = 'version-a1', second = 'version-b1') => ({
   ...snapshot('one', revision),
   leads: [

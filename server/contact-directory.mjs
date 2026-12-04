@@ -10,7 +10,6 @@ import {
 import { marketLabel } from '../src/domain/lead-library-filters.ts';
 import { normalizePhone } from './phone-format.mjs';
 
-export const contactExportLimit = 100;
 export const contactFileBytes = 1024 * 1024;
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -465,20 +464,7 @@ export class ContactDirectory {
     });
   }
 
-  export({ market, limit = 25, ids } = {}) {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > contactExportLimit)
-      throw fail(400, `导出数量须在 1 至 ${contactExportLimit} 之间`);
-    if (
-      ids !== undefined &&
-      (!Array.isArray(ids) ||
-        !ids.length ||
-        ids.length > contactExportLimit ||
-        ids.some((id) => !validRecordId(id)))
-    )
-      throw fail(400, '请选择有效客户，每批最多 100 家');
-    const leads = this.library.contactExportRecords({ market: text(market), ids, limit });
-    if (ids && leads.length !== new Set(ids).size)
-      throw fail(409, '所选客户已变动或超出导出数量，请重新选择');
+  export(leads) {
     const customers = leads.map((lead) => ({
       customer_id: lead.id,
       company_name: lead.name,

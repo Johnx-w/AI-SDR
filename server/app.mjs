@@ -19,6 +19,7 @@ import {
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
 import { ContactDirectory, contactFileBytes } from './contact-directory.mjs';
+import { CustomerExports } from './customer-exports.mjs';
 import { reviewWebsiteContacts } from './contact-website-review.mjs';
 import { validateTarget } from './search-target.mjs';
 import {
@@ -172,6 +173,7 @@ export function createApp({
   });
   const brandingCache = new BrandingCache({ path: env.BRANDING_CACHE_PATH, ...brandingOptions });
   let leadLibrary;
+  let customerExports;
   let leadPerformance = new LeadPerformance();
   const library = () => {
     if (!leadLibrary) {
@@ -754,6 +756,7 @@ export function createApp({
             const result = connections.update(body);
             leadLibrary?.close();
             leadLibrary = undefined;
+            customerExports = undefined;
             leadPerformance = new LeadPerformance();
             overview.reset();
             business.reset();
@@ -1021,19 +1024,39 @@ export function createApp({
               ? library().page(url.searchParams, business.state().store.development())
               : library().snapshot();
           });
-        if (url.pathname === '/api/v1/leads/real' && request.method === 'GET')
-          return await leadJson(
-            response,
-            'export',
-            url.searchParams.has('page')
-              ? () =>
-                  library().page(url.searchParams, business.state().store.development(), {
-                    exportDetails: true,
-                  })
-              : async () => provider.decorateLeads(await loadLeads()),
+        if (
+          url.pathname === '/api/v1/leads/real' &&
+          request.method === 'GET' &&
+          !url.searchParams.has('page')
+        )
+          return await leadJson(response, 'export', async () =>
+            provider.decorateLeads(await loadLeads()),
           );
+        const exportRoute = url.pathname.match(
+          /^\/api\/v1\/leads\/exports(?:\/([a-f0-9-]{36})(?:\/(retry|download)(?:\/(\d+))?)?)?$/,
+        );
+        if (exportRoute) {
+          const [, id, action, part] = exportRoute;
+          const number = part === undefined ? undefined : Number(part);
+          if (number !== undefined && (!Number.isSafeInteger(number) || number < 1))
+            throw new ApiError(400, '导出批次无效');
+          if (!id && request.method === 'POST') {
+            const input = await readJson(request, 4 * 1024 * 1024);
+            return json(response, 202, exports().submit(input));
+          }
+          const manager = exports();
+          if (!id && request.method === 'GET')
+            return json(response, 200, manager.list(url.searchParams.get('offset')));
+          if (id && !action && request.method === 'GET')
+            return json(response, 200, manager.detail(id, url.searchParams.get('after')));
+          if (action === 'retry' && request.method === 'POST')
+            return json(response, 202, manager.retry(id, number));
+          if (action === 'download' && request.method === 'GET')
+            return await manager.download(response, id, number);
+          throw new ApiError(405, '不支持的导出操作');
+        }
         const directoryBatchRoute = url.pathname.match(
-          /^\/api\/v1\/leads\/contact-directory\/(export|preview|confirm|pending)$/,
+          /^\/api\/v1\/leads\/contact-directory\/(preview|confirm|pending)$/,
         );
         if (directoryBatchRoute) {
           const action = directoryBatchRoute[1];
@@ -1043,7 +1066,6 @@ export function createApp({
           if (request.method !== 'POST' || action === 'pending')
             throw new ApiError(405, '不支持的联系人流转操作');
           const input = await readJson(request, contactFileBytes + 4096);
-          if (action === 'export') return json(response, 200, directory.export(input || {}));
           if (action === 'preview') return json(response, 200, directory.preview(input?.file));
           return json(response, 200, directory.confirm(input?.file, input?.token));
         }
@@ -1594,9 +1616,16 @@ export function createApp({
   let maintenanceTimer;
   let cleanupWork;
   let shutdownWork;
+  const exports = () =>
+    (customerExports ??= new CustomerExports(
+      library(),
+      () => business.state().store.development(),
+      isMaintaining,
+    ));
   const startBackground = () => {
     if (backgroundStarted || isMaintaining()) return;
     backgroundStarted = true;
+    exports().wake();
     plans().start();
     if (env.CUSTOMER_BUSINESS_DB_PATH || env.BATCH_DB_PATH) business.start();
     if (env.OUTREACH_DB_PATH || jobs().outreachJobs().length) outreach().start();
@@ -1609,6 +1638,7 @@ export function createApp({
       if (isMaintaining()) batch?.abortCollectors();
       else {
         startBackground();
+        exports().wake();
         void provider.maintainPageSnapshots()?.catch((error) => {
           console.error('官网快照清理失败：' + error.message);
         });
