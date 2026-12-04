@@ -241,7 +241,7 @@ for (const interruptAt of ['官网正文已保存', '已派模型应答返回', 
       await waitRead(origin + '/api/v1/ops/maintenance', ({ enabled, quiet }) => enabled && quiet);
       assert.deepEqual(
         pageReads,
-        pruning ? [north, contact, about, south] : [north, south],
+        pruning ? [north, about, contact, south] : [north, south],
         'maintenance yields after saving the second page',
       );
       assert.deepEqual(calls, interruptAt === '已派模型应答返回' ? [north, south] : [north]);
@@ -300,12 +300,12 @@ for (const interruptAt of ['官网正文已保存', '已派模型应答返回', 
         pruning
           ? [
               north,
-              contact,
               about,
+              contact,
               south,
               alias,
-              new URL('/contact', alias).href,
               new URL('/about', alias).href,
+              new URL('/contact', alias).href,
             ]
           : [north, south, alias],
       );
@@ -702,6 +702,7 @@ function officialSitesFixture({ webResults, fakeIdentity = false } = {}) {
     atlas,
     beacon,
     showroom,
+    cedar,
     requests,
     html,
   };
@@ -1271,7 +1272,7 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
         ...input,
         query_mode: 'auto',
         product: 'roller blinds',
-        target_count: 2,
+        target_count: 3,
         research_budget: 3,
       }),
     });
@@ -1284,6 +1285,7 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
       await delay(10);
     }
     assert.equal(job.inserted, 2, JSON.stringify([job.status, job.reason, requests]));
+    assert.equal(job.status, 'partial');
     assert.deepEqual(
       (await (await fetch(api + '/leads/real/list')).json()).leads.map((l) => l.website).sort(),
       [fixture.atlas, fixture.beacon],
@@ -1304,7 +1306,7 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
     const response = await audit();
     assert.equal(response.status, 200);
     const settled = await response.json();
-    assert.equal(settled.status, 'completed');
+    assert.equal(settled.status, 'partial');
     assert.equal(settled.searchStats[0].paid_requests[0].usage.credits, 3);
     assert.equal(settled.searchStats[0].status, 'reconciled');
     assert.equal(settled.inserted, 2);
@@ -1578,7 +1580,13 @@ test('单个企业研究应答丢失后继续处理两个独立候选', async ()
   });
   let interrupted;
   const fetchImpl = async (url, options) => {
-    if (url.endsWith('/responses') && !interrupted) {
+    if (
+      url.endsWith('/responses') &&
+      !interrupted &&
+      fixtureResearchInput(JSON.parse(options.body)).pages?.some(
+        ({ source_url }) => source_url === fixture.cedar,
+      )
+    ) {
       interrupted = options.headers['X-Client-Request-Id'];
       throw new Error('供应商已接收');
     }
@@ -1612,10 +1620,11 @@ test('单个企业研究应答丢失后继续处理两个独立候选', async ()
     }
     assert.equal(job.inserted, 2, job.reason);
     assert.deepEqual(
-      job.pendingCandidates.map(
-        (item) => item.progress.requests.find(({ kind }) => kind === 'model_extraction').id,
-      ),
-      [interrupted],
+      job.pendingCandidates.map((item) => [
+        item.source_url,
+        item.progress.requests.find(({ kind }) => kind === 'model_extraction').id,
+      ]),
+      [[fixture.cedar, interrupted]],
     );
     assert.equal(job.researched, 3);
     assert.deepEqual(
@@ -2049,11 +2058,11 @@ test('快照保留期和缓存容量只清理未引用页面，保留在途和�
   }
 });
 
-async function runWebsiteJob(base, target = 3, key = 'isolated-websites') {
-  return settledAcquisitionJob(base, await startWebsiteJob(base, target, key));
+async function runWebsiteJob(base, target = 3, key = 'isolated-websites', researchBudget) {
+  return settledAcquisitionJob(base, await startWebsiteJob(base, target, key, researchBudget));
 }
 
-async function startWebsiteJob(base, target, key) {
+async function startWebsiteJob(base, target, key, researchBudget) {
   const api = base + '/api/v1';
   const response = await fetch(api + '/acquisition/jobs', {
     method: 'POST',
@@ -2063,6 +2072,7 @@ async function startWebsiteJob(base, target, key) {
       product: 'window coverings',
       product_scope: 'all',
       target_count: target,
+      ...(researchBudget ? { research_budget: researchBudget } : {}),
     }),
   });
   assert.equal(response.status, 202);
@@ -2120,7 +2130,7 @@ function damageSnapshot(path, snapshotId) {
 test('正常官网任务忽略 Places 环境配置，重启后可读回两个网站档案和缺证结果', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'website-only-acquisition-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const { app, atlas, beacon, html } = officialSitesFixture({
+  const { app, atlas, beacon, cedar, html } = officialSitesFixture({
     webResults: ({ atlas, beacon, cedar }) => [atlas, cedar, beacon],
   });
   app.nativeImpl.close();
@@ -2141,9 +2151,9 @@ test('正常官网任务忽略 Places 环境配置，重启后可读回两个网
   mockOfficialSites(t, html);
   let completedId;
   await withApp(options, async (base) => {
-    const job = await runWebsiteJob(base, 2);
+    const job = await runWebsiteJob(base, 3, 'isolated-websites', 3);
     assert.equal(placesCalls, 0);
-    assert.equal(job.status, 'completed');
+    assert.equal(job.status, 'partial');
     assert.equal(job.inserted, 2);
     assert.equal(job.mapComparison, undefined);
     assert.ok(job.searchStats.every(({ maps }) => maps === undefined));
@@ -2151,8 +2161,8 @@ test('正常官网任务忽略 Places 环境配置，重启后可读回两个网
       job.rows.map(({ source_url, result }) => [source_url, result]),
       [
         [atlas, 'inserted'],
-        ['https://cedar-shades.example.org/', 'review'],
         [beacon, 'inserted'],
+        [cedar, 'review'],
       ],
     );
     completedId = job.id;
@@ -2175,10 +2185,9 @@ test('正常官网任务忽略 Places 环境配置，重启后可读回两个网
     { ...options, fetchImpl: async (url) => assert.fail(`档案读回发起了请求 ${url}`) },
     async (base) => {
       const api = base + '/api/v1';
-      assert.equal(
-        (await (await fetch(api + '/acquisition/jobs/' + completedId)).json()).inserted,
-        2,
-      );
+      const resumed = await (await fetch(api + '/acquisition/jobs/' + completedId)).json();
+      assert.equal(resumed.inserted, 2);
+      assert.equal(resumed.rows.find(({ source_url }) => source_url === cedar)?.result, 'review');
       const historical = await (
         await fetch(api + '/acquisition/jobs/historical-places-run')
       ).json();
@@ -2205,7 +2214,7 @@ test('共享身份快照损坏时两个市场均暂停自动入库，重启不�
   const directory = mkdtempSync(join(tmpdir(), 'acquisition-identity-integrity-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   let compare = false;
-  const { app, atlas, beacon, html } = officialSitesFixture({
+  const { app, atlas, beacon, cedar, html } = officialSitesFixture({
     webResults: ({ atlas, beacon, cedar, query }) =>
       !compare ? [cedar, atlas] : [/Canada/i.test(query) ? beacon : atlas],
   });
@@ -2241,10 +2250,14 @@ test('共享身份快照损坏时两个市场均暂停自动入库，重启不�
   let ids;
   let recordId;
   let originalId;
+  let reviewIndex;
   await withApp(options, async (base) => {
-    const original = await runWebsiteJob(base, 1, 'identity-seed-atlas');
+    const original = await runWebsiteJob(base, 2, 'identity-seed-atlas', 2);
     assert.equal(original.inserted, 1);
-    assert.equal(original.rows[0].result, 'review');
+    reviewIndex = original.rows.findIndex(
+      ({ source_url, result }) => source_url === cedar && result === 'review',
+    );
+    assert.ok(reviewIndex >= 0);
     originalId = original.id;
     const captured = original.rows.find(({ result }) => result === 'inserted');
     recordId = captured.record_id;
@@ -2335,7 +2348,7 @@ test('共享身份快照损坏时两个市场均暂停自动入库，重启不�
       );
       assert.deepEqual(external, []);
       manualReview = true;
-      const review = await fetch(`${base}${jobs}/${originalId}/reviews/0`, {
+      const review = await fetch(`${base}${jobs}/${originalId}/reviews/${reviewIndex}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -1647,7 +1647,10 @@ export class NativeAcquisition {
           webUsage.observe(extracted);
         }
       } catch (error) {
-        if (evidencePlan && recoverySignal(error)) throw error;
+        // A lost extraction receipt stays reserved. Independently usable site
+        // captures may still settle this candidate without replaying the request.
+        if (evidencePlan && recoverySignal(error) && error.code !== 'ACQUISITION_PAID_UNKNOWN')
+          throw error;
         failureReason =
           error.code === 'ACQUISITION_PAID_UNKNOWN'
             ? 'provider_request_unknown'
@@ -2902,7 +2905,7 @@ export class NativeAcquisition {
               )
                 return undefined;
               const acquisition = applyOperatorStatements(
-                this.subjectAcquisitionIdentity(op, current, item, parsed),
+                this.subjectAcquisitionIdentity(op, current, item, parsed, archiveName),
               );
               const match = this.resolveArchiveWithKnownComparison(acquisition);
               if (
@@ -3725,8 +3728,12 @@ export class NativeAcquisition {
       lane === 'webCredits' && Number.isSafeInteger(reported) && reported >= 0 ? reported : units,
     );
   }
-  subjectAcquisitionIdentity(op, page, item, research) {
+  subjectAcquisitionIdentity(op, page, item, research, archiveName) {
     const identity = research.company_identity;
+    const archivedName =
+      archiveName &&
+      !op.related_website &&
+      archivedTradingName(page, identity, archiveName, domainKey(item.source_url));
     const operatorEvidence = [
       ...(identity.evidence || []),
       ...(research.facts || []).filter(({ field }) =>
@@ -3741,7 +3748,8 @@ export class NativeAcquisition {
       name: identity.name,
       website_name: identity.website_name,
       legal_name: identity.legal_name,
-      aliases: identity.aliases,
+      aliases: [...new Set([...(identity.aliases || []), archivedName?.value].filter(Boolean))],
+      ...(archivedName ? { archived_name_evidence: archivedName } : {}),
       registration:
         op.regional_operator?.registration || verifiedRegistration(identity, research.facts),
       identity_resolution: operatorEvidenceResolution,
