@@ -473,6 +473,24 @@ export function websiteOperatingPagePriority(url, matchedPages) {
   return /about/i.test(path) ? 1 : 0;
 }
 
+export function websiteEvidencePagePriority(url, gap, matchedPages) {
+  const path = websiteScope(url)?.path || '';
+  if (/\/(?:news|blog|local|author)\//i.test(path)) return -1;
+  const identityPage =
+    imprint.test(path) ||
+    legalPage.test(path) ||
+    /\/(?:company|legal|registered-office|warranty|guarantee)(?:[\/_-]|\.|$)/i.test(path);
+  const locationPage = locationsPage.test(path) || contactPath.test(path);
+  if (['missing_company_identity', 'missing_archive_identity'].includes(gap))
+    return identityPage ? 5 : aboutPage.test(path) ? 4 : locationPage ? 2 : 0;
+  if (gap === 'missing_market_evidence')
+    return locationPage ? 5 : identityPage || aboutPage.test(path) ? 3 : 0;
+  const operating = websiteOperatingPagePriority(url, matchedPages);
+  return gap === 'missing_page_body' && (identityPage || locationPage)
+    ? Math.max(1, operating)
+    : operating;
+}
+
 export function websiteRegionPath(url, includeLanguageRegion = false) {
   const path = websiteScope(url)?.path || '';
   const region = path.match(
@@ -518,6 +536,7 @@ export function planWebsitePages(
     target,
     matchedPages,
     regionPath,
+    allEvidenceRoles = false,
   } = {},
 ) {
   const base = websiteScope(sourceUrl);
@@ -571,8 +590,10 @@ export function planWebsitePages(
       if (matchedProduct) matchedPages?.add(next.url);
     }
   }
-  const first = [...new Set(urls)].slice(0, base.path === '/' ? 1 : 2);
-  const extra = [...new Set(urls)]
+  const unique = [...new Set(urls)];
+  if (allEvidenceRoles) return unique;
+  const first = unique.slice(0, base.path === '/' ? 1 : 2);
+  const extra = unique
     .filter((u) => !first.includes(u))
     .sort(
       (a, b) =>

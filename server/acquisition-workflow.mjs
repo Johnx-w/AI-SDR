@@ -1,7 +1,12 @@
 import { countryFor } from '../src/domain/country-catalog.ts';
 import { isExcludedAcquisitionLocation } from './customer-eligibility.mjs';
 
-export const subjectEvidenceWorkflow = 'subject-evidence-v1';
+export const subjectEvidenceWorkflow = 'subject-evidence-v2';
+const previousSubjectEvidenceWorkflow = 'subject-evidence-v1';
+
+export function isSubjectEvidenceWorkflow(version) {
+  return version === subjectEvidenceWorkflow || version === previousSubjectEvidenceWorkflow;
+}
 
 export function acquisitionWorkflowFor({ country, acquisition_channel }) {
   if (
@@ -13,6 +18,7 @@ export function acquisitionWorkflowFor({ country, acquisition_channel }) {
 
 const gaps = {
   missing_company_identity: '官网经营主体证据不足或存在冲突',
+  missing_archive_identity: '已有相近档案，尚缺经营主体归并或区分证据',
   missing_market_evidence: '官网经营主体属地或市场证据不足',
   missing_operating_evidence: '官网目标产品或成品供货证据不足',
 };
@@ -78,29 +84,53 @@ const fieldsByGap = {
 export function fieldsForGap(gap) {
   // Every supplemental pass may discover a conflict about who owns this evidence.
   return [
-    ...new Set([...fieldsByGap.missing_company_identity, ...fieldsByGap[gap], 'admission_facts']),
+    ...new Set([
+      ...fieldsByGap.missing_company_identity,
+      ...(fieldsByGap[gap] || []),
+      'admission_facts',
+    ]),
   ];
 }
 
-export async function researchSubjectEvidence(page, { study, supplement, finish, onGaps }) {
+export async function researchSubjectEvidence(
+  page,
+  { study, supplement, finish, onGaps, assessIdentity, beforeSupplement },
+) {
   let evidence = await study(page);
   const attempted = new Set();
-  while (attempted.size < 2) {
+  while (true) {
     const missing = subjectEvidenceGaps(evidence.parsed);
-    const gap = missing.find((field) => !attempted.has(field));
-    if (!gap) break;
-    attempted.add(gap);
+    const identity = await assessIdentity?.(page, evidence.parsed, missing);
+    if (identity?.outcome) {
+      onGaps([]);
+      return { ...evidence, ...identity.outcome };
+    }
+    if (identity?.gap) missing.unshift(identity.gap);
     onGaps(missing);
+    const gap = missing.find((field) => !attempted.has(field));
+    if (!gap || attempted.size >= 2) break;
+    beforeSupplement?.(gap);
+    attempted.add(gap);
     const oldPages = new Map(page.research_pages.map(({ source_url, text }) => [source_url, text]));
-    const next = await supplement(gap);
+    const next = await supplement(gap, identity);
     if (next.is_business_directory) return { directory: true };
     const changed = next.research_pages.filter(
       ({ source_url, text }) => oldPages.get(source_url) !== text,
     );
     Object.assign(page, next);
     if (!changed.length) continue;
+    if (gap === 'missing_archive_identity') {
+      const resolved = await assessIdentity?.(
+        page,
+        evidence.parsed,
+        subjectEvidenceGaps(evidence.parsed),
+      );
+      if (resolved?.outcome) {
+        onGaps([]);
+        return { ...evidence, ...resolved.outcome };
+      }
+    }
     evidence = await study(page, { focus: gap, changed, prior: evidence });
   }
-  onGaps(subjectEvidenceGaps(evidence.parsed));
   return finish(page, evidence);
 }

@@ -17,6 +17,12 @@ import { acquisitionCountryNames, WORLDWIDE_COUNTRY } from '../src/domain/countr
 import { websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { initPlatformFilters, readPlatformFilters } from './acquisition-platforms.mjs';
 import {
+  acquisitionEvidenceYieldCode,
+  isAcquisitionResourceBudget,
+  normalizeAcquisitionResourceLimits,
+} from './acquisition-budget.mjs';
+import { subjectEvidenceWorkflow } from './acquisition-workflow.mjs';
+import {
   discoveryUrlKey,
   identityIntegrityCode,
   identityIntegrityMessage,
@@ -111,6 +117,7 @@ export function validateResearchBudget(value, targetCount = 20) {
 const labels = {
   target_reached: '已达到新增目标',
   research_limit: '已达到研究次数上限',
+  resource_limit: '任务资源额度已用尽，已保留执行进度',
   search_quota_exhausted: '本轮两个搜索服务的额度均已用尽，已有候选已处理',
   search_limit: '已达到搜索次数上限',
   time_limit: '已达到 6 小时运行上限',
@@ -131,6 +138,9 @@ const activeDiscoverySource = (item) =>
   [undefined, 'web', 'directory', 'social_post', 'social_profile'].includes(item?.source_kind);
 const socialSourceUrl = (item) => item.social_post?.url || item.social_profile_url;
 const uncertainReason = (job) => (job.batch ? 'write_uncertain' : 'uncertain');
+const resourceBudget = (job) => job.resourceLimits && { jobId: job.id, limits: job.resourceLimits };
+const pendingPaidRequest = (progress) =>
+  progress?.requests?.some(({ status }) => ['pending', 'unknown'].includes(status));
 const batchCapacity = 200;
 const nextBatch = (job, reason) => ({
   number: (job.batch?.number || 0) + 1,
@@ -606,6 +616,7 @@ export class BatchJobs {
     validateAutoFirstTouch(input.auto_first_touch);
     validateAutoFirstTouch(input.auto_follow_up);
     const researchBudget = validateResearchBudget(input.research_budget, input.target_count);
+    const resourceLimits = normalizeAcquisitionResourceLimits(input.resource_budget);
     if (typeof key !== 'string' || !/^[\w-]{8,100}$/.test(key))
       throw fail(400, '无效的 Idempotency-Key');
     const hash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -619,6 +630,8 @@ export class BatchJobs {
       throw fail(409, '该获客范围已有未结束任务，请先继续或停止该任务');
     const executionVersion = this.identityVersion && unifiedExecutionVersion;
     const workflowVersion = executionVersion && this.acquisitionWorkflowFor?.(input);
+    if (resourceLimits && workflowVersion !== subjectEvidenceWorkflow)
+      throw fail(400, '资源额度适用于本版美国和澳大利亚单国网页获客任务');
     const { disabledPostPlatforms, domainRules } = readPlatformFilters(this.db);
     const activeRules = domainRules.filter(({ active }) => active);
     const platformFilters =
@@ -652,6 +665,7 @@ export class BatchJobs {
       ...(this.identityVersion ? { identityVersion: this.identityVersion } : {}),
       ...(executionVersion ? { executionVersion } : {}),
       ...(workflowVersion ? { workflowVersion } : {}),
+      ...(resourceLimits ? { resourceLimits } : {}),
       ...(platformFilters ? { platformFilters } : {}),
       updated: 0,
       skipped: 0,
@@ -745,6 +759,12 @@ export class BatchJobs {
         job.queryPlan?.length &&
         discoveryPlanKey(job.input, job.queryPlan, job.platformFilters, job.workflowVersion);
       if (job.scope === this.scope && job.provider === this.provider && planKey) {
+        const deferred = [...(job.deferredEvidence || [])];
+        for (const { item } of job.budgetDeferred || []) {
+          const progress = this.operationProgress?.(item.operation_id);
+          if (pendingPaidRequest(progress)) (job.pendingCandidates ||= []).push({ item, progress });
+          else deferred.push(item);
+        }
         this.db
           .prepare(
             `INSERT OR REPLACE INTO discovery_progress
@@ -763,7 +783,10 @@ export class BatchJobs {
                   ? 1
                   : 0),
             ),
-            JSON.stringify(job.queue),
+            JSON.stringify([
+              ...deferred.map(({ operation_id, job_id, ...item }) => item),
+              ...job.queue,
+            ]),
           );
       }
       const awaiting =
@@ -780,6 +803,10 @@ export class BatchJobs {
       }
       job.pendingSearch = null;
       job.current = null;
+      delete job.resourceWait;
+      delete job.deferredEvidence;
+      delete job.budgetDeferred;
+      delete job.yieldedForEvidence;
       this.save(job);
       this.db.exec('COMMIT');
       return job;
@@ -989,7 +1016,7 @@ export class BatchJobs {
     );
     return { newRecord: true, reason: 'new_business_record' };
   }
-  async resume(id, { automatic = false, sourceControlRevision } = {}) {
+  async resume(id, { automatic = false, sourceControlRevision, resourceLimits } = {}) {
     if (this.closed) throw fail(409, '服务已关闭');
     const current = this.get(id);
     if (
@@ -1040,6 +1067,24 @@ export class BatchJobs {
         throw fail(409, '该任务由其他执行引擎创建，已停止支持，请核对历史结果');
       if (automatic && this.isMaintaining()) return job;
       if (auditOnly) return await this.auditFinishedRequests(job);
+      const updatedLimits = normalizeAcquisitionResourceLimits(resourceLimits);
+      const raised = new Set();
+      if (
+        updatedLimits &&
+        (!job.resourceWait ||
+          Object.entries(updatedLimits).some(
+            ([lane, maximum]) =>
+              job.resourceLimits?.[lane] === undefined || maximum < job.resourceLimits[lane],
+          ))
+      )
+        throw fail(400, '仅可为额度暂停任务提高原有资源上限');
+      for (const [lane, maximum] of Object.entries(updatedLimits || {}))
+        if (maximum > job.resourceLimits[lane]) raised.add(lane);
+      const exhaustedLanes = job.budgetDeferred?.length
+        ? job.budgetDeferred.map(({ lane }) => lane)
+        : [job.resourceWait?.lane];
+      if (job.resourceWait && !exhaustedLanes.some((lane) => raised.has(lane)))
+        throw fail(409, '请先提高已耗尽的资源额度再继续');
       this.assertAutomaticIdentityIntegrity();
       await this.reconcile(job);
       if (automatic && (this.closed || this.isMaintaining())) return job;
@@ -1066,8 +1111,17 @@ export class BatchJobs {
       if (resumePending && this.blockingJob(job.input.country))
         throw fail(409, '请等待该获客范围内的任务结束');
       delete job.completedAt;
+      delete job.resourceWait;
       job.status = job.stopRequested ? 'stopping' : 'running';
       job.reason = '';
+      if (updatedLimits) job.resourceLimits = { ...job.resourceLimits, ...updatedLimits };
+      if (job.budgetDeferred?.length) {
+        const ready = job.budgetDeferred.filter(({ lane }) => raised.has(lane));
+        if (ready.length) {
+          (job.deferredEvidence ||= []).push(...ready.map(({ item }) => item));
+          job.budgetDeferred = job.budgetDeferred.filter(({ lane }) => !raised.has(lane));
+        }
+      }
       job.manualPaused = false;
       if (!job.sourcePause?.outreachPlanId || job.input.auto_first_touch)
         job.autoFirstTouchPaused = false;
@@ -1424,6 +1478,9 @@ export class BatchJobs {
         this.assertAutomaticIdentityIntegrity();
         validateCountryScope(j.input);
         const batch = j.executionVersion === unifiedExecutionVersion && j.batch;
+        const candidateBudgetReached =
+          batch && j.input.research_budget !== undefined && j.researched >= j.input.research_budget;
+        const freshCandidates = !candidateBudgetReached && j.queue.length;
         if (batch && this.isMaintaining()) {
           j.status = 'paused';
           j.reason = interruptedReason(j);
@@ -1431,8 +1488,21 @@ export class BatchJobs {
           checkpoint(j);
           return;
         }
+        if (
+          !j.current &&
+          !freshCandidates &&
+          !j.deferredEvidence?.length &&
+          j.budgetDeferred?.length
+        ) {
+          j.status = 'paused';
+          j.reason = 'resource_limit';
+          j.resourceWait = { lane: j.budgetDeferred[0].lane };
+          j.pending = j.budgetDeferred.length;
+          checkpoint(j);
+          return;
+        }
         if (batch && !j.current) {
-          if (j.input.research_budget !== undefined && j.researched >= j.input.research_budget) {
+          if (candidateBudgetReached && !j.deferredEvidence?.length) {
             this.finish(j, 'research_limit');
             return;
           }
@@ -1463,7 +1533,7 @@ export class BatchJobs {
             return;
           }
         }
-        if (!j.current && !j.queue.length) {
+        if (!j.current && !j.queue.length && !j.deferredEvidence?.length) {
           const exhaustedProviders = new Set();
           for (const metric of j.searchStats || []) {
             for (const receipt of metric.paid_requests || []) {
@@ -1578,6 +1648,7 @@ export class BatchJobs {
               exhaustedProviders,
               platformFilters: j.platformFilters,
               ...(j.workflowVersion ? { workflowVersion: j.workflowVersion } : {}),
+              ...(j.resourceLimits ? { resourceBudget: resourceBudget(j) } : {}),
               admissionVersion: j.admissionVersion || 'legacy',
               ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
               ...(metric.discoveryRequestId
@@ -1585,6 +1656,18 @@ export class BatchJobs {
                 : {}),
             });
           } catch (error) {
+            if (isAcquisitionResourceBudget(error)) {
+              if (this.get(id).status === 'stopping') {
+                this.finish(j, 'stopped');
+                return;
+              }
+              metric.status = 'deferred';
+              j.status = 'paused';
+              j.reason = 'resource_limit';
+              j.resourceWait = { lane: error.lane };
+              checkpoint(j);
+              return;
+            }
             metric.status = error.code === 'ACQUISITION_PAID_UNKNOWN' ? 'uncertain' : 'failed';
             if (error.paidRequest) metric.paid_requests = error.paidRequests || [error.paidRequest];
             metric.error =
@@ -1706,7 +1789,8 @@ export class BatchJobs {
           checkpoint(j);
           continue;
         }
-        const item = j.current || j.queue.shift();
+        const deferred = !j.current && (candidateBudgetReached || !j.queue.length);
+        const item = j.current || (deferred ? j.deferredEvidence.shift() : j.queue.shift());
         if (!activeDiscoverySource(item)) {
           j.current = null;
           checkpoint(j);
@@ -1714,12 +1798,15 @@ export class BatchJobs {
         }
         // Keeping one operation in flight per job reserves its final slot until readback.
         if (!j.current) {
-          j.current = {
-            ...item,
-            operation_id: `${j.id}-${j.researched + 1}`,
-            ...(j.identityVersion ? { job_id: j.id } : {}),
-          };
-          j.researched++;
+          if (deferred) j.current = item;
+          else {
+            j.current = {
+              ...item,
+              operation_id: `${j.id}-${j.researched + 1}`,
+              ...(j.identityVersion ? { job_id: j.id } : {}),
+            };
+            j.researched++;
+          }
           checkpoint(j);
         }
         const controller = batch ? new AbortController() : null;
@@ -1730,6 +1817,19 @@ export class BatchJobs {
             ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
             ...(j.workflowVersion
               ? { workflowVersion: j.workflowVersion, platformFilters: j.platformFilters }
+              : {}),
+            ...(j.resourceLimits ? { resourceBudget: resourceBudget(j) } : {}),
+            ...(batch && j.workflowVersion === subjectEvidenceWorkflow
+              ? {
+                  yieldForEvidence: () =>
+                    Boolean(
+                      !candidateBudgetReached &&
+                        j.queue.length &&
+                        !j.yieldedForEvidence?.includes(j.current.operation_id) &&
+                        !controller.signal.aborted &&
+                        !pendingPaidRequest(this.operationProgress?.(j.current.operation_id)),
+                    ),
+                }
               : {}),
             ...(batch
               ? {
@@ -1752,6 +1852,27 @@ export class BatchJobs {
           stamp(j);
           await this.accept(j, output);
         } catch (error) {
+          if (error.code === acquisitionEvidenceYieldCode) {
+            (j.deferredEvidence ||= []).push(j.current);
+            (j.yieldedForEvidence ||= []).push(j.current.operation_id);
+            j.current = null;
+            j.pending = 0;
+            delete j.collectionWait;
+            checkpoint(j);
+            continue;
+          }
+          if (isAcquisitionResourceBudget(error)) {
+            (j.budgetDeferred ||= []).push({ item: j.current, lane: error.lane });
+            j.current = null;
+            j.pending = 0;
+            delete j.collectionWait;
+            if (this.get(id).status === 'stopping') {
+              this.finish(j, 'stopped');
+              return;
+            }
+            checkpoint(j);
+            continue;
+          }
           if (batch && error.code === 'ACQUISITION_PAID_UNKNOWN') {
             this.parkCandidate(j);
             checkpoint(j);
@@ -1816,6 +1937,9 @@ export class BatchJobs {
       pendingCandidates: summary
         ? undefined
         : job.pendingCandidates?.map(({ item, progress }) => ({ ...item, progress })),
+      deferredEvidence: undefined,
+      budgetDeferred: undefined,
+      yieldedForEvidence: undefined,
       queue: undefined,
       seen: undefined,
       skippedDomains: undefined,
@@ -1828,7 +1952,8 @@ export class BatchJobs {
           }
         : {}),
       message: labels[job.reason] || '正在搜索与研究客户',
-      queued: job.queue.length,
+      queued:
+        job.queue.length + (job.deferredEvidence?.length || 0) + (job.budgetDeferred?.length || 0),
     };
   }
   abortCollectors() {
