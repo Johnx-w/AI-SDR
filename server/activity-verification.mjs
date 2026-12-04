@@ -95,8 +95,9 @@ export async function verifyCompanyActivity(
   company,
   trace,
   paidResearch,
+  proof,
 ) {
-  const request = activityRequest(
+  const original = activityRequest(
     sources,
     {
       scope: target.product_scope,
@@ -105,6 +106,11 @@ export async function verifyCompanyActivity(
     },
     company,
   );
+  const activity = proof?.activity(original, sources);
+  if (activity && !activity.hasSources)
+    return { result: 'uncertain', reason: '官网业务缺少可以定位的原文证据', sources: [] };
+  const request = activity?.request || original;
+  const readVerdict = activity?.read || ((response) => readActivityVerdict(response, sources));
   const key = researchCacheKey({
     ...request,
     identity:
@@ -120,7 +126,7 @@ export async function verifyCompanyActivity(
     try {
       const cached = store.modelResponse(key);
       if (cached) {
-        const verdict = readActivityVerdict(cached, sources);
+        const verdict = readVerdict(cached);
         usage.cache_hits++;
         if (trace) trace.reused = true;
         return verdict;
@@ -137,7 +143,7 @@ export async function verifyCompanyActivity(
     response = await model.research(request);
     addModelTokens(usage, response);
   }
-  const verdict = readActivityVerdict(response, sources);
+  const verdict = readVerdict(response);
   if (key) {
     try {
       store.saveModelResponse(key, response);

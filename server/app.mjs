@@ -28,6 +28,7 @@ import {
   validateAutoFirstTouch,
 } from './batch-jobs.mjs';
 import { acquisitionOutreachSources } from './acquisition-outreach.mjs';
+import { normalizeAcquisitionResourceLimits } from './acquisition-budget.mjs';
 import {
   AcquisitionReviews,
   acquisitionReviewSubmission,
@@ -88,6 +89,13 @@ const types = {
 const maxJsonBytes = 32768;
 const compress = promisify(gzip);
 const brotli = promisify(brotliCompress);
+function validateResourceBudget(value) {
+  try {
+    return normalizeAcquisitionResourceLimits(value);
+  } catch (error) {
+    throw new ApiError(400, error.message);
+  }
+}
 export function validateInput(input, { requireOutreachConfirmation = false } = {}) {
   const target = validateTarget(input);
   if (input.auto_first_touch !== undefined)
@@ -103,6 +111,8 @@ export function validateInput(input, { requireOutreachConfirmation = false } = {
       validateAutoFirstTouch(input.auto_follow_up) && target.auto_first_touch === true;
   if (input.research_budget !== undefined)
     target.research_budget = validateResearchBudget(input.research_budget);
+  const limits = validateResourceBudget(input.resource_budget);
+  if (limits) target.resource_budget = limits;
   // The saved seed participates in request idempotency; dispatch has its own scoped plan.
   if (target.query_mode === 'auto') return { ...target, search_query: buildSearchQuery(target) };
   if (
@@ -220,6 +230,7 @@ export function createApp({
       discoveryReady: (id) => provider.discoveryReady(id),
       operationProgress: (id) => provider.operationProgress(id),
       identityVersion: provider.identityVersion,
+      acquisitionWorkflowFor: provider.acquisitionWorkflowFor,
       assertAutomaticIdentityIntegrity: () => provider.assertAutomaticIdentityIntegrity(),
       readLeads: verifiedLeads,
       readLead: (id) => library().localDetail(id).lead,
@@ -510,12 +521,14 @@ export function createApp({
     const lead = provider.decorateLeads({ leads: [data.lead] }, { withResponsibilities: true })
       .leads[0];
     const sources = provider.acquisitionSources(id);
+    const registration = provider.registrationFor(lead, sources);
     return {
       ...data,
       lead: {
         ...lead,
         contactResponsibilitiesLoaded: true,
         ...(sources.length ? { acquisitionSources: sources } : {}),
+        ...(registration ? { registration } : {}),
       },
     };
   };
@@ -1093,12 +1106,14 @@ export function createApp({
               { withResponsibilities: true },
             ).leads[0];
             const sources = provider.acquisitionSources(lead.id);
+            const registration = provider.registrationFor(lead, sources);
             return {
               ...data,
               lead: {
                 ...lead,
                 contactResponsibilitiesLoaded: true,
                 ...(sources.length ? { acquisitionSources: sources } : {}),
+                ...(registration ? { registration } : {}),
               },
             };
           });
@@ -1409,6 +1424,12 @@ export function createApp({
                       ? { executionVersion: job.executionVersion, isMaintaining }
                       : {}),
                     ...(review ? { identityVersion: provider.identityVersion, review } : {}),
+                    ...(job.workflowVersion
+                      ? {
+                          workflowVersion: job.workflowVersion,
+                          platformFilters: job.platformFilters,
+                        }
+                      : {}),
                   },
                 );
                 return json(response, 200, { resolution: reviews().settle(job.id, index, output) });
@@ -1441,6 +1462,7 @@ export function createApp({
                 reviewJob(
                   await jobs().resume(suffix[0], {
                     sourceControlRevision: body.sourceControlRevision,
+                    resourceLimits: validateResourceBudget(body.resource_budget),
                   }),
                 ),
               );

@@ -15,6 +15,7 @@ import { marketLabel } from '../domain/lead-library-filters';
 
 interface ProfileLead {
   acquisitionSources?: Prospect['acquisitionSources'];
+  registration?: Prospect['registration'];
   locationEvidence?: Prospect['locationEvidence'];
   facts?: { field: string; value: unknown }[];
   id?: string;
@@ -226,21 +227,23 @@ export function CustomerProfile({
     if (market && (market.status !== 'unknown' || !markets.has(market.country)))
       markets.set(market.country, market.status);
   }
+  const registrationUrl = evidenceUrl(lead.registration?.source_url);
+  const registration = registrationUrl ? lead.registration : undefined;
+  const legalName = lead.companyIdentity?.legal_name || registration?.legal_name;
   const extra = [
     ...Array.from(markets, ([market, status]) => [
       '是否服务' + (market === 'worldwide' ? '所选出口市场' : countryFor(market)?.zh || market),
       status === 'matched' ? '官网已确认' : status === 'not_matched' ? '官网明确不服务' : '待核实',
     ]),
     ...(aliases.length ? [['官网名称／别名', aliases.join('、')]] : []),
-    ...(lead.companyIdentity?.legal_name &&
-    identityKey(lead.companyIdentity.legal_name) !== identityKey(lead.name)
+    ...(legalName && (registration || identityKey(legalName) !== identityKey(lead.name))
       ? [
           [
             '经营法人名称',
-            lead.companyIdentity.legal_name +
-              (lead.companyIdentity.status === 'legal_name_self_reported'
+            legalName +
+              (lead.companyIdentity?.status === 'legal_name_self_reported'
                 ? '（官网自述）'
-                : lead.companyIdentity.status === 'legal_name_manual_confirmed'
+                : lead.companyIdentity?.status === 'legal_name_manual_confirmed'
                   ? '（人工确认）'
                   : ''),
           ],
@@ -488,7 +491,10 @@ export function CustomerProfile({
             ))}
           </details>
         )}
-        {(extra.length > 0 || !!industryProfile || !!lead.companyIdentity?.notes?.length) && (
+        {(extra.length > 0 ||
+          !!registration ||
+          !!industryProfile ||
+          !!lead.companyIdentity?.notes?.length) && (
           <details className="profile-more-details">
             <summary>更多企业资料</summary>
             <dl className="profile-extra-fields">
@@ -498,6 +504,23 @@ export function CustomerProfile({
                   <dd>{formatBeijingText(value)}</dd>
                 </div>
               ))}
+              {registration && (
+                <div>
+                  <dt>企业登记号</dt>
+                  <dd>
+                    {countryFor(registration.jurisdiction)?.zh || registration.jurisdiction}
+                    {' · ' + registration.number + ' '}
+                    <a
+                      className="text-link"
+                      href={registrationUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      查看登记证据
+                    </a>
+                  </dd>
+                </div>
+              )}
               {industryProfile && (
                 <div>
                   <dt>客户行业画像</dt>

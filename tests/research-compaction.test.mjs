@@ -243,3 +243,73 @@ test('精简缺口不能拼接为企业、产品、评级引文', async () => {
   );
   assert.equal(valid.company_name, 'Example Blinds Ltd');
 });
+
+test('经营主体引用可核对官网可见链接文字及唯一路径末尾斜杠差异', () => {
+  for (const [host, name, product, suffix] of [
+    ['north-shades.example.org', 'North Shades', 'roller blinds', '/'],
+    ['cove-blinds.example.net', 'Cove Blinds', 'roman blinds', '/?market=us'],
+  ]) {
+    const home = `https://${host}/`;
+    const cited = home + 'about' + suffix;
+    const captured = cited.replace(/about\//, 'about');
+    const rawQuote = `${name} supplies [${product}](${home}products/) and fits them.`;
+    const modelQuote = `${name} supplies ${product} and fits them.`;
+    const text = `Company overview\n${rawQuote}`;
+    const fixture = {
+      source_url: home,
+      research_pages: [{ source_url: captured, text }],
+      evidence_by_url: new Map([[captured, { origins: [{ text, snapshotId: host }] }]]),
+    };
+    const entity = (quote, url) => response({ entity_type: evidence('business', quote, url) });
+    assert.equal(
+      parseCompanyResearch(entity(modelQuote, captured), fixture, target).entity_type,
+      'business',
+    );
+    assert.equal(
+      parseCompanyResearch(entity(rawQuote, cited), fixture, target).entity_type,
+      'business',
+    );
+    const correct = parseCompanyResearch(entity(modelQuote, cited), fixture, target);
+    assert.equal(correct.entity_type, 'business');
+    assert.deepEqual(
+      correct.facts.find(({ field }) => field === 'entity_type'),
+      {
+        field: 'entity_type',
+        value: 'business',
+        source_url: captured,
+        quote: rawQuote,
+        snapshot_id: host,
+        quote_offset: text.indexOf(rawQuote),
+      },
+    );
+    for (const [quote, url] of [
+      [modelQuote, 'https://other.example.com/about/'],
+      [modelQuote, home + 'about/?market=uk'],
+      [modelQuote.replace('supplies', 'manufactures'), cited],
+      [`${name} supplies ${home}products/ and fits them.`, cited],
+    ]) {
+      assert.equal(
+        parseCompanyResearch(entity(quote, url), fixture, target).entity_type,
+        'unknown',
+      );
+    }
+    const exactSource = { source_url: cited, text: 'Contact the site owner.' };
+    assert.equal(
+      parseCompanyResearch(
+        entity(modelQuote, cited),
+        { ...fixture, research_pages: [...fixture.research_pages, exactSource] },
+        target,
+      ).entity_type,
+      'unknown',
+    );
+    const gap = text.replace(' and fits', RESEARCH_GAP + 'and fits');
+    assert.equal(
+      parseCompanyResearch(
+        entity(modelQuote, cited),
+        { ...fixture, research_pages: [{ source_url: captured, text: gap }] },
+        target,
+      ).entity_type,
+      'unknown',
+    );
+  }
+});

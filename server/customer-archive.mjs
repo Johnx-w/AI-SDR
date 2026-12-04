@@ -9,7 +9,13 @@ import {
   CUSTOMER_FIELD_ALIASES,
 } from './customer-fields.mjs';
 import { domainKey } from './website-identity.mjs';
-import { acquisitionUrl, subjectName } from './acquisition-subject.mjs';
+import {
+  acquisitionUrl,
+  applyOperatorStatements,
+  operatorEvidenceResolution,
+  subjectName,
+  supportsOperatorFact,
+} from './acquisition-subject.mjs';
 import { checkMirrorMaintenance } from './mirror-maintenance.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -25,6 +31,44 @@ const unclearMirror = (record) =>
 const ownedMirror = (record) =>
   fail(409, `客户「${companyName(record)}」的飞书记录已属于另一份本地档案，请核对`);
 const reportColumns = new Set(['评级依据摘要', '最近联系时间', '最近回复时间', '邮箱有效性']);
+const legalKey = (value) =>
+  value
+    ?.normalize('NFKC')
+    .toLowerCase()
+    .replace(/\bltd\b/g, 'limited')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+
+function differentOperators(candidate, lead) {
+  if (domainKey(lead.website) === domainKey(candidate.source_url)) return false;
+  const previous = (candidate.comparisons || []).find(
+    (comparison) =>
+      comparison.record_id === lead.record_id &&
+      acquisitionUrl(comparison.source_url) === acquisitionUrl(lead.website) &&
+      [comparison.name, comparison.legal_name].some(
+        (name) => subjectName(name) === subjectName(lead.name),
+      ),
+  );
+  const priorLegal = previous?.legal_name || lead.legal_name;
+  if (
+    !candidate.legal_name ||
+    !priorLegal ||
+    (lead.legal_name && legalKey(lead.legal_name) !== legalKey(priorLegal)) ||
+    legalKey(candidate.legal_name) === legalKey(priorLegal)
+  )
+    return false;
+  const ownLegal = (facts, name, website) =>
+    facts.some(
+      (fact) => fact.field === 'legal_company_name' && supportsOperatorFact(fact, name, website),
+    );
+  return (
+    ownLegal(candidate.operator_evidence || [], candidate.legal_name, candidate.source_url) &&
+    ownLegal(
+      previous?.evidence || JSON.parse(lead.operator_evidence || '[]'),
+      priorLegal,
+      lead.website,
+    )
+  );
+}
 
 function matchesMirrorInsert(record, fields, customerId) {
   const savedId = recordCustomerId(record);
@@ -144,22 +188,46 @@ export class CustomerArchive {
     if (entry)
       this.library.upsert(this.decorate({ leads: [mapFeishuRecord(entry.record)] }).leads[0]);
   }
-  acquisitionMatch({ source_url, name, registration, legal_name, aliases = [] }) {
+  acquisitionMatch(acquisition) {
+    const { record_id, conflict } = this.probeAcquisitionIdentity(acquisition);
+    return record_id ? { record_id } : conflict ? { conflict } : {};
+  }
+  probeAcquisitionIdentity(acquisition) {
+    const proofAware = acquisition.identity_resolution === operatorEvidenceResolution;
+    const resolved = proofAware ? applyOperatorStatements(acquisition) : acquisition;
+    const {
+      source_url,
+      name,
+      registration,
+      legal_name,
+      aliases = [],
+      regional_operator,
+    } = resolved;
+    const ambiguous = (conflict, comparators = []) => ({
+      status: 'ambiguous',
+      conflict,
+      comparators,
+    });
+    const sameSubject = (record_id) => ({ status: 'same', record_id, comparators: [] });
+    if (resolved.operator_conflict) return ambiguous('官网法律声明中的经营主体或登记编号证据冲突');
     const url = acquisitionUrl(source_url);
     const normalizedName = subjectName(name);
     if (registration) {
       const owner = this.library.db
         .prepare(
-          `SELECT record_id,json_extract(data,'$.acquisition.name') AS name FROM customer_archive_sync
+          `SELECT record_id,json_extract(data,'$.acquisition.name') AS name,
+          json_extract(data,'$.acquisition.legal_name') AS legal_name FROM customer_archive_sync
           WHERE scope=? AND json_extract(data,'$.acquisition.registration.key')=?`,
         )
         .get(this.library.scope, registration.key);
       if (owner) {
-        return subjectName(owner.name) === normalizedName
-          ? { record_id: owner.record_id }
-          : { conflict: '相同登记编号对应不同经营法人名称，主体待核实' };
+        return subjectName((proofAware && owner.legal_name) || owner.name) === normalizedName
+          ? sameSubject(owner.record_id)
+          : ambiguous('相同登记编号对应不同经营法人名称，主体待核实');
       }
     }
+    const names = new Set([name, ...aliases].filter(Boolean).map(subjectName).filter(Boolean));
+    const lookupNames = proofAware ? [...names] : [normalizedName];
     const potential = this.library.db
       .prepare(
         `SELECT c.record_id, json_extract(c.summary,'$.name') AS name,
@@ -167,24 +235,29 @@ export class CustomerArchive {
         coalesce(json_extract(a.data,'$.acquisition.legal_name'),json_extract(a.data,'$.acquisition.registration.evidence.value')) AS legal_name,
         json_extract(a.data,'$.acquisition.aliases') AS aliases,
         json_extract(a.data,'$.acquisition.registration.key') AS registration_key,
-        json_extract(a.data,'$.acquisition.registration.kind') AS registration_kind
+        json_extract(a.data,'$.acquisition.registration.kind') AS registration_kind,
+        json_extract(a.data,'$.acquisition.operator_evidence') AS operator_evidence
       FROM lead_library_customers c LEFT JOIN customer_archive_sync a
         ON a.scope=c.scope AND a.record_id=c.record_id
       WHERE c.scope=? AND (json_extract(c.summary,'$.domain')=?
-        OR acquisition_subject_name(json_extract(c.summary,'$.name'))=?)`,
+        OR acquisition_subject_name(json_extract(c.summary,'$.name')) IN (SELECT value FROM json_each(?)))`,
       )
-      .all(this.library.scope, domainKey(url), normalizedName);
-    const names = new Set([name, ...aliases].filter(Boolean).map(subjectName).filter(Boolean));
-    const legalKey = (value) =>
-      value
-        ?.normalize('NFKC')
-        .toLowerCase()
-        .replace(/\bltd\b/g, 'limited')
-        .replace(/[^\p{L}\p{N}]+/gu, '');
+      .all(this.library.scope, domainKey(url), JSON.stringify(lookupNames));
     const differentLegal = (lead) =>
       Boolean(legal_name && lead.legal_name && legalKey(legal_name) !== legalKey(lead.legal_name));
+    const provenParent = (lead) =>
+      regional_operator?.record_id === lead.record_id &&
+      acquisitionUrl(regional_operator.website) === acquisitionUrl(lead.website) &&
+      regional_operator.archived_name === lead.name &&
+      (!lead.legal_name ||
+        subjectName(regional_operator.parent) === subjectName(lead.legal_name)) &&
+      subjectName(regional_operator.legal_name) === subjectName(legal_name) &&
+      registration?.kind === 'identifier' &&
+      registration.key === regional_operator.registration?.key &&
+      Boolean(registration.registry_evidence?.snapshot_id);
     const compatible = potential.filter(
       (lead) =>
+        !provenParent(lead) &&
         (!registration || !lead.registration_key) &&
         (!differentLegal(lead) || acquisitionUrl(lead.website) === url),
     );
@@ -192,23 +265,55 @@ export class CustomerArchive {
       (lead) =>
         !differentLegal(lead) &&
         domainKey(lead.website) === domainKey(url) &&
+        !(
+          (/^\/(?:emea\/)?(?:uk|gb)(?:[/-]|$)/i.test(new URL(url).pathname) &&
+            /^\/(?:americas\/)?us(?:[/-]|$)/i.test(
+              new URL(acquisitionUrl(lead.website)).pathname,
+            )) ||
+          (/^\/(?:americas\/)?us(?:[/-]|$)/i.test(new URL(url).pathname) &&
+            /^\/(?:emea\/)?(?:uk|gb)(?:[/-]|$)/i.test(
+              new URL(acquisitionUrl(lead.website)).pathname,
+            ))
+        ) &&
         [lead.name, ...JSON.parse(lead.aliases || '[]')].some((value) =>
           names.has(subjectName(value)),
         ),
     );
-    if (same.length === 1) return { record_id: same[0].record_id };
-    if (compatible.length)
-      return { conflict: '同域或名称相近的既有企业缺少可区分的登记依据，主体待核实' };
+    if (same.length === 1) return sameSubject(same[0].record_id);
+    const comparators = (proofAware ? potential : compatible).filter(
+      (lead) =>
+        !provenParent(lead) &&
+        !(proofAware && differentOperators(resolved, lead)) &&
+        !(
+          proofAware &&
+          registration?.kind === 'identifier' &&
+          lead.registration_kind === 'identifier' &&
+          lead.registration_key !== registration.key &&
+          domainKey(lead.website) !== domainKey(url)
+        ),
+    );
+    if (comparators.length)
+      return ambiguous(
+        '同域或名称相近的既有企业缺少可区分的登记依据，主体待核实',
+        comparators.map(({ record_id, name, website, legal_name }) => ({
+          record_id,
+          name,
+          website,
+          legal_name,
+        })),
+      );
     if (
       potential.some(
         (lead) =>
+          !provenParent(lead) &&
+          !proofAware &&
           subjectName(lead.name) === normalizedName &&
           (lead.registration_kind === 'registered_office' ||
             registration?.kind === 'registered_office'),
       )
     )
-      return { conflict: '同名企业的登记证据或注册地址不一致，主体待核实' };
-    return {};
+      return ambiguous('同名企业的登记证据或注册地址不一致，主体待核实');
+    return { status: 'distinct', comparators: [] };
   }
   acquisitionWrite(operationId) {
     return this.library.db
@@ -247,11 +352,10 @@ export class CustomerArchive {
       .all(this.library.scope)
       .map(({ url, ...row }) => ({ ...row, domain: domainKey(url) }));
   }
-  observeAcquisition(id, operationId, source, fields = {}) {
-    const entry = this.entry(id);
-    // Fill new evidence without changing the original owner, website or manually maintained values.
-    const previous = entry?.record || this.library.localDetail(id, { withMetadata: false }).lead;
-    const priorFields = previous.fields || {};
+  acquisitionObservationPatch(id, fields, priorFields) {
+    priorFields ??=
+      (this.entry(id)?.record || this.library.localDetail(id, { withMetadata: false }).lead)
+        .fields || {};
     const patch = {};
     const definitions = Object.keys(priorFields).map((field_name) => ({ field_name }));
     const storedKey = (name) => resolveCustomerField(definitions, name) || name;
@@ -271,8 +375,26 @@ export class CustomerArchive {
       ].join('\n');
       if (products !== old) patch[storedKey('相关产品')] = products;
     }
+    return patch;
+  }
+  observeAcquisition(id, operationId, source, fields = {}) {
+    const entry = this.entry(id);
+    // Fill new evidence without changing the original owner, website or manually maintained values.
+    const previous = entry?.record || this.library.localDetail(id, { withMetadata: false }).lead;
+    const priorFields = previous.fields || {};
+    const patch = this.acquisitionObservationPatch(id, fields, priorFields);
     const strengthen = entry?.acquisition && !entry.acquisition.registration && source.registration;
-    if (Object.keys(patch).length || strengthen) {
+    const operatorEvidence =
+      source.identity_resolution === operatorEvidenceResolution &&
+      entry?.acquisition &&
+      !entry.acquisition.legal_name &&
+      source.legal_name &&
+      (source.operator_evidence || []).filter(
+        (fact) =>
+          fact.field === 'legal_company_name' &&
+          supportsOperatorFact(fact, source.legal_name, source.source_url),
+      );
+    if (Object.keys(patch).length || strengthen || operatorEvidence?.length) {
       const record = {
         ...(entry?.record || { record_id: id, created_time: previous.createdAt }),
         fields: { ...priorFields, ...patch },
@@ -280,13 +402,22 @@ export class CustomerArchive {
       const mirror = {
         ...entry,
         record,
-        ...(strengthen
+        ...(strengthen || operatorEvidence?.length
           ? {
               acquisition: {
                 ...entry.acquisition,
-                registration: source.registration,
+                ...(strengthen ? { registration: source.registration } : {}),
                 legal_name: source.legal_name,
-                aliases: source.aliases,
+                aliases:
+                  source.identity_resolution === operatorEvidenceResolution
+                    ? [
+                        ...new Set([
+                          ...(entry.acquisition.aliases || []),
+                          ...(source.aliases || []),
+                        ]),
+                      ]
+                    : source.aliases,
+                ...(operatorEvidence?.length ? { operator_evidence: operatorEvidence } : {}),
               },
             }
           : {}),
@@ -315,6 +446,16 @@ export class CustomerArchive {
         .all(socialLink.path, this.library.scope, id, socialLink.path);
       this.library.upsert({ id, [socialLink.field]: rows.map(({ url }) => url) });
     }
+  }
+  websiteDossiers(domain) {
+    return this.library.db
+      .prepare(
+        "SELECT record_id AS id,json_extract(summary,'$.name') AS name,json_extract(summary,'$.website') AS website FROM lead_library_customers WHERE scope=? AND json_extract(summary,'$.domain')=? LIMIT 3",
+      )
+      .all(this.library.scope, domain);
+  }
+  acquisitionRegistration(id) {
+    return this.entry(id)?.acquisition?.registration;
   }
   acquisitionSources(id) {
     return this.library.db
@@ -346,6 +487,8 @@ export class CustomerArchive {
     )
       throw fail(400, '客户档案写入参数无效');
     if (action === 'insert' && !clientToken) throw fail(400, '新增客户需要稳定操作编号');
+    if (acquisition?.identity_resolution === operatorEvidenceResolution)
+      acquisition = applyOperatorStatements(acquisition);
     const id =
       action === 'insert'
         ? 'local_' + createHash('sha256').update(clientToken).digest('hex').slice(0, 40)
@@ -362,7 +505,8 @@ export class CustomerArchive {
       throw fail(400, '客户档案缺少公司名称');
     if (action === 'insert' && !domain) throw fail(400, '客户档案缺少有效官网');
     if (action === 'insert' && acquisition) {
-      if (prior?.acquisition?.operation_id === acquisition.operation_id) return old;
+      if (acquisition.operation_id && prior?.acquisition?.operation_id === acquisition.operation_id)
+        return old;
       const match = this.acquisitionMatch(acquisition);
       if (match.record_id) return { record_id: match.record_id, acquisition_duplicate: true };
       if (match.conflict) return { acquisition_conflict: match.conflict };

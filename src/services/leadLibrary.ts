@@ -38,6 +38,7 @@ export interface Prospect {
     notes?: string[];
     evidence: { field: string; value: string; quote: string; source_url: string }[];
   } | null;
+  registration?: { jurisdiction: string; number: string; source_url: string; legal_name?: string };
   domain: string;
   market: string;
   type: string;
