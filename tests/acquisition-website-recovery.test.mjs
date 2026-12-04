@@ -69,6 +69,62 @@ test('Tavily advanced follows a valid snapshot and precedes website reads and fo
   }
 });
 
+test('Tavily verification interstitials cannot supply business evidence', async () => {
+  const recoverable = 'https://shade-maker.example.org/';
+  const restricted = 'https://blind-maker.example.net/';
+  const normal = 'https://curtain-maker.example.com/';
+  const products = new URL('products/', recoverable).href;
+  const challenge = 'Verify that you are human';
+  const valid =
+    'We manufacture made-to-measure curtains. Our contact form asks you to verify that you are human.';
+  const direct = [];
+  const app = new NativeAcquisition({
+    env: {},
+    readPage: async ({ href }) => {
+      direct.push(href);
+      return { http_status: 403 };
+    },
+    providers: {
+      web: {
+        provider: 'tavily',
+        search: async ({ query }) => ({
+          results: query.includes('shade-maker') ? [{ url: products }] : [],
+        }),
+        extract: async ({ urls }) => ({
+          results: urls.map((url) => ({
+            url,
+            raw_content:
+              url === products
+                ? 'We manufacture commercial roller blinds.'
+                : url === normal
+                  ? valid
+                  : challenge,
+          })),
+        }),
+      },
+    },
+  });
+  const options = { unified: true, allowFallback: true, preferAdvanced: true };
+  try {
+    const recovered = await app.collect(recoverable, options);
+    assert.match(recovered.page_text, /We manufacture commercial roller blinds/);
+    assert.doesNotMatch(recovered.page_text, /Verify that you are human/);
+    await assert.rejects(app.collect(restricted, options), (error) =>
+      error.collection_attempts?.some(
+        (attempt) =>
+          attempt.requested_url === restricted &&
+          attempt.status === 'blocked' &&
+          attempt.failure_reason === 'human_verification',
+      ),
+    );
+    const unaffected = await app.collect(normal, options);
+    assert.match(unaffected.page_text, /We manufacture made-to-measure curtains/);
+    assert.deepEqual(direct, []);
+  } finally {
+    app.close();
+  }
+});
+
 test('a brand ownership statement links the exact candidate while a directory link cannot', () => {
   const make = (content) => ({ content, final_url: 'https://evergreen-systems.com/brands' });
   const link = '[Dawn Shade](https://www.dawnshade.co.uk/)';

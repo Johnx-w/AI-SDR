@@ -975,6 +975,7 @@ export class NativeAcquisition {
     const anySearchEnabled = unified && allowFallback && this.readAnySearchEvidence;
     const fallbackMethod = (method) => method === 'archive' || method === 'anysearch';
     const validFallback = (attempt) =>
+      (attempt.method !== 'external' || !humanVerificationPage(attempt.content || '')) &&
       (attempt.method !== 'anysearch' || anySearchEnabled) &&
       (attempt.method !== 'archive' ||
         (archiveEnabled && isRecentWebsiteArchive(attempt.archive?.captured_at, now)));
@@ -1252,7 +1253,7 @@ export class NativeAcquisition {
         }
         if (preferAdvanced && !contactOnly && !attempted.advanced.has(original)) {
           await extractSelected([original], 'advanced', reason);
-          if (researchPages.has(original)) continue;
+          if (researchPages.has(original) || blocked.has(original)) continue;
         }
         try {
           for (let hop = 0; hop < 4; hop++) {
@@ -1433,27 +1434,37 @@ export class NativeAcquisition {
     const recordExtract = (selected, depth, reason, extracted, failureReason, requestId) => {
       for (const url of selected) {
         const found = (extracted?.results || []).find((page) => websiteUrl(page.url)?.href === url);
-        const content = [found?.raw_content, found?.content].find(
+        const variants = [found?.raw_content, found?.content].filter(
+          (value) => typeof value === 'string',
+        );
+        const content = variants.find(
           (value) =>
-            typeof value === 'string' &&
+            !humanVerificationPage(value) &&
             hasUsableResearchText(researchPageText(value, value.length), value),
         );
+        const verification = !content && variants.some(humanVerificationPage);
+        if (verification) {
+          blocked.add(url);
+          failures.add(url);
+        }
         const status = record({
           requested_url: url,
           final_url: found ? url : null,
           method: 'external',
           status: content
             ? 'ok'
-            : found
-              ? 'empty'
-              : failureReason === 'provider_request_unknown'
-                ? 'unknown'
-                : 'failed',
+            : verification
+              ? 'blocked'
+              : found
+                ? 'empty'
+                : failureReason === 'provider_request_unknown'
+                  ? 'unknown'
+                  : 'failed',
           reason,
           extract_depth: depth,
-          failure_reason: failureReason,
+          failure_reason: verification ? 'human_verification' : failureReason,
           paid_request_id: requestId,
-          content: content ?? found?.raw_content ?? found?.content ?? '',
+          content: verification ? '' : (content ?? variants[0] ?? ''),
         });
         if (status === 'ok') {
           failures.delete(url);
