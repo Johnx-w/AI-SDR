@@ -32,7 +32,7 @@ export async function pdfPageImage(page) {
     .png()
     .toBuffer();
 }
-async function withPdf(bytes, fn) {
+export async function withPdf(bytes, fn) {
   const lib = await PDFiumLibrary.init();
   let doc;
   try {

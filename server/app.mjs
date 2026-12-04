@@ -553,7 +553,7 @@ export function createApp({
             direct: Number(Boolean(directTask)) + activeReviews.size,
             outreach: Number(Boolean(outbound?.running)) + (outbound?.preparing?.size || 0),
             replies: outbound?.replies?.pending.size || 0,
-            whatsapp: Number(Boolean(whatsapp?.work)),
+            whatsapp: Number(Boolean(whatsapp?.work || whatsapp?.mediaWork)),
             mail: outbound?.conversations?.pending.size || 0,
             business: business.active + (business.syncing || 0),
             customers: Number(Boolean(provider.syncing)),

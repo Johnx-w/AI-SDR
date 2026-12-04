@@ -68,7 +68,15 @@ export type WhatsAppThread = {
   } | null;
 };
 
+export type MessageMedia = {
+  id: number;
+  mime: string;
+  name: string;
+  size: number | null;
+  state: 'ready' | 'pending' | 'failed' | 'large' | 'missing';
+};
 export type Message = {
+  media?: MessageMedia;
   kind: 'incoming' | 'reply' | 'note';
   text: string;
   time: string;
@@ -117,6 +125,12 @@ export function isMessageList(value: unknown): value is Message[] {
         ['incoming', 'reply', 'note'].includes(item.kind ?? '') &&
         typeof item.text === 'string' &&
         typeof item.time === 'string' &&
+        (!item.media ||
+          (Number.isSafeInteger(item.media.id) &&
+            item.media.id > 0 &&
+            typeof item.media.mime === 'string' &&
+            typeof item.media.name === 'string' &&
+            ['ready', 'pending', 'failed', 'large', 'missing'].includes(item.media.state))) &&
         (item.author == null || typeof item.author === 'string') &&
         (item.status == null || typeof item.status === 'string'),
     )

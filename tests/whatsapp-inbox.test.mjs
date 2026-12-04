@@ -679,3 +679,125 @@ test('按项目、权限和关键字在 SQLite 过滤后分页，代表规模下
     `1260 段会话、21 页，首次 ${first.toFixed(2)} ms，中位 ${elapsed[10].toFixed(2)} ms，最慢 ${elapsed.at(-1).toFixed(2)} ms，最大响应 ${bytes} 字节`,
   );
 });
+
+test('扫码号的附件按会话读取，号码断开后仍能查看，撤回后不可访问', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const linked = await f.api('whatsapp/baileys', { body: { name: '售后' } });
+  await f.completeLink(linked.id);
+  f.linkedEvent('media-pic', '', {
+    content: {
+      imageMessage: {
+        mimetype: 'image/jpeg',
+        directPath: '/photo',
+        mediaKey: Buffer.alloc(32),
+        caption: '色样',
+      },
+    },
+  });
+  f.linkedEvent('media-text', '普通文字', { address: '12025550126@s.whatsapp.net' });
+  await eventually(async () => (await f.threads()).length === 2);
+  const rows = await f.threads();
+  const a = rows.find((v) => v.handle === '+' + customer),
+    b = rows.find((v) => v !== a);
+  const detail = await f.detail(a.id);
+  assert.equal(detail.whatsapp.canSend, true);
+  assert.equal(detail.messages[0].text, '图片 · 色样');
+  await eventually(async () => (await f.detail(a.id)).messages[0].media?.state === 'ready');
+  const { media } = (await f.detail(a.id)).messages[0];
+  const url = (id) => social + 'threads/' + id + '/media/' + media.id;
+  assert.equal((await f.request(url(a.id), { user: 'outside' })).status, 404);
+  assert.equal((await f.request(url(b.id))).status, 404);
+  assert.equal((await f.detail(b.id)).messages[0].media, undefined);
+  const range = await f.request(url(a.id), { headers: { Range: 'bytes=1-3' } });
+  assert.equal(range.status, 206);
+  assert.equal(await range.text(), 'hot');
+  const [account] = await f.inboxes();
+  await f.api('inboxes/' + linked.id + '/disconnect', { body: { version: account.version } });
+  for (const row of rows) assert.match((await f.detail(row.id)).whatsapp.issue, /号码已断开连接/);
+  assert.equal(await (await f.request(url(a.id))).text(), 'photo');
+  await f.api('whatsapp/baileys/' + linked.id, { body: {} });
+  await f.completeLink(linked.id);
+  f.linkedEvent('media-withdraw', '', {
+    content: { protocolMessage: { type: 0, key: { id: 'media-pic' } } },
+  });
+  await eventually(async () => (await f.request(url(a.id))).status === 404);
+  assert.equal((await f.detail(a.id)).messages[0].media, undefined);
+});
+
+test('旧图片用同会话的下一条消息请求历史，补回原件不重复入库，一次性图片不保存', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const linked = await f.api('whatsapp/baileys', { body: { name: '色样咨询' } });
+  await f.completeLink(linked.id);
+  f.linkedEvent('photo-old', '', { content: { imageMessage: { caption: '色样' } } });
+  f.linkedEvent('photo-after', '请按这张图配色');
+  const part = { directPath: '/photo', mediaKey: Buffer.alloc(32), mimetype: 'image/jpeg' };
+  f.linkedEvent('photo-once', '', { content: { imageMessage: { ...part, viewOnce: true } } });
+  await eventually(async () => (await f.threads()).length === 1);
+  const [thread] = await f.threads();
+  const messages = async () => (await f.detail(thread.id)).messages;
+  const [old, , once] = await messages();
+  assert.equal(old.media.state, 'missing');
+  assert.equal(once.media, undefined);
+  await f.api('threads/' + thread.id + '/history', { body: { attachment: old.media.id } });
+  assert.equal(f.historyRequests[0].key.id, 'photo-after');
+  const packet = {
+    ...f.packet('photo-old', '', false, f.now()),
+    message: { imageMessage: { ...part, caption: '色样' } },
+  };
+  f.sockets.at(-1).socket.ev.emit('messaging-history.set', { messages: [packet, packet] });
+  await eventually(async () => (await messages())[0].media.state === 'ready');
+  assert.equal((await messages()).length, 3);
+  assert.equal((await messages())[0].text, '图片 · 色样');
+  assert.equal(f.sent.length, 0);
+});
+
+test('Meta 只下载本号码的媒体，历史重放补回原件，失败后可重试', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  await f.connectMeta();
+  const receive = async (id, field) =>
+    assert.equal(
+      (
+        await f.webhook(
+          f.event(metaPhone, {
+            messages: [
+              {
+                id: 'wamid.' + id,
+                from: customer,
+                timestamp: Math.floor(f.now() / 1000),
+                type: 'document',
+                document: field,
+              },
+            ],
+          }),
+        )
+      ).status,
+      200,
+    );
+  await receive('paper', { caption: '规格表' });
+  const [thread] = await f.threads();
+  const messages = async () => (await f.detail(thread.id)).messages;
+  assert.equal((await messages())[0].media.state, 'missing');
+  const field = { id: '66221', mime_type: 'text/plain', filename: '规格表.txt', caption: '规格表' };
+  await receive('paper', field);
+  await eventually(async () => (await messages())[0].media?.state === 'failed');
+  const url = 'threads/' + thread.id + '/media/' + (await messages())[0].media.id;
+  f.mediaFiles.set('/66221', Buffer.from('蓝色 100cm'));
+  await f.api(url + '/retry', { body: {} });
+  await eventually(async () => (await messages())[0].media.state === 'ready');
+  await receive('paper', field);
+  assert.equal((await messages()).length, 1);
+  assert.equal((await messages())[0].text, '文件 · 规格表');
+  f.mediaFiles.clear();
+  const calls = f.graphCalls.length;
+  assert.equal((await f.api(url + '/preview', { body: {} })).text, '蓝色 100cm');
+  const res = await f.request(social + url + '?download=1');
+  assert.match(res.headers.get('content-disposition'), /^attachment/);
+  assert.equal(await res.text(), '蓝色 100cm');
+  assert.equal(f.graphCalls.length, calls);
+  assert.doesNotMatch(JSON.stringify(await messages()), /66221|lookaside|mediaKey/);
+  await receive('private', { ...field, view_once: true });
+  assert.equal((await messages())[1].media, undefined);
+});

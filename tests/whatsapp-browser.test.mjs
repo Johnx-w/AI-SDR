@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
@@ -316,5 +316,123 @@ test(
     await linkedRow.getByRole('button', { name: '重新连接' }).click();
     await desktop.getByRole('dialog').getByRole('button', { name: '重新连接' }).click();
     await desktop.getByRole('img', { name: 'WhatsApp 关联设备二维码' }).waitFor();
+  },
+);
+
+test(
+  '从社媒沟通查看不同会话的图片、视频、文档和断开状态',
+  { skip: !canRun, timeout: 60000 },
+  async (t) => {
+    const f = await startWhatsAppFixture({ authGateway: true });
+    t.after(f.close);
+    const linked = await f.api('whatsapp/baileys', { body: { name: '售后收件箱' } });
+    await f.completeLink(linked.id);
+    const file = (name) => readFileSync(new URL('./fixtures/' + name, import.meta.url));
+    function add(id, type, name, mimetype, customerName, address, outgoing = false) {
+      f.mediaFiles.set('/' + id, file(name));
+      f.linkedEvent(id, '', {
+        address,
+        name: customerName,
+        outgoing,
+        content: {
+          [type + 'Message']: {
+            fileName: name,
+            mimetype,
+            directPath: '/' + id,
+            mediaKey: Buffer.alloc(32),
+          },
+        },
+      });
+    }
+    add('photo1', 'image', 'material-spec.webp', 'image/webp', '色样客户');
+    add(
+      'video1',
+      'video',
+      'material-spec-demo.mp4',
+      'video/mp4',
+      '产品客户',
+      '12025550126@s.whatsapp.net',
+    );
+    add(
+      'paper1',
+      'document',
+      'quote-table.pdf',
+      'application/pdf',
+      '产品客户',
+      '12025550126@s.whatsapp.net',
+      true,
+    );
+    f.linkedEvent('no-file', '普通消息', {
+      address: '12025550127@s.whatsapp.net',
+      name: '文字客户',
+    });
+    await eventually(async () => {
+      const rows = await f.threads();
+      return (
+        rows.length === 3 &&
+        (await Promise.all(rows.map((r) => f.detail(r.id))))
+          .flatMap((d) => d.messages)
+          .filter((m) => m.media?.state === 'ready').length === 3
+      );
+    });
+    const [account] = await f.inboxes();
+    await f.api('inboxes/' + linked.id + '/disconnect', { body: { version: account.version } });
+    const browser = await chromium.launch({ executablePath });
+    t.after(() => browser.close());
+    for (const width of [1104, 390]) {
+      const page = await browser.newPage({
+        viewport: { width, height: width === 390 ? 844 : 713 },
+        httpCredentials: { username: 'owner', password: users.owner },
+      });
+      page.setDefaultTimeout(6500);
+      await page.goto(f.origin);
+      const menu = page.getByRole('button', { name: '展开导航' });
+      if (await menu.isVisible()) await menu.click();
+      await page.getByRole('link', { name: '社媒沟通', exact: true }).click();
+      const list = page.getByRole('region', { name: '会话列表' }),
+        thread = page.getByRole('region', { name: '会话内容' });
+      async function select(name) {
+        if (width === 390 && (await thread.isVisible()))
+          await thread.getByRole('button', { name: '返回会话列表' }).click();
+        await list.getByRole('button', { name: new RegExp(name) }).click();
+        await thread.getByRole('heading', { name }).waitFor();
+        await thread.getByText(/该号码下的所有会话已暂停收发/).waitFor();
+        assert.ok(await thread.getByRole('button', { name: '发送回复' }).isDisabled());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+      await select('色样客户');
+      const dialog = page.getByRole('dialog', { name: '附件预览' });
+      await thread.getByRole('button', { name: '查看大图' }).click();
+      await dialog.locator('img').evaluate((img) => img.decode());
+      assert.ok(await dialog.locator('img').evaluate((img) => img.naturalWidth > 0));
+      await dialog.getByRole('button', { name: '关闭预览' }).click();
+      if (process.env.WHATSAPP_CHECK_IMAGES)
+        await page.screenshot({
+          path: join(process.env.WHATSAPP_CHECK_IMAGES, 'media-' + width + '.png'),
+        });
+      await select('产品客户');
+      assert.equal(await thread.locator('.social-photo').count(), 0);
+      await thread.locator('video').waitFor();
+      await page.waitForFunction(() => document.querySelector('video')?.videoWidth > 0);
+      await thread.locator('video').evaluate((v) => v.play());
+      await thread.getByRole('button', { name: '预览文档' }).click();
+      await dialog.getByRole('img', { name: '第 1 页' }).evaluate((img) => img.decode());
+      if (process.env.WHATSAPP_CHECK_IMAGES)
+        await page.screenshot({
+          path: join(process.env.WHATSAPP_CHECK_IMAGES, 'pdf-' + width + '.png'),
+        });
+      await dialog.getByRole('button', { name: '下一页' }).click();
+      await dialog.getByRole('img', { name: '第 2 页' }).evaluate((img) => img.decode());
+      const downloaded = page.waitForEvent('download');
+      await dialog.getByRole('link', { name: '下载原件' }).click();
+      assert.deepEqual(readFileSync(await (await downloaded).path()), file('quote-table.pdf'));
+      await dialog.getByRole('button', { name: '关闭预览' }).click();
+      await select('文字客户');
+      await thread.getByText('普通消息', { exact: true }).waitFor();
+      assert.equal(await thread.locator('.social-attachment').count(), 0);
+      await thread.getByRole('button', { name: '前往渠道设置重新连接' }).click();
+      await page.getByRole('button', { name: '重新连接', exact: true }).waitFor();
+      await page.close();
+    }
   },
 );

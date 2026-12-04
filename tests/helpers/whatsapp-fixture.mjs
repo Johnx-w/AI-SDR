@@ -60,7 +60,13 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
   const now = () => Date.now() + offset;
   let failure = '';
   let hold;
+  const mediaFiles = new Map([['/photo', Buffer.from('photo')]]);
   const sdk = {
+    async downloadContentFromMessage({ directPath }) {
+      const data = mediaFiles.get(directPath);
+      if (!data) throw Error('附件不可用');
+      return [data];
+    },
     Browsers: { macOS: () => ['ShadeFlow', 'macOS', '1'] },
     makeWASocket: ({ auth, syncFullHistory }) => {
       const ev = new EventEmitter();
@@ -120,7 +126,14 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
   const fetchImpl = async (input, init) => {
     const url = new URL(input);
     const p = url.pathname.split('/').filter(Boolean);
+    if (
+      url.hostname === 'lookaside.fbsbx.com' &&
+      init.headers.Authorization === 'Bearer fixture-token'
+    )
+      return new Response(mediaFiles.get(url.pathname));
     if (url.hostname === 'graph.facebook.com') {
+      if (mediaFiles.has('/' + p[1]) && url.searchParams.get('phone_number_id') === metaPhone)
+        return Response.json({ url: 'https://lookaside.fbsbx.com/' + p[1] });
       graphCalls.push({ method: init.method, path: url.pathname });
       if (p[1] === 'debug_token')
         return Response.json({
@@ -299,9 +312,11 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
       addressAlt,
       name = '同一客户',
       verifiedName,
+      content,
     } = {},
   ) {
     const message = packet(id, body, outgoing, time, address);
+    if (content) message.message = content;
     if (addressAlt) message.key.remoteJidAlt = addressAlt;
     sockets.at(-1).socket.ev.emit('messages.upsert', {
       type: history ? 'append' : 'notify',
@@ -391,6 +406,7 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
     mobile,
     modelCalls,
     graphCalls,
+    mediaFiles,
     sockets,
     historyRequests,
     contactSyncs,

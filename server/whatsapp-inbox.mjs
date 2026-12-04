@@ -1,3 +1,4 @@
+import { queueMedia, downloadNextMedia } from './whatsapp-media.mjs';
 import { randomUUID } from 'node:crypto';
 import {
   WhatsAppStore,
@@ -34,6 +35,7 @@ const statusRank = {
   read: 4,
 };
 const format = {
+  view_once: '一次性消息',
   image: '图片',
   audio: '语音',
   video: '视频',
@@ -130,6 +132,12 @@ export class WhatsAppInbox {
       }
       if (suspended) this.links.recover();
       suspended = false;
+      if (!this.mediaWork)
+        this.mediaWork = downloadNextMedia(this)
+          .catch(() => console.error('WhatsApp 附件保存失败'))
+          .finally(() => {
+            this.mediaWork = null;
+          });
       if (this.work) return;
       this.work = this.runNext()
         .catch(() => console.error('WhatsApp 草稿处理异常，请查看收件箱状态'))
@@ -142,7 +150,7 @@ export class WhatsAppInbox {
 
   async close() {
     clearInterval(this.timer);
-    await Promise.allSettled([this.links.close(), this.work]);
+    await Promise.allSettled([this.links.close(), this.work, this.mediaWork]);
     this.db.close();
   }
 
@@ -381,6 +389,18 @@ export class WhatsAppInbox {
       .prepare('SELECT * FROM wa_messages WHERE phone=? AND provider=?')
       .get(phone, event.provider);
     if (existing) {
+      if (
+        existing.edited === 0 &&
+        existing.kind === (outgoing ? 'reply' : 'incoming') &&
+        existing.type === event.type &&
+        event.media &&
+        queueMedia(this, existing.id, event)
+      ) {
+        this.db
+          .prepare('UPDATE wa_messages SET body=? WHERE id=?')
+          .run([format[event.type], event.body].filter(Boolean).join(' · '), existing.id);
+        this.store.refresh(existing.thread, now, false, false, true);
+      }
       if (outgoing && existing.kind === 'reply' && ['sending', 'unknown'].includes(existing.status))
         this.receipt(phone, event.provider, 'sent');
       return;
@@ -403,6 +423,12 @@ export class WhatsAppInbox {
     if (outgoing && !changed && !expired && live)
       this.db.prepare('UPDATE wa_numbers SET echo_at=? WHERE id=?').run(now, phone);
     if (changed && event.target) {
+      if (event.type === 'revoke')
+        this.db
+          .prepare(
+            'DELETE FROM wa_media WHERE message=(SELECT id FROM wa_messages WHERE thread=? AND phone=? AND provider=?)',
+          )
+          .run(thread, phone, event.target);
       this.db
         .prepare(
           `UPDATE wa_messages SET body=?,edited=? WHERE thread=? AND provider=? AND edited<>2`,
@@ -421,10 +447,10 @@ export class WhatsAppInbox {
           ? event.type === 'edit'
             ? '有消息被编辑'
             : '有消息被撤回'
-          : [format[event.type] || '其他消息', event.body, '请在手机查看']
+          : [format[event.type] || '其他消息', event.body, !event.media && '请在手机查看']
               .filter(Boolean)
               .join(' · ');
-    this.db
+    const inserted = this.db
       .prepare(
         `INSERT INTO wa_messages(phone,thread,provider,kind,type,body,time,received,
       author,status,target,source,edited) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -444,6 +470,7 @@ export class WhatsAppInbox {
         outgoing ? 'phone' : null,
         Number(changed),
       );
+    if (event.media) queueMedia(this, inserted.lastInsertRowid, event);
     if (imported) imported.add(thread);
     else this.store.refresh(thread, now, !outgoing, live && !outgoing && !changed);
   }
@@ -505,18 +532,30 @@ export class WhatsAppInbox {
     });
   }
 
-  async syncThreadHistory(id, user) {
+  async syncThreadHistory(id, user, attachment) {
     const thread = this.store.authorizedThread(id, user);
     const number = this.store.number(thread.phone);
     if (number.transport !== 'baileys' || number.disconnected)
       throw whatsappError(409, '仅已连接的 WhatsApp 扫码会话支持请求更早记录');
+    // WhatsApp sends messages preceding the anchor. For an old attachment start at its next message.
+    const target =
+      attachment &&
+      this.db
+        .prepare(
+          `SELECT time,id FROM wa_messages WHERE thread=? AND id=? AND edited=0
+      AND type IN ('image','audio','video','document','sticker') AND NOT EXISTS (SELECT 1 FROM wa_media WHERE message=wa_messages.id)`,
+        )
+        .get(id, attachment);
+    if (attachment && !target) throw whatsappError(404, '该附件无需补取');
     const anchor = this.db
       .prepare(
         `SELECT provider,kind,time FROM wa_messages
-      WHERE thread=? AND provider IS NOT NULL AND kind IN ('incoming','reply')
+      WHERE thread=? AND (time,id)>(?,?) AND provider IS NOT NULL AND kind IN ('incoming','reply')
       AND (kind='incoming' OR status IN ('sent','delivered','read')) ORDER BY time,id LIMIT 1`,
       )
-      .get(id);
+      .get(id, target?.time ?? 0, target?.id ?? 0);
+    if (attachment && !anchor)
+      throw whatsappError(422, '需要这条消息之后的聊天记录才能补取，请先在手机查看。');
     await this.links.requestHistory(number.id, thread.address, anchor);
     return { status: 'requested' };
   }
