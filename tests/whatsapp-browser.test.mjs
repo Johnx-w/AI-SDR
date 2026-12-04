@@ -339,7 +339,29 @@ test(
     await eventually(async () => /简洁 周一至周五/.test(await composer.inputValue()));
     assert.equal(await thread.getByRole('button', { name: '试聊', exact: true }).count(), 0);
     const shortHeight = (await composer.boundingBox()).height;
-    assert.ok(shortHeight <= 44, `单行 AI 草稿高度 ${shortHeight}px`);
+    assert.equal(shortHeight, 65);
+    const focusStyle = () =>
+      composer.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          focused: element === document.activeElement,
+          outline: style.outlineStyle,
+          shadow: style.boxShadow,
+          borderWidth: style.borderWidth,
+        };
+      });
+    await composer.click();
+    const clicked = await focusStyle();
+    assert.deepEqual(clicked, {
+      focused: true,
+      outline: 'none',
+      shadow: 'none',
+      borderWidth: '0px',
+    });
+    await desktop.keyboard.press('Shift+Tab');
+    assert.deepEqual(await focusStyle(), { ...clicked, focused: false });
+    await desktop.keyboard.press('Tab');
+    assert.deepEqual(await focusStyle(), clicked);
     await thread.getByText('起草依据（1）').click();
     await thread.getByText(hours + ' · FAQ', { exact: true }).waitFor();
     assert.equal(await thread.getByRole('button', { name: '使用草稿' }).count(), 0);
@@ -389,7 +411,7 @@ test(
     );
     await mobileThread.getByText('起草依据（1）').waitFor();
     assert.equal(await mobileThread.getByRole('button', { name: '试聊', exact: true }).count(), 0);
-    assert.ok((await mobileThread.getByLabel('回复内容').boundingBox()).height <= 44);
+    assert.equal((await mobileThread.getByLabel('回复内容').boundingBox()).height, 65);
     if (process.env.WHATSAPP_CHECK_IMAGES)
       await mobile.screenshot({ path: join(process.env.WHATSAPP_CHECK_IMAGES, 'mobile.png') });
     f.advance(2000);

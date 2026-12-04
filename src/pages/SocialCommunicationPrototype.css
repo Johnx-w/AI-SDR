@@ -690,10 +690,12 @@
 }
 .social-composer[data-channel='whatsapp'][data-note='false'] textarea {
   field-sizing: content;
-  min-height: 40px;
   max-height: 120px;
-  padding-block: 8px;
   line-height: 1.4;
+}
+.social-composer[data-channel='whatsapp'][data-note='false'] textarea:focus {
+  outline: none;
+  box-shadow: none;
 }
 .social-compose-hint {
   margin: 0;
