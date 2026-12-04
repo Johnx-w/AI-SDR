@@ -2,7 +2,11 @@ import { acquisitionConfig } from './acquisition-config.mjs';
 import { FeishuClient } from './feishu-direct.mjs';
 import { NativeAcquisition } from './native-acquisition.mjs';
 import { CustomerArchive } from './customer-archive.mjs';
-import { acquisitionIdentityVersion } from './acquisition-subject.mjs';
+import {
+  acquisitionIdentityVersion,
+  publicRegistration,
+  verifiedRegistration,
+} from './acquisition-subject.mjs';
 
 // HTTP routes and the batch scheduler share the direct acquisition service.
 export function createAcquisitionProvider({
@@ -39,6 +43,27 @@ export function createAcquisitionProvider({
     saveCustomerFields: (id, fields) => customers.write('update', fields, id),
     customerRecord: (id) => customers.record(id),
     acquisitionSources: (id) => customers.acquisitionSources?.(id) || [],
+    registrationFor: (lead, sources) => {
+      const registrations = [
+        customers.acquisitionRegistration?.(lead.id),
+        ...sources.map(({ registration }) => registration),
+        verifiedRegistration(lead.companyIdentity, lead.facts),
+      ]
+        .map((registration) => {
+          const value = publicRegistration(registration);
+          const legal_name = registration?.evidence?.value;
+          return value &&
+            typeof legal_name === 'string' &&
+            registration.evidence.field === 'legal_company_name'
+            ? { ...value, legal_name }
+            : value;
+        })
+        .filter(Boolean);
+      return new Set(registrations.map(({ jurisdiction, number }) => jurisdiction + ':' + number))
+        .size === 1
+        ? registrations[0]
+        : null;
+    },
     acquisitionCaptures: () => customers.acquisitionCaptures?.() || [],
     savedContactEvidence: (lead) =>
       service().store?.researchContactEvidence?.(lead.id, lead.website, {

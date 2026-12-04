@@ -458,7 +458,9 @@ function productIndexPath(path) {
 
 export function websiteRegionPath(url) {
   const path = websiteScope(url)?.path || '';
-  return path.match(/^\/(?:americas|emea|apac)\/[a-z]{2}(?:-[a-z]{2})?(?=\/|$)/i)?.[0];
+  return path.match(
+    /^\/(?:(?:americas|emea|apac)\/[a-z]{2}(?:-[a-z]{2})?|(?:us|uk|gb)\/[a-z]{2})(?=\/|$)/i,
+  )?.[0];
 }
 
 export function websitePagePriority(url, includeProducts = false, matchedPages, regionPath) {

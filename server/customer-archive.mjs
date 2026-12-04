@@ -144,7 +144,14 @@ export class CustomerArchive {
     if (entry)
       this.library.upsert(this.decorate({ leads: [mapFeishuRecord(entry.record)] }).leads[0]);
   }
-  acquisitionMatch({ source_url, name, registration, legal_name, aliases = [] }) {
+  acquisitionMatch({
+    source_url,
+    name,
+    registration,
+    legal_name,
+    aliases = [],
+    regional_operator,
+  }) {
     const url = acquisitionUrl(source_url);
     const normalizedName = subjectName(name);
     if (registration) {
@@ -183,8 +190,19 @@ export class CustomerArchive {
         .replace(/[^\p{L}\p{N}]+/gu, '');
     const differentLegal = (lead) =>
       Boolean(legal_name && lead.legal_name && legalKey(legal_name) !== legalKey(lead.legal_name));
+    const provenParent = (lead) =>
+      regional_operator?.record_id === lead.record_id &&
+      acquisitionUrl(regional_operator.website) === acquisitionUrl(lead.website) &&
+      regional_operator.archived_name === lead.name &&
+      (!lead.legal_name ||
+        subjectName(regional_operator.parent) === subjectName(lead.legal_name)) &&
+      subjectName(regional_operator.legal_name) === subjectName(legal_name) &&
+      registration?.kind === 'identifier' &&
+      registration.key === regional_operator.registration?.key &&
+      Boolean(registration.registry_evidence?.snapshot_id);
     const compatible = potential.filter(
       (lead) =>
+        !provenParent(lead) &&
         (!registration || !lead.registration_key) &&
         (!differentLegal(lead) || acquisitionUrl(lead.website) === url),
     );
@@ -192,6 +210,16 @@ export class CustomerArchive {
       (lead) =>
         !differentLegal(lead) &&
         domainKey(lead.website) === domainKey(url) &&
+        !(
+          (/^\/(?:emea\/)?(?:uk|gb)(?:[/-]|$)/i.test(new URL(url).pathname) &&
+            /^\/(?:americas\/)?us(?:[/-]|$)/i.test(
+              new URL(acquisitionUrl(lead.website)).pathname,
+            )) ||
+          (/^\/(?:americas\/)?us(?:[/-]|$)/i.test(new URL(url).pathname) &&
+            /^\/(?:emea\/)?(?:uk|gb)(?:[/-]|$)/i.test(
+              new URL(acquisitionUrl(lead.website)).pathname,
+            ))
+        ) &&
         [lead.name, ...JSON.parse(lead.aliases || '[]')].some((value) =>
           names.has(subjectName(value)),
         ),
@@ -202,6 +230,7 @@ export class CustomerArchive {
     if (
       potential.some(
         (lead) =>
+          !provenParent(lead) &&
           subjectName(lead.name) === normalizedName &&
           (lead.registration_kind === 'registered_office' ||
             registration?.kind === 'registered_office'),
@@ -315,6 +344,16 @@ export class CustomerArchive {
         .all(socialLink.path, this.library.scope, id, socialLink.path);
       this.library.upsert({ id, [socialLink.field]: rows.map(({ url }) => url) });
     }
+  }
+  websiteDossiers(domain) {
+    return this.library.db
+      .prepare(
+        "SELECT record_id AS id,json_extract(summary,'$.name') AS name,json_extract(summary,'$.website') AS website FROM lead_library_customers WHERE scope=? AND json_extract(summary,'$.domain')=? LIMIT 3",
+      )
+      .all(this.library.scope, domain);
+  }
+  acquisitionRegistration(id) {
+    return this.entry(id)?.acquisition?.registration;
   }
   acquisitionSources(id) {
     return this.library.db

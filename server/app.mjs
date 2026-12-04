@@ -510,12 +510,14 @@ export function createApp({
     const lead = provider.decorateLeads({ leads: [data.lead] }, { withResponsibilities: true })
       .leads[0];
     const sources = provider.acquisitionSources(id);
+    const registration = provider.registrationFor(lead, sources);
     return {
       ...data,
       lead: {
         ...lead,
         contactResponsibilitiesLoaded: true,
         ...(sources.length ? { acquisitionSources: sources } : {}),
+        ...(registration ? { registration } : {}),
       },
     };
   };
@@ -1093,12 +1095,14 @@ export function createApp({
               { withResponsibilities: true },
             ).leads[0];
             const sources = provider.acquisitionSources(lead.id);
+            const registration = provider.registrationFor(lead, sources);
             return {
               ...data,
               lead: {
                 ...lead,
                 contactResponsibilitiesLoaded: true,
                 ...(sources.length ? { acquisitionSources: sources } : {}),
+                ...(registration ? { registration } : {}),
               },
             };
           });

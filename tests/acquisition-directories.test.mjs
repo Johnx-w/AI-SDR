@@ -244,7 +244,10 @@ for (const [country, id] of markets.slice(0, 2))
   test(country + ' 仅使用本国获准名录，独立官网核实后写入并读回', async (t) => {
     const { job, leads, details, queries } = await run(t, country);
     assert.equal(job.inserted, 2);
-    assert.deepEqual(queries, []);
+    assert.deepEqual(
+      queries.filter((query) => !query.startsWith('site:')),
+      [],
+    );
     assert.deepEqual(leads.map((l) => l.website).sort(), expectedWebsites[country].toSorted());
     assert.equal(
       job.rows.filter((r) => r.result === 'review' || r.result === 'rejected').length,
@@ -269,7 +272,8 @@ test('待授权、目录故障、名额耗尽和无配置市场各自回退关�
   ]) {
     const { job, leads, queries } = await run(t, country, config);
     assert.deepEqual(leads.map((l) => l.website).sort(), expectedWebsites[country].toSorted());
-    assert.ok(queries.length > 0 && queries.every((q) => q.includes(country)));
+    const discoveryQueries = queries.filter((query) => !query.startsWith('site:'));
+    assert.ok(discoveryQueries.length > 0 && discoveryQueries.every((q) => q.includes(country)));
     const directory = job.searchStats.find((m) => m.directory_id);
     assert.equal(directory?.status || 'absent', expected);
   }

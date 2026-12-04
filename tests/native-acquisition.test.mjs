@@ -203,9 +203,11 @@ for (const interruptAt of ['官网正文已保存', '已派模型应答返回', 
           await fetch(origin + '/api/v1/leads/real/' + northRow.record_id)
         ).json();
         const citation = lead.acquisitionSources[0].registration.evidence.snapshot_id;
-        const active = paused.currentProgress.collection_attempts[0].snapshot_id;
+        const active = paused.currentProgress.collection_attempts.find(
+          ({ status }) => status === 'ok',
+        ).snapshot_id;
         const unused = northRow.collection_attempts.find(
-          ({ requested_url }) => requested_url === about,
+          ({ requested_url, status }) => requested_url === about && status === 'ok',
         );
         const failed = northRow.collection_attempts.find(
           ({ requested_url, method }) => requested_url === contact && method === 'node',
@@ -1159,7 +1161,7 @@ test('付费模型应答丢失后继续只核对原请求，取回结果后收�
     assert.equal(pending.pendingCandidates[0].progress.research_usage.model_calls, 1);
     assert.equal(pending.remainingTarget, 1);
     [request] = pending.pendingCandidates[0].progress.requests.filter(
-      ({ status }) => status === 'unknown',
+      ({ status, kind }) => status === 'unknown' && kind === 'model_extraction',
     );
     assert.equal(request.kind, 'model_extraction');
     assert.equal(request.id, sentRequestId);
@@ -1170,7 +1172,11 @@ test('付费模型应答丢失后继续只核对原请求，取回结果后收�
     const api = origin + '/api/v1';
     const url = api + '/acquisition/jobs/' + id;
     const pending = await jobAt(url, 'partial');
-    assert.equal(pending.pendingCandidates[0].progress.requests[0].id, request.id);
+    assert.equal(
+      pending.pendingCandidates[0].progress.requests.find(({ kind }) => kind === 'model_extraction')
+        .id,
+      request.id,
+    );
     assert.equal(extractionCalls, 1);
     remoteAvailable = true;
     await Promise.all([
@@ -1563,7 +1569,9 @@ test('单个企业研究应答丢失后继续处理两个独立候选', async ()
     }
     assert.equal(job.inserted, 2, job.reason);
     assert.deepEqual(
-      job.pendingCandidates.map((item) => item.progress.requests[0].id),
+      job.pendingCandidates.map(
+        (item) => item.progress.requests.find(({ kind }) => kind === 'model_extraction').id,
+      ),
       [interrupted],
     );
     assert.equal(job.researched, 3);
@@ -4779,7 +4787,7 @@ test('获客任务按官网证据收录两家，空壳与参展商待核实，�
     );
     assert.equal(
       review.evidence.facts.find((fact) => fact.field === 'admission_facts').snapshot_id,
-      job.rows[4].collection_attempts[0].snapshot_id,
+      job.rows[4].collection_attempts.find(({ status }) => status === 'ok').snapshot_id,
     );
     assert.ok(
       review.evidence.collection_attempts.every(
@@ -5242,7 +5250,7 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     );
     assert.equal(
       lead.acquisitionSources[0].registration.evidence.snapshot_id,
-      job.rows[0].collection_attempts[0].snapshot_id,
+      job.rows[0].collection_attempts.find(({ status }) => status === 'ok').snapshot_id,
     );
     assert.equal(
       (await (await fetch(base + '/leads/real/list?page=1')).json()).sync.pendingWrites,

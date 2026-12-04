@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { domainKey } from './website-identity.mjs';
+import { websiteUrl } from './branding.mjs';
 
 export const acquisitionIdentityVersion = 'registered-operator-v1';
 export const identityIntegrityCode = 'ACQUISITION_IDENTITY_INTEGRITY';
@@ -46,7 +47,8 @@ export function verifiedRegistration(identity, facts = []) {
   if (identity?.status !== 'legal_name_self_reported') return null;
   const registrations = new Map();
   for (const fact of identity.evidence || []) {
-    if (fact.field !== 'legal_company_name' || !fact.snapshot_id) continue;
+    if (fact.field !== 'legal_company_name' || !fact.snapshot_id || typeof fact.quote !== 'string')
+      continue;
     const quote = fact.quote.normalize('NFKC').replace(/\s+/g, ' ');
     const uk = /\b(?:england and wales|scotland|northern ireland|united kingdom|uk)\b/i.test(quote)
       ? /\b(?:company|registration)\s+(?:registration\s+)?(?:number|no\.?)\s*[:#]?\s*((?:[A-Z]{2}\s*)?\d{6,8})\b/i.exec(
@@ -72,7 +74,8 @@ export function verifiedRegistration(identity, facts = []) {
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, ' ')
       .trim();
-  const evidence = identity.evidence.find(
+
+  const evidence = identity.evidence?.find(
     (fact) => fact.field === 'legal_company_name' && fact.snapshot_id,
   );
   if (!evidence) return null;
@@ -101,4 +104,30 @@ export function verifiedRegistration(identity, facts = []) {
   if (offices.size !== 1) return null;
   const [[key, address_evidence]] = offices;
   return { key, kind: 'registered_office', evidence, address_evidence };
+}
+
+export function publicRegistration(registration) {
+  if (registration?.kind !== 'identifier') return null;
+  const { evidence, key } = registration;
+  const url = websiteUrl(evidence?.source_url)?.href;
+  if (!url || !evidence.snapshot_id || typeof evidence.quote !== 'string') return null;
+  const uk = /^gb-company:([A-Z]{2}\d{6}|\d{8})$/.exec(key);
+  const au = /^au-abn:(\d{11})$/.exec(key);
+  const number = (uk || au)?.[1];
+  if (
+    !number ||
+    !evidence.quote.normalize('NFKC').replace(/\s/g, '').toUpperCase().includes(number)
+  )
+    return null;
+  const registry = 'https://find-and-update.company-information.service.gov.uk/company/' + number;
+  return {
+    jurisdiction: uk ? 'GB' : 'AU',
+    number,
+    source_url:
+      uk &&
+      registration.registry_evidence?.snapshot_id &&
+      registration.registry_evidence.source_url === registry
+        ? registry
+        : url,
+  };
 }

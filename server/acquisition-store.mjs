@@ -65,6 +65,8 @@ function quotedSnapshotIds(operation) {
     operation.research,
     operation.output?.research,
     operation.acquisition,
+    operation.related_website,
+    operation.regional_operator,
     operation.assessment,
     operation.evidence,
   ])
