@@ -337,12 +337,19 @@ test(
     await thread.getByRole('button', { name: 'AI 起草', exact: true }).click();
     const composer = thread.getByRole('textbox', { name: '回复内容' });
     await eventually(async () => /简洁 周一至周五/.test(await composer.inputValue()));
+    assert.equal(await thread.getByRole('button', { name: '试聊', exact: true }).count(), 0);
+    const shortHeight = (await composer.boundingBox()).height;
+    assert.ok(shortHeight <= 44, `单行 AI 草稿高度 ${shortHeight}px`);
     await thread.getByText('起草依据（1）').click();
     await thread.getByText(hours + ' · FAQ', { exact: true }).waitFor();
     assert.equal(await thread.getByRole('button', { name: '使用草稿' }).count(), 0);
     if (process.env.WHATSAPP_CHECK_IMAGES)
       await desktop.screenshot({ path: join(process.env.WHATSAPP_CHECK_IMAGES, 'desktop.png') });
+    await composer.fill('这是一段较长的回复。\n这里是第二行。\n这里是第三行。');
+    const expandedHeight = (await composer.boundingBox()).height;
+    assert.ok(expandedHeight > shortHeight && expandedHeight <= 120);
     await composer.fill('人工修改后从北美号回复');
+    assert.equal((await composer.boundingBox()).height, shortHeight);
     await thread.getByRole('button', { name: '发送回复' }).click();
     await thread.getByText('人工修改后从北美号回复', { exact: true }).waitFor();
     assert.equal(f.mobile.at(-1)?.phone, metaPhone);
@@ -381,6 +388,8 @@ test(
         '先打招呼 周一至周五 09:00 至 17:00。',
     );
     await mobileThread.getByText('起草依据（1）').waitFor();
+    assert.equal(await mobileThread.getByRole('button', { name: '试聊', exact: true }).count(), 0);
+    assert.ok((await mobileThread.getByLabel('回复内容').boundingBox()).height <= 44);
     if (process.env.WHATSAPP_CHECK_IMAGES)
       await mobile.screenshot({ path: join(process.env.WHATSAPP_CHECK_IMAGES, 'mobile.png') });
     f.advance(2000);

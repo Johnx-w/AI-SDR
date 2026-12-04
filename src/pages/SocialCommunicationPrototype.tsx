@@ -2029,6 +2029,7 @@ export default function SocialCommunicationPrototype() {
                   </div>
                   <form
                     className="social-composer"
+                    data-channel={activeInbox.channel}
                     data-note={draft?.note || false}
                     onSubmit={send}
                   >
@@ -2070,15 +2071,6 @@ export default function SocialCommunicationPrototype() {
                           onClick={() => void generateDraft()}
                         >
                           <Sparkles size={15} /> AI 起草
-                        </button>
-                      )}
-                      {activeInbox.transport && activeInbox.projectId && (
-                        <button
-                          type="button"
-                          className="social-button"
-                          onClick={() => setPreviewInbox(activeInbox)}
-                        >
-                          试聊
                         </button>
                       )}
                     </div>
@@ -2151,6 +2143,7 @@ export default function SocialCommunicationPrototype() {
                       ref={replyInput}
                       aria-label={draft?.note ? '私密备注内容' : '回复内容'}
                       placeholder={draft?.note ? '输入私密备注…' : '输入回复内容…'}
+                      rows={activeInbox.channel === 'whatsapp' && !draft?.note ? 1 : undefined}
                       maxLength={2000}
                       value={draft?.text ?? ''}
                       onChange={(e) => {

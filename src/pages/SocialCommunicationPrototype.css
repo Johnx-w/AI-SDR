@@ -688,6 +688,13 @@
   color: var(--social-ink);
   font: inherit;
 }
+.social-composer[data-channel='whatsapp'][data-note='false'] textarea {
+  field-sizing: content;
+  min-height: 40px;
+  max-height: 120px;
+  padding-block: 8px;
+  line-height: 1.4;
+}
 .social-compose-hint {
   margin: 0;
   padding: 0 13px 7px;
