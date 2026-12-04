@@ -2510,7 +2510,7 @@ export class NativeAcquisition {
         const output = this.output(op, {
           outcome: 'no_new_candidates',
           reason: '该企业已在飞书收录',
-          skipped: [{ domain, url: item.source_url }],
+          skipped: [{ domain, url: item.source_url, record_id: matching[0].record_id }],
         });
         this.store.complete(op, output);
         return output;
@@ -3302,7 +3302,7 @@ export class NativeAcquisition {
         const output = this.output(op, {
           research,
           outcome: 'no_new_candidates',
-          skipped: [{ domain, url: item.source_url }],
+          skipped: [{ domain, url: item.source_url, record_id: matching[0].record_id }],
           reason: '研究期间已被其他任务收录',
         });
         return this.store.completeResearch(

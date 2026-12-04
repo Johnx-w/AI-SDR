@@ -23,7 +23,13 @@ export type ExecutionRecord = Pick<
   sourceDeletedAt: string | null;
   input: Pick<
     WorkflowInput,
-    'country' | 'region' | 'product' | 'products' | 'product_scope' | 'environment_preference'
+    | 'country'
+    | 'market_countries'
+    | 'region'
+    | 'product'
+    | 'products'
+    | 'product_scope'
+    | 'environment_preference'
   >;
 };
 export type ExecutionRecordPages = Partial<Record<ExecutionRecordGroup, number>>;
@@ -107,7 +113,7 @@ export const acquisitionApi = {
       body: JSON.stringify(product),
     }),
   searchPreview: (input: WorkflowInput, signal?: AbortSignal) =>
-    request<{ queries: DiscoveryQuery[] }>('/search-preview', {
+    request<{ queries: DiscoveryQuery[]; totalQueries?: number }>('/search-preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),

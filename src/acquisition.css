@@ -319,6 +319,38 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.acq-country-label,
+.acq-country-groups {
+  margin-top: 0;
+}
+.acq-country-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 2px 8px;
+  max-height: 310px;
+  margin-top: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.acq-country-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--color-text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.acq-country-options label:hover,
+.acq-country-options label:has(input:checked) {
+  background: var(--color-primary-soft);
+}
+.acq-country-options input {
+  flex: none;
+  margin: 0;
+}
 .acq-product-group-heading {
   display: flex;
   align-items: center;
@@ -576,6 +608,13 @@
   font-size: 11px;
   cursor: pointer;
 }
+.acq-selected-markets summary {
+  color: var(--color-primary);
+  cursor: pointer;
+}
+.acq-selected-markets p {
+  overflow-wrap: anywhere;
+}
 .acq-summary-count {
   color: var(--color-primary);
   font-size: 23px;
@@ -748,6 +787,75 @@
 .acq-list-toolbar p {
   margin: 0;
   font-size: 12px;
+}
+.acq-execution-card {
+  margin-bottom: 14px;
+  padding: 0;
+}
+.acq-execution-heading {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 22px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.acq-execution-heading > span {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.acq-execution-heading > span:last-child {
+  text-align: right;
+  align-items: end;
+  flex-shrink: 0;
+}
+.acq-execution-heading strong {
+  font-size: 13px;
+}
+.acq-execution-heading small {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.acq-execution-card > .batch-progress {
+  margin: 0 20px 20px;
+}
+.acq-country-result-list {
+  max-height: 340px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.acq-country-result-list table {
+  width: 100%;
+  font-size: 13px;
+  border-collapse: collapse;
+}
+.acq-country-result-list th,
+.acq-country-result-list td {
+  padding: 8px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+.acq-country-result-list thead th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+}
+.acq-country-result-list td:last-child {
+  text-align: right;
+}
+.acq-country-result-list td small {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
 }
 .keyword-effect-table {
   width: 100%;

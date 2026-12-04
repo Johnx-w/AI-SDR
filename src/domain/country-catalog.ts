@@ -4,12 +4,9 @@ import gdpOrder from '../data/country-gdp-order.json' with { type: 'json' };
 import englishNames from 'i18n-iso-countries/langs/en.json' with { type: 'json' };
 import chineseNames from 'i18n-iso-countries/langs/zh.json' with { type: 'json' };
 
-const targetCodes = new Set(
-  'US AU CA GB SG MY NZ TH VN AE ZA GH PH PL NL DE IT BE BR CL AR CO MX KR JP'.split(' '),
-);
-function catalogName(names: Record<string, string | string[]>, code: string) {
+function catalogNames(names: Record<string, string | string[]>, code: string) {
   const value = names[code];
-  return Array.isArray(value) ? value[0] : value;
+  return Array.isArray(value) ? value : [value];
 }
 
 const english = new Intl.DisplayNames('en', { type: 'region' });
@@ -17,16 +14,9 @@ const chinese = new Intl.DisplayNames('zh-CN', { type: 'region' });
 const rank = new Map(gdpOrder.map((code, i) => [code, i]));
 export const countries = codes
   .map(([code, iso3]) => {
-    // Task values cross browser, API and storage boundaries. Use the bundled
-    // names for supported countries so a browser's ICU version cannot change them.
-    const target = targetCodes.has(code);
-    const name =
-      code === 'US'
-        ? 'United States'
-        : target
-          ? catalogName(englishNames.countries, code)
-          : english.of(code) || code;
-    const zh = target ? catalogName(chineseNames.countries, code) : chinese.of(code) || code;
+    // Stored search targets must use the same names across ICU versions.
+    const name = code === 'US' ? 'United States' : catalogNames(englishNames.countries, code)[0];
+    const zh = catalogNames(chineseNames.countries, code)[0];
     return { code, iso3, name, zh, label: zh + '.' + name };
   })
   .sort(
@@ -61,12 +51,26 @@ const aliases: Record<string, string[]> = {
 };
 const byName = new Map(
   countries.flatMap((c) =>
-    [c.name, c.zh, c.code, c.iso3, c.label, ...(aliases[c.code] || [])].map(
-      (s) => [s.toLowerCase(), c] as const,
-    ),
+    [
+      c.name,
+      c.zh,
+      c.code,
+      c.iso3,
+      c.label,
+      english.of(c.code),
+      chinese.of(c.code),
+      ...catalogNames(englishNames.countries, c.code),
+      ...catalogNames(chineseNames.countries, c.code),
+      ...(aliases[c.code] || []),
+    ]
+      .filter((name): name is string => Boolean(name))
+      .map((name) => [name.toLowerCase(), c] as const),
   ),
 );
 export const countryFor = (value?: string | null) => byName.get(value?.trim().toLowerCase() || '');
+const targetCodes = new Set(
+  'US AU CA GB SG MY NZ TH VN AE ZA GH PH PL NL DE IT BE BR CL AR CO MX KR JP'.split(' '),
+);
 const targetCountries = countries.filter((country) => targetCodes.has(country.code));
 const capitalTimeZones: Record<string, string> = {
   US: 'America/New_York',
@@ -99,28 +103,60 @@ const capitalTimeZones: Record<string, string> = {
 export const marketTimeZone = (country: string) =>
   capitalTimeZones[countryFor(country)?.code ?? ''];
 
-export const acquisitionMarkets = targetCountries.map((c) => ({
+const option = (c: (typeof countries)[number]) => ({
   label: c.code === 'AE' ? c.label + '（迪拜）' : c.label,
   value: c.name,
   keywords: [c.code, c.iso3, ...(aliases[c.code] || [])].join(' '),
-}));
-export const acquisitionCountryNames = acquisitionMarkets.map(({ value }) => value);
+});
+export const acquisitionMarkets = countries.map(option);
+export const acquisitionCountryNames = targetCountries.map(({ name }) => name);
 export const WORLDWIDE_COUNTRY = 'worldwide';
 export const WORLDWIDE_LABEL = '所有国家';
 export const acquisitionScopes = [
   { value: WORLDWIDE_COUNTRY, label: WORLDWIDE_LABEL, keywords: '全球 global worldwide' },
   ...acquisitionMarkets,
 ];
-export const outreachMarkets = acquisitionMarkets.map((option, i) => ({
-  ...option,
-  value: targetCountries[i].code,
+export const outreachMarkets = targetCountries.map((country) => ({
+  ...option(country),
+  value: country.code,
 }));
 export const countryFilters = [
   { label: '全部国家', value: '' },
-  ...acquisitionMarkets.map((option, i) => ({ ...option, value: targetCountries[i].zh })),
-  { label: '待核实', value: '待核实' },
+  ...acquisitionMarkets.map((option, i) => ({ ...option, value: countries[i].zh })),
+  { label: '待确定', value: '待确定' },
 ];
 
+// UN M49 overview. North America includes Central America and the Caribbean.
+// TW and XK are extra catalogue entries grouped geographically.
+export const acquisitionContinents = [
+  [
+    '亚洲',
+    'AE AF AM AZ BD BH BN BT CN CY GE HK ID IL IN IQ IR JO JP KG KH KP KR KW KZ LA LB LK MM MN MO MV MY NP OM PH PK PS QA SA SG SY TH TJ TL TM TR TW UZ VN YE',
+  ],
+  [
+    '欧洲',
+    'AD AL AT AX BA BE BG BY CH CZ DE DK EE ES FI FO FR GB GG GI GR HR HU IE IM IS IT JE LI LT LU LV MC MD ME MK MT NL NO PL PT RO RS RU SE SI SJ SK SM UA VA XK',
+  ],
+  [
+    '非洲',
+    'AO BF BI BJ BW CD CF CG CI CM CV DJ DZ EG EH ER ET GA GH GM GN GQ GW IO KE KM LR LS LY MA MG ML MR MU MW MZ NA NE NG RE RW SC SD SH SL SN SO SS ST SZ TD TF TG TN TZ UG YT ZA ZM ZW',
+  ],
+  [
+    '北美洲',
+    'AG AI AW BB BL BM BQ BS BZ CA CR CU CW DM DO GD GL GP GT HN HT JM KN KY LC MF MQ MS MX NI PA PM PR SV SX TC TT US VC VG VI',
+  ],
+  ['南美洲', 'AR BO BR BV CL CO EC FK GF GS GY PE PY SR UY VE'],
+  [
+    '大洋洲',
+    'AS AU CC CK CX FJ FM GU HM KI MH MP NC NF NR NU NZ PF PG PN PW SB TK TO TV UM VU WF WS',
+  ],
+  ['南极洲', 'AQ'],
+].map(([label, codes]) => {
+  const members = new Set(codes.split(' '));
+  return { label, countries: countries.filter((c) => members.has(c.code)).map((c) => c.name) };
+});
+
+const supportedNames = new Set(acquisitionMarkets.map(({ value }) => value));
 export function isCountryScope(input: {
   country: string;
   region?: unknown;
@@ -134,12 +170,21 @@ export function isCountryScope(input: {
       (input.market_countries === undefined ||
         (Array.isArray(input.market_countries) && input.market_countries.length === 0))
     );
+  if (!supportedNames.has(input.country)) return false;
+  const selected = input.market_countries === undefined ? [input.country] : input.market_countries;
+  if (
+    !Array.isArray(selected) ||
+    selected[0] !== input.country ||
+    selected.length > supportedNames.size ||
+    selected.length !== new Set(selected).size ||
+    !selected.every((name) => supportedNames.has(name))
+  )
+    return false;
+  const legacy = input.target_markets;
   return (
-    acquisitionMarkets.some((option) => option.value === input.country) &&
-    [input.market_countries, input.target_markets].every(
-      (group) =>
-        group === undefined ||
-        (Array.isArray(group) && group.length === 1 && group[0] === input.country),
-    )
+    legacy === undefined ||
+    (Array.isArray(legacy) &&
+      legacy.length === selected.length &&
+      legacy.every((name, index) => name === selected[index]))
   );
 }

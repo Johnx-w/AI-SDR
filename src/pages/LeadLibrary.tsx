@@ -26,10 +26,10 @@ import { CustomerBusinessSummary } from '../components/CustomerBusinessSummary';
 import { leadLibrary as defaultLibrary, startLeadLibraryPolling } from '../services/leadLibrary';
 import type { Prospect } from '../services/leadLibrary';
 import {
+  customerCountryLabel,
   developmentStatuses,
   leadProductCategoryLabels,
   leadTypeNames,
-  marketLabel,
 } from '../domain/lead-library-filters';
 import './LeadLibrary.css';
 import '../components/acquisition-sources.css';
@@ -38,6 +38,8 @@ const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sourc
 const SourceEvidence = localDemo
   ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceEvidence })))
   : null;
+const assignedCountryOptions = [{ label: '全部所属国家', value: '' }, ...countryFilters.slice(1)];
+
 function countryFlag(market: string) {
   const code = countryFor(market)?.code;
   return code
@@ -298,8 +300,9 @@ export function LeadLibrary({
         <div className="library-filters">
           <SearchableLocation
             id="library-country"
-            label="国家筛选"
-            options={countryFilters}
+            label="客户所属国家筛选"
+            selectedPrefix="所属"
+            options={assignedCountryOptions}
             value={market}
             onChange={(value) => {
               setMarket(value);
@@ -467,7 +470,7 @@ export function LeadLibrary({
                     </td>
                     <td>
                       <span>
-                        {countryFlag(l.market)} {marketLabel(l.market)}
+                        {countryFlag(l.customerCountry ?? l.market)} {customerCountryLabel(l)}
                         {l.regionLabel && l.regionLabel !== '待核实' ? ' · ' + l.regionLabel : ''}
                       </span>
                       <span className="subtext">

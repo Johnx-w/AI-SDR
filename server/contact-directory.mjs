@@ -7,7 +7,7 @@ import {
   contactReturnSchema,
   contactRoles,
 } from '../src/domain/contact-directory.mjs';
-import { marketLabel } from '../src/domain/lead-library-filters.ts';
+import { customerCountryLabel } from '../src/domain/lead-library-filters.ts';
 import { normalizePhone } from './phone-format.mjs';
 
 export const contactFileBytes = 1024 * 1024;
@@ -469,7 +469,7 @@ export class ContactDirectory {
       customer_id: lead.id,
       company_name: lead.name,
       company_website: lead.website,
-      country: marketLabel(lead.market),
+      country: customerCountryLabel(lead),
       products: lead.product,
       verified_contacts: this.view(lead).owners.flatMap(({ channels, id: _id, ...owner }) => {
         const verified = channels

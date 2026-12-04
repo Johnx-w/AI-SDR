@@ -24,13 +24,13 @@ import { ProductPicker } from '../components/ProductPicker';
 import { useWorkspace } from '../app/WorkspaceProvider';
 import { acquisitionApi, type ActiveAcquisitionJob } from '../services/acquisition';
 import {
-  acquisitionScopes,
+  countryFor,
   isCountryScope,
   marketTimeZone,
   WORLDWIDE_COUNTRY,
   WORLDWIDE_LABEL,
 } from '../domain/country-catalog';
-import { SearchableLocation } from '../components/SearchableLocation';
+import { AcquisitionCountryPicker } from '../components/AcquisitionCountryPicker';
 import { Modal } from '../components/ui';
 import type {
   AcquisitionSchedule,
@@ -83,7 +83,7 @@ const initialInput: WorkflowInput = {
   query_mode: 'auto',
   ...acquisitionOnly,
   customer_types: [],
-  country: WORLDWIDE_COUNTRY,
+  country: '',
   region: '',
   product_scope: 'all',
   environment_preference: 'all',
@@ -92,11 +92,25 @@ const initialInput: WorkflowInput = {
   acquisition_channel: 'web',
   search_query: '',
 };
-function editableInput(
-  saved: WorkflowInput & { market_countries?: string[]; target_markets?: string[] },
-) {
-  const { market_countries, target_markets, ...fields } = saved;
-  return { ...fields, country: isCountryScope(saved) ? saved.country : '', region: '' };
+function countrySelection(countries: string[]) {
+  return {
+    country: countries[0] || '',
+    market_countries: countries.length > 1 ? countries : undefined,
+    region: '',
+  };
+}
+function editableInput(saved: WorkflowInput & { target_markets?: string[] }) {
+  const { target_markets, ...fields } = saved;
+  return {
+    ...fields,
+    ...countrySelection(
+      isCountryScope(saved)
+        ? saved.market_countries?.length
+          ? saved.market_countries
+          : [saved.country]
+        : [],
+    ),
+  };
 }
 function readSubmission(): Submission | null {
   try {
@@ -180,6 +194,7 @@ export function Automation() {
   const [statusError, setStatusError] = useState('');
   const [revision, setRevision] = useState(0);
   const [preview, setPreview] = useState<DiscoveryQuery[]>([]);
+  const [totalQueries, setTotalQueries] = useState(0);
   const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [activeJobs, setActiveJobs] = useState<ActiveAcquisitionJob[]>([]);
@@ -203,6 +218,16 @@ export function Automation() {
     selected.length > 0 ||
     (input.product_scope === undefined && !!input.product.trim());
   const environmentPreference = input.environment_preference || 'all';
+  const marketCountries = input.market_countries || (input.country ? [input.country] : []);
+  const marketNames = marketCountries.map((country) => countryFor(country)?.zh || country);
+  const marketCount = marketCountries.length;
+  const multiCountry = marketCount > 1;
+  const marketLabel = multiCountry
+    ? `${marketCount} 个国家或地区`
+    : input.country === WORLDWIDE_COUNTRY
+      ? WORLDWIDE_LABEL
+      : marketNames[0] || '请选择国家';
+  const runTarget = targetCount * (marketCount || 1);
   const environmentLabels = {
     all: '室内室外均可',
     indoor: '优先室内窗饰',
@@ -331,6 +356,7 @@ export function Automation() {
     if (tab !== 'new') return;
     const controller = new AbortController();
     setPreview([]);
+    setTotalQueries(0);
     setPreviewError('');
     if (!hasProductSelection || !input.country) {
       setPreviewLoading(false);
@@ -341,7 +367,10 @@ export function Automation() {
       acquisitionApi
         .searchPreview(input, controller.signal)
         .then((data) => {
-          if (!controller.signal.aborted) setPreview(data.queries);
+          if (!controller.signal.aborted) {
+            setPreview(data.queries);
+            setTotalQueries(data.totalQueries ?? data.queries.length);
+          }
         })
         .catch((e) => {
           if (!controller.signal.aborted) setPreviewError(e.message);
@@ -355,16 +384,15 @@ export function Automation() {
       controller.abort();
     };
   }, [JSON.stringify(input), revision, tab]);
-  const active = activeJobs.find((job) => job.country === input.country);
-  const taskCountry = input.country === WORLDWIDE_COUNTRY ? WORLDWIDE_LABEL : input.country;
+  const active = activeJobs.find(
+    (job) => job.country === input.country || marketCountries.includes(job.country),
+  );
   const scheduleName =
     name?.trim() ??
-    `${taskCountry} · ${allProductScope ? ALL_PRODUCTS_LABEL : selected[0]?.label || input.product}`.slice(
+    `${multiCountry ? `${marketNames[0]}等 ${marketCount} 个市场` : input.country} · ${allProductScope ? ALL_PRODUCTS_LABEL : selected[0]?.label || input.product}`.slice(
       0,
       80,
     );
-  const marketLabel =
-    acquisitionScopes.find((m) => m.value === input.country)?.label || '请选择获客范围';
   let timingError = '';
   let nextRunAt: string | null = null;
   const zoneLabel = scheduleZoneLabel(timing.timezone);
@@ -420,6 +448,7 @@ export function Automation() {
     hasProductSelection &&
     Number.isSafeInteger(targetCount) &&
     targetCount >= 1 &&
+    (!multiCountry || targetCount <= 200) &&
     !timingError &&
     (runMode !== 'scheduled' || !!scheduleName) &&
     !(runMode === 'now' && active) &&
@@ -558,6 +587,12 @@ export function Automation() {
         <p>
           <strong>{marketLabel}</strong>
         </p>
+        {multiCountry && (
+          <details className="acq-selected-markets">
+            <summary>查看已选名单</summary>
+            <p>{marketNames.join('、')}</p>
+          </details>
+        )}
         {allProductScope ? (
           <p>
             {ALL_PRODUCTS_LABEL}
@@ -602,9 +637,15 @@ export function Automation() {
         <p>
           每轮新增目标{' '}
           <strong className="acq-summary-count">
-            {Number.isFinite(targetCount) ? targetCount : '—'}
+            {Number.isFinite(runTarget) ? runTarget : '—'}
           </strong>{' '}
           家
+          {multiCountry && (
+            <small>
+              {marketCount} 个国家或地区，每个目标{' '}
+              {Number.isFinite(targetCount) ? targetCount : '—'} 家
+            </small>
+          )}
         </p>
         {runMode === 'now' ? (
           <p>
@@ -624,10 +665,7 @@ export function Automation() {
               <p>
                 完整一周 {weeklyRuns} 轮
                 <small>
-                  新增目标合计{' '}
-                  {Number.isSafeInteger(targetCount) && targetCount > 0
-                    ? (BigInt(weeklyRuns) * BigInt(targetCount)).toLocaleString('zh-CN')
-                    : '—'}{' '}
+                  新增目标合计 {Number.isFinite(runTarget) ? weeklyRuns * runTarget : '—'}{' '}
                   家；实际收录可能少于目标
                 </small>
               </p>
@@ -836,38 +874,25 @@ export function Automation() {
                         <p>选择国家、产品和搜索角色</p>
                       </div>
                     </header>
-                    <div className="acq-form-grid">
-                      <div>
-                        <label htmlFor="acquisition-market">目标国家</label>
-                        <SearchableLocation
-                          id="acquisition-market"
-                          label="任务国家"
-                          value={input.country}
-                          options={acquisitionScopes}
-                          disabled={locked}
-                          onChange={(country) => {
-                            patch({ country });
-                            if (
-                              country !== WORLDWIDE_COUNTRY &&
-                              timing.timezone !== 'Asia/Shanghai'
-                            )
-                              changeZone(marketTimeZone(country) ?? 'Asia/Shanghai');
-                          }}
-                        />
-                        {input.country === WORLDWIDE_COUNTRY && (
-                          <small>覆盖下拉菜单列出的国家。</small>
-                        )}
-                        {!input.country && (
-                          <small role="status">
-                            原获客范围
-                            {editPlan
-                              ? `（${[editPlan.input.country, editPlan.input.region].filter(Boolean).join(' / ')}）`
-                              : ''}
-                            已停用，请重新选择“所有国家”或一个支持的国家。
-                          </small>
-                        )}
-                      </div>
-                    </div>
+                    <AcquisitionCountryPicker
+                      selected={marketCountries}
+                      onChange={(countries) => {
+                        patch(countrySelection(countries));
+                        if (timing.timezone !== 'Asia/Shanghai')
+                          changeZone(
+                            countries.length === 1
+                              ? (marketTimeZone(countries[0]) ?? 'Asia/Shanghai')
+                              : 'Asia/Shanghai',
+                          );
+                      }}
+                    />
+                    {editPlan && !marketCount && !isCountryScope(editPlan.input) && (
+                      <p className="acq-preference-help" role="status">
+                        原获客范围
+                        {`（${[editPlan.input.country, editPlan.input.region].filter(Boolean).join(' / ')}）`}
+                        已停用，请重新选择目标国家或地区。
+                      </p>
+                    )}
                     <div className="acq-field-label">产品范围</div>
                     <div className="acq-scope-options" role="radiogroup" aria-label="产品范围">
                       <label className={allProductScope ? 'selected' : ''}>
@@ -1007,12 +1032,13 @@ export function Automation() {
                       </div>
                     </header>
                     <label className="acq-block-label">
-                      每轮新增企业目标
+                      {multiCountry ? '每个国家或地区的新增企业目标' : '每轮新增企业目标'}
                       <div className="acq-quantity">
                         <input
                           aria-label="本次新增客户目标"
                           type="number"
                           min={1}
+                          max={multiCountry ? 200 : undefined}
                           step={1}
                           required
                           value={Number.isNaN(targetCount) ? '' : targetCount}
@@ -1022,7 +1048,9 @@ export function Automation() {
                       </div>
                     </label>
                     <p className="acq-preference-help">
-                      按去重后实际新增收录计数，每个执行时间点各运行一轮。
+                      {multiCountry
+                        ? `每轮依次运行 ${marketCount} 个国家或地区，每国目标 1–200 家，按去重后实际新增收录计数。`
+                        : '按去重后实际新增收录计数，每个执行时间点各运行一轮。'}
                     </p>
                     <div className="acq-quantity-presets">
                       {[5, 10, 20, 50, 100, 200].map((n) => (
@@ -1298,13 +1326,16 @@ export function Automation() {
                         搜索词与搜索策略
                       </span>
                       <span>
-                        {previewLoading ? '正在生成…' : `${preview.length} 条查询`}
+                        {previewLoading ? '正在生成…' : `${totalQueries} 条查询`}
                         <ChevronDown size={15} />
                       </span>
                     </summary>
                     <p className="muted">
                       系统根据产品、范围和搜索角色生成查询。执行记录显示实际查询及产出。
                     </p>
+                    {totalQueries > preview.length && (
+                      <p className="muted">预览展示其中 {preview.length} 条查询。</p>
+                    )}
                     {previewError && (
                       <p className="error-message" role="alert">
                         {previewError}

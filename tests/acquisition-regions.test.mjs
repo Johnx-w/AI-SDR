@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acquisitionMarkets, countryFor } from '../src/domain/country-catalog.ts';
+import { acquisitionCountryNames, countryFor } from '../src/domain/country-catalog.ts';
 import { regionalSearchAfter } from '../server/search-plan.mjs';
 
 // Independent expected counts for the geographic levels documented in docs/acquisition-regions.md.
@@ -35,11 +35,11 @@ const expected = {
 
 test('各支持国家按核对过的地区数轮换一圈，每条补搜均保留原获客国家', () => {
   assert.deepEqual(
-    acquisitionMarkets.map(({ value }) => countryFor(value).code).sort(),
+    acquisitionCountryNames.map((value) => countryFor(value).code).sort(),
     Object.keys(expected).sort(),
   );
   const pairs = [];
-  for (const { value: country } of acquisitionMarkets) {
+  for (const country of acquisitionCountryNames) {
     const [count, knownRegion] = expected[countryFor(country).code];
     const query = 'blinds supplier ' + country;
     const job = {

@@ -7,6 +7,7 @@ const filterOption = createFilter<LocationOption>({
 });
 type LocationProps = {
   label: string;
+  selectedPrefix?: string;
   id: string;
   options: readonly LocationOption[];
   disabled?: boolean;
@@ -68,6 +69,10 @@ export function SearchableLocation(props: LocationProps) {
     isDisabled: disabled,
     options,
     filterOption,
+    formatOptionLabel: (option: LocationOption, { context }: { context: string }) =>
+      props.selectedPrefix && option.value && context === 'value'
+        ? `${props.selectedPrefix} · ${option.label}`
+        : option.label,
     noOptionsMessage: () => '没有匹配的选项',
     menuPlacement: menu?.placement ?? ('auto' as const),
     theme: (theme: Theme) => ({

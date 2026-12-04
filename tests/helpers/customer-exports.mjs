@@ -5,12 +5,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../../server/app.mjs';
 import { seedCustomers } from './customer-library.mjs';
 
-const record = (index, country) => ({
+const record = (index, country, address) => ({
   record_id: 'export-' + index,
   fields: {
     公司名称: [0, 1].includes(index) ? 'Coral Shades' : `Shades ${index}`,
     企业官网: `https://shades-${index}.example.net/`,
     国家: country,
+    详细地址: address,
     客户等级: 'B',
     企业经营产品: 'roller blinds',
     邮箱: `buyer-${index}@example.net`,
@@ -92,6 +93,6 @@ export async function openExportFixture(t, size = 122) {
     records,
     start,
     changeDirectory,
-    add: (id) => seedCustomers(env, [record(id, 'Australia')]),
+    add: (id, country = 'Australia', address) => seedCustomers(env, [record(id, country, address)]),
   };
 }

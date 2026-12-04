@@ -100,6 +100,51 @@ test('两种格式按勾选、跨页筛选和可见全库精确导出，空范�
   assert.equal((await request(base)).jobs.length, 8);
 });
 
+test('CSV 与给 AI 导出按客户所属国家筛选并标明未确定的国家', async (t) => {
+  const { add, start } = await openExportFixture(t, 0);
+  add(0);
+  add(1, '', 'Wellington, New Zealand');
+  add(2, 'Australia', 'Wellington, New Zealand');
+  const { base } = await start();
+  for (const [id, country] of [
+    [0, '澳大利亚'],
+    [1, '新西兰'],
+    [2, '待确定'],
+  ]) {
+    const filters = query(country);
+    const response = await fetch(base + '/api/v1/leads/real/list?' + filters);
+    assert.equal(response.status, 200);
+    const list = await response.json();
+    assert.deepEqual(
+      list.leads.map((lead) => lead.id),
+      ['export-' + id],
+    );
+    for (const format of ['csv', 'ai']) {
+      const submitted = await request(
+        base,
+        '',
+        data({ format, selection: 'filtered', filters }),
+        202,
+      );
+      const job = await settled(base, submitted.id);
+      assert.equal(job.processed, 1);
+      if (format === 'csv') {
+        const file = await fetch(base + prefix + '/' + job.id + '/download');
+        assert.equal(file.status, 200);
+        const [, row] = (await file.text()).split('\r\n');
+        assert.equal(row.split(',')[3], '"' + country + '"');
+        assert.match(row, new RegExp('https://shades-' + id + '\\.example\\.net/'));
+      } else {
+        const file = await request(base, '/' + job.id + '/download/1');
+        assert.deepEqual(
+          file.customers.map(({ customer_id, country }) => [customer_id, country]),
+          [['export-' + id, country]],
+        );
+      }
+    }
+  }
+});
+
 test('AI 批次可独立下载，失败重试保留原编号与客户范围，重启后仍可读取', async (t) => {
   const fixture = await openExportFixture(t);
   const first = await fixture.start();

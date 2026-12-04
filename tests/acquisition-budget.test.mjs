@@ -57,6 +57,35 @@ const input = {
   target_count: 2,
   research_budget: 2,
 };
+
+test('多国任务从美国起跑时仍使用逐国执行，单国资源额度仅在保持单国时接受', (t) => {
+  const jobs = new BatchJobs({
+    schedule: false,
+    identityVersion: acquisitionIdentityVersion,
+    acquisitionWorkflowFor,
+  });
+  t.after(() => jobs.close());
+  const multi = { ...input, market_countries: ['United States', 'Australia'] };
+  const resource_budget = { modelCalls: 2 };
+  assert.throws(() => jobs.create({ ...multi, resource_budget }, 'multi-budget'), { status: 400 });
+  const job = jobs.create(multi, 'multi-without-budget');
+  assert.deepEqual(
+    job.countryResults.map(({ country }) => country),
+    multi.market_countries,
+  );
+  assert.equal(job.workflowVersion, undefined);
+  jobs.finish(job, 'stopped');
+  const single = jobs.create(
+    {
+      ...input,
+      country: 'Australia',
+      resource_budget,
+    },
+    'single-budget',
+  );
+  assert.equal(single.workflowVersion, acquisitionWorkflowFor({ country: 'Australia' }));
+});
+
 function rejected(item) {
   return {
     outcome: 'rejected',

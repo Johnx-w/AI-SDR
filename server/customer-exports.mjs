@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ContactDirectory } from './contact-directory.mjs';
-import { leadTypeNames, marketLabel } from '../src/domain/lead-library-filters.ts';
+import { customerCountryLabel, leadTypeNames } from '../src/domain/lead-library-filters.ts';
 
 const batchSize = 100;
 const pageSize = 20;
@@ -21,7 +21,7 @@ function csvPart(leads, number) {
     公司名称: lead.name,
     官网名称: lead.companyIdentity?.website_name || '',
     公司别名: lead.companyIdentity?.aliases.join('、') || '',
-    国家: marketLabel(lead.market),
+    国家: customerCountryLabel(lead),
     类型: leadTypeNames[lead.type] || lead.type,
     产品: lead.product,
     客户评级: lead.grade,

@@ -3,6 +3,9 @@ export const developmentStatuses = ['待开发', '已联系', '已回复', '跟�
 
 export const marketLabel = (value?: string | null) => countryFor(value)?.zh || '待核实';
 
+export const customerCountryLabel = (lead: { customerCountry?: string | null; market: string }) =>
+  countryFor(lead.customerCountry ?? lead.market)?.zh || '待确定';
+
 export const leadProductCategoryLabels = {
   plantation: 'Plantation Shutters（透气窗）',
   venetian: 'Venetian Blinds（百叶窗）',

@@ -97,14 +97,15 @@ function renderLibrary(tab = '客户画像', customers = [lead], options = {}) {
   return renderToStaticMarkup(React.createElement(load(entry).LeadLibrary));
 }
 
-test('客户库筛选展示中文市场和 A/B/C 评级，保留完整开发状态', () => {
+test('客户库按所属国家筛选，保留 A/B/C 评级和开发状态', () => {
   const html = renderLibrary('客户画像', [
     { ...lead, market: 'Canada', grade: 'C', status: '待开发' },
     { ...lead, id: 'other', grade: 'A', status: '人工跟进中' },
   ]);
-  assert.match(html, /aria-label="国家筛选"/);
+  assert.match(html, /aria-label="客户所属国家筛选"/);
+  assert.doesNotMatch(html, /获客目标国家筛选|全部获客目标国家/);
   assert.match(html, /aria-label="州／地区筛选"/);
-  assert.match(html, /全部国家/);
+  assert.match(html, /全部所属国家/);
   assert.match(html, /全部州／地区/);
   assert.match(
     html,
@@ -139,7 +140,7 @@ test('客户库筛选展示中文市场和 A/B/C 评级，保留完整开发状�
   assert.match(html, /清空筛选/);
 });
 
-test('待核实市场筛选包含国家空值及未知标记，排除已知国家且选项不重复', () => {
+test('待确定国家筛选包含国家空值及未知标记，排除已知国家且选项不重复', () => {
   const customers = [
     { ...lead, id: 'known', name: 'Known Country', market: 'Canada' },
     { ...lead, id: 'empty', name: 'Empty Country', market: '' },
@@ -148,13 +149,13 @@ test('待核实市场筛选包含国家空值及未知标记，排除已知国�
     { ...lead, id: 'unrecorded', name: 'Unrecorded Country', market: '未记录' },
   ];
   const originalMarkets = customers.map((customer) => customer.market);
-  const html = renderLibrary('客户画像', customers, { market: '待核实', pending: true });
+  const html = renderLibrary('客户画像', customers, { market: '待确定', pending: true });
   const table = html.match(/<table\b[^>]*>([\s\S]*?)<\/table>/)?.[1];
   assert.ok(table);
   assert.doesNotMatch(table, /Known Country/);
   for (const name of ['Empty Country', 'Blank Country', 'Unknown Country', 'Unrecorded Country'])
     assert.ok(table.includes(name), name);
-  assert.match(html, /待核实/);
+  assert.match(table, /待确定/);
   assert.deepEqual(
     customers.map((customer) => customer.market),
     originalMarkets,
@@ -164,10 +165,11 @@ test('待核实市场筛选包含国家空值及未知标记，排除已知国�
   assert.doesNotMatch(knownHtml, /Empty Country|Blank Country|Unknown Country|Unrecorded Country/);
 });
 
-test('客户列表为空时全部市场下仍提供待核实选项', () => {
+test('客户列表为空时仍提供所属国家筛选', () => {
   const html = renderLibrary('客户画像', [], { pending: true });
-  assert.match(html, /全部国家/);
-  assert.match(html, /aria-label="国家筛选"/);
+  assert.match(html, /全部所属国家/);
+  assert.match(html, /aria-label="客户所属国家筛选"/);
+  assert.doesNotMatch(html, /获客目标国家筛选|全部获客目标国家/);
 });
 
 test('客户评级只显示一次字母并保留依据入口，各开发状态使用各自颜色', () => {

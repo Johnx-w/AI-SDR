@@ -25,13 +25,13 @@ const job = {
   message: 'Fixture',
   rows: [],
 };
-const render = (researchUsage) =>
+const render = (researchUsage, countryResults) =>
   renderToStaticMarkup(
     createElement(
       MemoryRouter,
       null,
       createElement(BatchProgress, {
-        job: { ...job, ...(researchUsage ? { researchUsage } : {}) },
+        job: { ...job, ...(researchUsage ? { researchUsage } : {}), countryResults },
         control: () => {},
         busy: false,
       }),
