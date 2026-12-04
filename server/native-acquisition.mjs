@@ -1346,6 +1346,7 @@ export class NativeAcquisition {
     const recoverBrowser = async (original, reason) => {
       check();
       if (
+        this.env.ACQUISITION_SCRAPLING_ENABLED !== 'true' ||
         browserVisited.size >= 2 ||
         blocked.has(original) ||
         browserVisited.has(original) ||

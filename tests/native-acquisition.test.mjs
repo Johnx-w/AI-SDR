@@ -23,6 +23,7 @@ import { withApp } from './helpers/http.mjs';
 
 const site = 'https://acme.example.org/';
 const env = {
+  ACQUISITION_SCRAPLING_ENABLED: 'true',
   TAVILY_API_KEY: 'test-tavily',
   DEEPSEEK_API_KEY: 'test-deepseek',
   DEEPSEEK_MODEL: 'deepseek-flash',
@@ -3071,7 +3072,11 @@ test('到期计划按主体属地排除中国大陆和台湾地区，海外与�
 
 test('两个到期任务等待浏览器时，官网直读任务独立完成并保留各自新增归属', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.parse('2030-01-01T00:59:50Z') });
-  const localEnv = { TAVILY_API_KEY: 'fixture-search', DEEPSEEK_API_KEY: 'fixture-model' };
+  const localEnv = {
+    ACQUISITION_SCRAPLING_ENABLED: 'true',
+    TAVILY_API_KEY: 'fixture-search',
+    DEEPSEEK_API_KEY: 'fixture-model',
+  };
   const fixtures = [
     {
       country: 'United States',
@@ -4504,6 +4509,33 @@ test('本轮再度出现的既有企业优先排除，客户库超过搜索服�
     }
   }
 });
+test('官网浏览器补抓默认停用，正文空壳继续尝试外部提取', async () => {
+  const { make } = fixture();
+  const svc = make({
+    env: { ...env, ACQUISITION_SCRAPLING_ENABLED: undefined },
+    readPage: async () => ({ html: '<noscript>Enable JavaScript</noscript>' }),
+    readScraplingPage: async () => assert.fail('浏览器停用时派发了补抓'),
+  });
+  svc.providers.web.extract = async ({ urls, extract_depth }) => {
+    assert.deepEqual(urls, [site]);
+    assert.equal(extract_depth, 'basic');
+    return { results: [{ url: site, raw_content: sourceText }] };
+  };
+  try {
+    const result = await svc.collect(site, { unified: true });
+    assert.match(result.page_text, /Acme Screens imports zip screens/);
+    assert.deepEqual(
+      result.collection_attempts.map(({ method, status }) => [method, status]),
+      [
+        ['node', 'empty'],
+        ['external', 'ok'],
+      ],
+    );
+  } finally {
+    svc.close();
+  }
+});
+
 test('native acquisition reuses a rendered snapshot and preserves the original attempt evidence', async () => {
   const { make } = fixture();
   const rendered = '<p>' + sourceText + '</p>';

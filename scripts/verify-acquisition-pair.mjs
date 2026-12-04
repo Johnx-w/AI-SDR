@@ -45,6 +45,7 @@ const env = {
   RESEARCH_MODEL_MODEL: 'deepseek-v4-flash',
   RESEARCH_MODEL_MAX_OUTPUT_TOKENS: '4096',
   SCRAPLING_PYTHON: process.env.SCRAPLING_PYTHON,
+  ACQUISITION_SCRAPLING_ENABLED: browser === 'on' ? 'true' : 'false',
   BATCH_DB_PATH: join(output, 'jobs.sqlite'),
   LEAD_LIBRARY_DB_PATH: join(output, 'leads.sqlite'),
 };
@@ -94,7 +95,6 @@ const nativeImpl = new NativeAcquisition({
         status: 'unavailable',
       },
   }),
-  ...(browser === 'off' ? { readScraplingPage: async () => ({ status: 'unavailable' }) } : {}),
 });
 const app = createApp({
   env,
