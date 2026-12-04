@@ -23,7 +23,7 @@ import {
 } from './acquisition-subject.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
-function discoveryPlanKey(input, plan, platformFilters) {
+function discoveryPlanKey(input, plan, platformFilters, workflowVersion) {
   try {
     return createHash('sha256')
       .update(
@@ -31,6 +31,7 @@ function discoveryPlanKey(input, plan, platformFilters) {
           exclusionConditionsKey(input),
           plan,
           ...(platformFilters ? [platformFilters] : []),
+          ...(workflowVersion ? [workflowVersion] : []),
         ]),
       )
       .digest('hex');
@@ -201,6 +202,7 @@ export class BatchJobs {
     provider = 'native',
     scope = '',
     identityVersion,
+    acquisitionWorkflowFor,
     assertAutomaticIdentityIntegrity = () => {},
     onOutreachChange = () => {},
     recoveryIntervalMs = 15000,
@@ -244,6 +246,7 @@ export class BatchJobs {
     this.provider = provider;
     this.scope = scope || provider;
     this.identityVersion = identityVersion;
+    this.acquisitionWorkflowFor = acquisitionWorkflowFor;
     this.assertAutomaticIdentityIntegrity = assertAutomaticIdentityIntegrity;
     this.onOutreachChange = onOutreachChange;
     this.isMaintaining = isMaintaining;
@@ -615,6 +618,7 @@ export class BatchJobs {
     if (this.blockingJob(input.country))
       throw fail(409, '该获客范围已有未结束任务，请先继续或停止该任务');
     const executionVersion = this.identityVersion && unifiedExecutionVersion;
+    const workflowVersion = executionVersion && this.acquisitionWorkflowFor?.(input);
     const { disabledPostPlatforms, domainRules } = readPlatformFilters(this.db);
     const activeRules = domainRules.filter(({ active }) => active);
     const platformFilters =
@@ -624,7 +628,7 @@ export class BatchJobs {
     const queryPlan = executionVersion
       ? unifiedSearchPlan(input, platformFilters)
       : searchPlan(input);
-    const planKey = discoveryPlanKey(input, queryPlan, platformFilters);
+    const planKey = discoveryPlanKey(input, queryPlan, platformFilters, workflowVersion);
     const progress = this.db
       .prepare(
         'SELECT cursor,queue FROM discovery_progress WHERE scope=? AND provider=? AND schedule_id=? AND plan_key=?',
@@ -647,6 +651,7 @@ export class BatchJobs {
       admissionVersion: websiteAdmissionVersion,
       ...(this.identityVersion ? { identityVersion: this.identityVersion } : {}),
       ...(executionVersion ? { executionVersion } : {}),
+      ...(workflowVersion ? { workflowVersion } : {}),
       ...(platformFilters ? { platformFilters } : {}),
       updated: 0,
       skipped: 0,
@@ -737,7 +742,8 @@ export class BatchJobs {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const planKey =
-        job.queryPlan?.length && discoveryPlanKey(job.input, job.queryPlan, job.platformFilters);
+        job.queryPlan?.length &&
+        discoveryPlanKey(job.input, job.queryPlan, job.platformFilters, job.workflowVersion);
       if (job.scope === this.scope && job.provider === this.provider && planKey) {
         this.db
           .prepare(
@@ -1223,7 +1229,7 @@ export class BatchJobs {
     return this.get(id);
   }
   async accept(job, output) {
-    const item = job.current;
+    let item = job.current;
     if (!item) return;
     const stored = this.get(job.id);
     // A settled operation can be replayed by resume/status or a stale caller.
@@ -1231,6 +1237,16 @@ export class BatchJobs {
     if (item.operation_id && stored.rows.some((row) => row.operation_id === item.operation_id)) {
       Object.assign(job, stored);
       return;
+    }
+    const resolution = job.workflowVersion && output?.subject_source;
+    const resolvedDomain = resolution && domainKey(resolution.website_url);
+    if (resolvedDomain && resolution.original_url === (item.source_url || null)) {
+      item = {
+        ...item,
+        discovery_source_url: item.source_url || null,
+        source_url: resolution.website_url,
+        domain: resolvedDomain,
+      };
     }
     const rows = output?.明细 || [];
     const row = rows.find((r) => domainKey(r.source_url) === item.domain);
@@ -1561,6 +1577,7 @@ export class BatchJobs {
             found = await this.discover(j.input, search, j.seen, {
               exhaustedProviders,
               platformFilters: j.platformFilters,
+              ...(j.workflowVersion ? { workflowVersion: j.workflowVersion } : {}),
               admissionVersion: j.admissionVersion || 'legacy',
               ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
               ...(metric.discoveryRequestId
@@ -1648,7 +1665,9 @@ export class BatchJobs {
             const candidate =
               c.directory_id && urlKey
                 ? JSON.stringify([c.directory_id, c.directory_name, urlKey])
-                : urlKey;
+                : j.workflowVersion && c.directory_id && c.directory_name
+                  ? JSON.stringify([c.directory_id, c.directory_name])
+                  : urlKey;
             if (candidate && !j.seen.includes(candidate)) {
               j.seen.push(candidate);
               if (socialUrl && !j.seen.includes(socialUrl)) j.seen.push(socialUrl);
@@ -1709,6 +1728,9 @@ export class BatchJobs {
           const output = await this.research(j.input, j.current, {
             admissionVersion: j.admissionVersion || 'legacy',
             ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
+            ...(j.workflowVersion
+              ? { workflowVersion: j.workflowVersion, platformFilters: j.platformFilters }
+              : {}),
             ...(batch
               ? {
                   executionVersion: j.executionVersion,

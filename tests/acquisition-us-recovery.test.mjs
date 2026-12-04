@@ -64,20 +64,28 @@ function isolation(t, search, intake = {}) {
     }
     if (url === 'https://api.deepseek.com/v1/tools/fetch') return new Response('', { status: 404 });
     assert.equal(url, 'https://api.deepseek.com/responses');
-    const { pages, sources } = JSON.parse(body.input[1].content);
+    const { pages, sources, evidence: proof } = JSON.parse(body.input[1].content);
     let result;
     if (sources)
-      result = { result: 'relevant', sources: sources.map((s) => s.i), reason: '官网经营证据' };
+      result = {
+        result: 'relevant',
+        sources: sources.map((s) => s.evidence_id ?? s.i),
+        reason: '官网经营证据',
+      };
     else {
+      const { source_url } = (pages || proof)[0];
       const site = (intake.sites || sites).find(
-        (s) => new URL(s.url).host === new URL(pages[0].source_url).host,
+        (s) => new URL(s.url).host === new URL(source_url).host,
       );
       assert.ok(site);
-      const evidence = (value) => ({
-        value,
-        quote: intake.text?.(site) || evidenceText(site),
-        source_url: pages[0].source_url,
-      });
+      const quote = intake.text?.(site) || evidenceText(site);
+      const compact = (text) => text.replace(/\s+/g, ' ').trim();
+      const block = proof?.find(
+        (entry) => entry.source_url === source_url && compact(entry.text).includes(compact(quote)),
+      );
+      if (proof) assert.ok(block, 'the independent fixture text must have a supplied evidence ID');
+      const evidence = (value) =>
+        block ? { value, evidence_id: block.evidence_id } : { value, quote, source_url };
       result = {
         company_name: evidence(site.name),
         entity_type: evidence('business'),
@@ -584,6 +592,8 @@ test('百家仅获客任务跨批次、暂停重启沿用回退，双路额度�
         return {
           items: [profile('maple', 'Maple LLC', "Maple Inc.'s official website is " + fir.url)],
         };
+      case 6:
+        return { items: [] };
       default:
         assert.fail('extra search');
     }
@@ -673,9 +683,13 @@ test('百家仅获客任务跨批次、暂停重启沿用回退，双路额度�
     );
     // A fresh round starts with its own primary supplier, even in the same store.
     const nextId = await start(api, 1, 1, 'new-round');
-    await settled(api, nextId);
-    assert.equal(h.calls.length, 5);
+    const next = await settled(api, nextId);
+    assert.equal(h.calls.length, 6);
     assert.equal(h.calls[4].provider, 'anysearch');
+    assert.deepEqual(
+      [h.calls[5].provider, h.calls[5].query, next.inserted, next.review],
+      ['deepseek', '"Maple LLC" United States official website', 0, 1],
+    );
   });
 });
 

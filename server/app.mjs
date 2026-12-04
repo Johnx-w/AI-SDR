@@ -220,6 +220,7 @@ export function createApp({
       discoveryReady: (id) => provider.discoveryReady(id),
       operationProgress: (id) => provider.operationProgress(id),
       identityVersion: provider.identityVersion,
+      acquisitionWorkflowFor: provider.acquisitionWorkflowFor,
       assertAutomaticIdentityIntegrity: () => provider.assertAutomaticIdentityIntegrity(),
       readLeads: verifiedLeads,
       readLead: (id) => library().localDetail(id).lead,
@@ -1413,6 +1414,12 @@ export function createApp({
                       ? { executionVersion: job.executionVersion, isMaintaining }
                       : {}),
                     ...(review ? { identityVersion: provider.identityVersion, review } : {}),
+                    ...(job.workflowVersion
+                      ? {
+                          workflowVersion: job.workflowVersion,
+                          platformFilters: job.platformFilters,
+                        }
+                      : {}),
                   },
                 );
                 return json(response, 200, { resolution: reviews().settle(job.id, index, output) });

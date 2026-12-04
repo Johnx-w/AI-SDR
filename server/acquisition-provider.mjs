@@ -2,6 +2,7 @@ import { acquisitionConfig } from './acquisition-config.mjs';
 import { FeishuClient } from './feishu-direct.mjs';
 import { NativeAcquisition } from './native-acquisition.mjs';
 import { CustomerArchive } from './customer-archive.mjs';
+import { acquisitionWorkflowFor } from './acquisition-workflow.mjs';
 import {
   acquisitionIdentityVersion,
   publicRegistration,
@@ -31,6 +32,10 @@ export function createAcquisitionProvider({
     (native ??= nativeImpl || new NativeAcquisition({ env, fetchImpl, feishu: customers }));
   if (nativeImpl instanceof NativeAcquisition && customerLibrary) nativeImpl.feishu = customers;
   return {
+    acquisitionWorkflowFor:
+      customerLibrary && (!nativeImpl || nativeImpl instanceof NativeAcquisition)
+        ? acquisitionWorkflowFor
+        : undefined,
     identityVersion:
       customerLibrary && (!nativeImpl || nativeImpl instanceof NativeAcquisition)
         ? acquisitionIdentityVersion
