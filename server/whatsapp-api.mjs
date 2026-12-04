@@ -76,6 +76,30 @@ export function whatsappApi(env, fetchImpl) {
       if (!response.ok || !response.body) throw whatsappError(502, '附件下载失败');
       return response.body;
     },
+    async agentEligibility(phone, token) {
+      let response;
+      try {
+        response = await fetchImpl('https://api.facebook.com/' + phone + '/agent_eligibility', {
+          method: 'GET',
+          redirect: 'error',
+          signal: AbortSignal.timeout(12000),
+          headers: { Authorization: 'Bearer ' + token, 'X-API-Version': '2.0.0' },
+        });
+      } catch {
+        throw whatsappError(502, '暂时无法连接 Meta 资格接口，请重试');
+      }
+      const value = await response.json().catch(() => null);
+      if (!response.ok || typeof value?.is_eligible !== 'boolean') {
+        const reason = [401, 403].includes(response.status)
+          ? '请检查 Meta 系统用户令牌及消息权限'
+          : '请稍后重试或在 WhatsApp Manager 核对号码';
+        throw whatsappError(502, 'Meta 资格查询未完成，' + reason);
+      }
+      return {
+        eligible: value.is_eligible,
+        reason: value.is_eligible ? '' : String(value.ineligibility_reason || '').slice(0, 500),
+      };
+    },
     async verify(waba, phone, token) {
       const debug = await call(
         'debug_token',

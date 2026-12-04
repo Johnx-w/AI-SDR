@@ -31,7 +31,8 @@ const display = ({ kind, body, time, author, status }) => ({
 });
 
 export class WhatsAppStore {
-  constructor(path) {
+  constructor(path, env = {}) {
+    this.env = env;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path, { timeout: 5000 });
     this.db.exec(`
@@ -115,7 +116,14 @@ export class WhatsAppStore {
           .some((c) => c.name === 'disconnected')
       )
         this.db.exec('ALTER TABLE wa_numbers ADD COLUMN disconnected INTEGER NOT NULL DEFAULT 0');
+      const numberColumns = this.db.prepare('PRAGMA table_info(wa_numbers)').all();
+      if (!numberColumns.some((column) => column.name === 'material_ids'))
+        this.db.exec('ALTER TABLE wa_numbers ADD COLUMN material_ids TEXT');
+      if (!numberColumns.some((column) => column.name === 'handoff_text'))
+        this.db.exec("ALTER TABLE wa_numbers ADD COLUMN handoff_text TEXT NOT NULL DEFAULT ''");
       const threadColumns = this.db.prepare('PRAGMA table_info(wa_threads)').all();
+      if (!threadColumns.some((column) => column.name === 'handoff_reason'))
+        this.db.exec("ALTER TABLE wa_threads ADD COLUMN handoff_reason TEXT NOT NULL DEFAULT ''");
       if (!threadColumns.some((column) => column.name === 'avatar_url'))
         this.db.exec("ALTER TABLE wa_threads ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
       if (!threadColumns.some((column) => column.name === 'name_rank'))
@@ -132,6 +140,10 @@ export class WhatsAppStore {
           'ALTER TABLE wa_baileys_contacts ADD COLUMN name_rank INTEGER NOT NULL DEFAULT 0',
         );
     });
+  }
+
+  get pilotNumber() {
+    return this.env.WHATSAPP_FAQ_PILOT_NUMBER_ID || '';
   }
 
   atomic(action) {
@@ -252,8 +264,10 @@ export class WhatsAppStore {
           )
           .run(name, instruction, selected, id, input.version ?? 0);
         if (!saved.changes) throw whatsappError(409, '项目设置已更新，请重新读取');
-        if (previous.material_ids !== selected) this.resetDrafts('project', id);
-        else if (previous.instruction !== instruction) this.resetDrafts('project', id, true);
+        const defaultsChanged = [];
+        if (previous.material_ids !== selected) defaultsChanged.push('n.material_ids IS NULL');
+        if (previous.instruction !== instruction) defaultsChanged.push('n.instruction IS NULL');
+        if (defaultsChanged.length) this.resetDrafts('project', id, defaultsChanged);
       }
       this.db.prepare('DELETE FROM wa_members WHERE project=?').run(id);
       const add = this.db.prepare('INSERT INTO wa_members(project,username) VALUES(?,?)');
@@ -279,8 +293,14 @@ export class WhatsAppStore {
       coexistence: Boolean(row.coexistence),
       hasPhoneEcho: Boolean(row.echo_at),
       transport: row.transport,
-      mode: row.project === null ? 'draft' : row.mode,
-      ...(manage && { instruction: row.instruction, version: row.version }),
+      mode: row.project === null || row.id !== this.pilotNumber ? 'draft' : row.mode,
+      ...(manage && {
+        instruction: row.instruction,
+        materialIds: row.material_ids == null ? null : JSON.parse(row.material_ids),
+        handoffText: row.handoff_text,
+        version: row.version,
+        pilotAllowed: row.id === this.pilotNumber,
+      }),
     };
   }
 
@@ -293,17 +313,31 @@ export class WhatsAppStore {
       throw whatsappError(400, '请选择有效的项目');
     if (!['draft', 'auto'].includes(mode) || (mode === 'auto' && !projectId))
       throw whatsappError(400, '启用自动回复前请选择项目');
+    if (mode === 'auto' && id !== this.pilotNumber)
+      throw whatsappError(409, '此号码尚未指定为自动回复试点');
     const prompt = input.instruction === null ? null : text(input.instruction, 4000, true);
     return this.atomic(() => {
       const row = this.number(id);
       if (row.version !== input.version) throw whatsappError(409, '号码配置已更新，请重新读取');
+      if (input.materialIds != null && !validReplyFileIds(input.materialIds))
+        throw whatsappError(400, '请核对所选素材');
+      const materials =
+        input.materialIds === undefined
+          ? row.material_ids
+          : input.materialIds === null
+            ? null
+            : JSON.stringify(input.materialIds);
+      const handoffText =
+        input.handoffText === undefined ? row.handoff_text : text(input.handoffText, 500);
       if (row.disconnected && mode === 'auto') throw whatsappError(409, '请重新连接后开启自动回复');
-      if (
-        row.mode === 'auto' &&
-        mode === 'draft' &&
-        row.project === projectId &&
-        row.instruction === prompt
-      ) {
+      if (mode === 'auto' && !JSON.parse(materials ?? this.project(projectId).material_ids).length)
+        throw whatsappError(409, '启用自动回复前请引用业务素材');
+      const changed =
+        row.project !== projectId ||
+        row.instruction !== prompt ||
+        row.material_ids !== materials ||
+        row.handoff_text !== handoffText;
+      if (row.mode === 'auto' && mode === 'draft' && !changed) {
         this.db
           .prepare(
             `UPDATE wa_drafts SET allow_auto=0,
@@ -311,12 +345,12 @@ export class WhatsAppStore {
           WHERE thread IN (SELECT id FROM wa_threads WHERE phone=?)`,
           )
           .run(id);
-      } else if (row.project !== projectId || row.instruction !== prompt) {
+      } else if (changed) {
         this.resetDrafts('id', id);
       }
       this.db
         .prepare(
-          `UPDATE wa_numbers SET name=?,project=?,mode=?,instruction=?,auto_since=?,
+          `UPDATE wa_numbers SET name=?,project=?,mode=?,instruction=?,material_ids=?,handoff_text=?,auto_since=?,
         version=version+1 WHERE id=?`,
         )
         .run(
@@ -324,6 +358,8 @@ export class WhatsAppStore {
           projectId,
           mode,
           prompt,
+          materials,
+          handoffText,
           row.mode === mode && row.project === projectId ? row.auto_since : now,
           id,
         );
@@ -334,17 +370,18 @@ export class WhatsAppStore {
     });
   }
 
-  resetDrafts(forwards, value, inheritedOnly = false) {
+  resetDrafts(forwards, value, inherits = []) {
     const match = forwards === 'id' ? 'n.id=?' : 'n.project=?';
     const threads =
       'SELECT t.id FROM wa_threads t JOIN wa_numbers n ON n.id=t.phone WHERE ' +
       match +
-      (inheritedOnly ? ' AND n.instruction IS NULL' : '');
+      (inherits.length ? ' AND (' + inherits.join(' OR ') + ')' : '');
     this.db.prepare(`DELETE FROM wa_drafts WHERE thread IN (${threads})`).run(value);
     this.db
       .prepare(
         `UPDATE wa_threads SET version=version+1,
-      status=CASE status WHEN 'review' THEN 'open' ELSE status END WHERE id IN (${threads})`,
+      status=CASE WHEN status='review' AND handoff_reason='' THEN 'open' ELSE status END
+      WHERE id IN (${threads})`,
       )
       .run(value);
   }
@@ -358,7 +395,7 @@ export class WhatsAppStore {
     const numbers = this.db
       .prepare(
         `SELECT n.id,n.name,n.display,n.issue,n.coexistence,n.echo_at,n.disconnected,
-      n.mode,n.version,n.project,n.transport,${settings && user.admin ? 'n.instruction,' : ''}p.name AS project_name,
+      n.mode,n.version,n.project,n.transport,${settings && user.admin ? 'n.instruction,n.material_ids,n.handoff_text,' : ''}p.name AS project_name,
       (SELECT count(*) FROM wa_threads WHERE phone=n.id) AS conversation_count
       FROM wa_numbers n LEFT JOIN wa_projects p ON p.id=n.project WHERE ${permission}
       ORDER BY n.name,n.id`,
@@ -468,13 +505,15 @@ export class WhatsAppStore {
         pendingId: row.pending_id,
         canSend: !issue,
         issue,
+        handoffReason: row.handoff_reason,
         uncertainId: uncertain?.status === 'unknown' ? uncertain.id : null,
         draft: draft
           ? {
               state: draft.state,
-              body: draft.body,
+              revision: draft.revision,
+              body: draft.state === 'ready' ? draft.body : '',
               reason: draft.reason,
-              sources: JSON.parse(draft.sources),
+              sources: draft.state === 'ready' ? JSON.parse(draft.sources) : [],
             }
           : null,
       },
@@ -579,7 +618,7 @@ export class WhatsAppStore {
   }
 
   // A quoted reply covers through that inbound message. An unquoted phone reply covers
-  // only messages sent earlier than its WhatsApp timestamp, which has second-level precision.
+  // only earlier messages. A handoff notice leaves the question for the human reply.
   unanswered(thread, limit = 9) {
     const covered = this.db
       .prepare(
@@ -587,6 +626,7 @@ export class WhatsAppStore {
       COALESCE(i.id,0) AS id FROM wa_messages o LEFT JOIN wa_messages i
       ON i.phone=o.phone AND i.provider=o.target AND i.thread=o.thread AND i.kind='incoming'
       WHERE o.thread=? AND o.kind='reply' AND o.edited<>2 AND o.status IN ('accepted','sent','delivered','read')
+        AND o.source IS NOT 'handoff'
         AND (i.id IS NOT NULL OR (o.source='phone' AND o.target IS NULL))
       ORDER BY time DESC,id DESC LIMIT 1`,
       )
@@ -608,7 +648,14 @@ export class WhatsAppStore {
       revision=excluded.revision, received=excluded.received, due=excluded.due, state='queued',
       allow_auto=excluded.allow_auto,reason='',body='',sources='[]',basis=''`,
       )
-      .run(row.id, incoming.id, row.version, incoming.received, now, Number(auto));
+      .run(
+        row.id,
+        incoming.id,
+        row.version,
+        incoming.received,
+        now,
+        Number(auto && !row.handoff_reason),
+      );
   }
 
   refresh(id, now, customerChanged = false, auto = false, historical = false) {
@@ -638,7 +685,13 @@ export class WhatsAppStore {
       .run(
         pendingId,
         lastIn,
-        changed || !thread.activity ? (pending ? 'open' : 'resolved') : thread.status,
+        changed || !thread.activity
+          ? pending
+            ? thread.handoff_reason
+              ? 'review'
+              : 'open'
+            : 'resolved'
+          : thread.status,
         latest?.time ?? 0,
         (latest?.body ?? '').slice(0, 200),
         latest?.kind ?? 'incoming',

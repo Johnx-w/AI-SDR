@@ -3,6 +3,8 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 
 import { useSearchParams } from 'react-router-dom';
 import { WhatsAppAttachment } from './WhatsAppAttachment';
 import { WhatsAppProjectEditor } from './WhatsAppProjectEditor';
+import { WhatsAppReplyPreview } from './WhatsAppReplyPreview';
+import { MailKnowledgeScope } from '../components/MailKnowledgeScope';
 import {
   ArrowLeft,
   Building2,
@@ -43,6 +45,7 @@ import {
   type Status,
   type WhatsAppProject,
   type WhatsAppThread,
+  type WhatsAppDraftSource,
 } from './socialCommunication';
 import './SocialCommunicationPrototype.css';
 
@@ -318,6 +321,11 @@ function InboxDialog({
   const [mode, setMode] = useState(state.inbox?.mode ?? 'draft');
   const [override, setOverride] = useState(typeof state.inbox?.instruction === 'string');
   const [instruction, setInstruction] = useState(state.inbox?.instruction ?? '');
+  const [materialIds, setMaterialIds] = useState(state.inbox?.materialIds ?? null);
+  const [handoffText, setHandoffText] = useState(state.inbox?.handoffText ?? '');
+  const [eligibility, setEligibility] = useState('');
+  const [checkingEligibility, setCheckingEligibility] = useState(false);
+  const eligibilityRequest = useRef<AbortController | null>(null);
   const whatsappSettings = state.inbox?.transport !== undefined;
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -330,8 +338,37 @@ function InboxDialog({
   const pending = useRef<AbortController | null>(null);
   useEffect(() => {
     dialog.current?.showModal();
-    return () => pending.current?.abort();
+    return () => {
+      pending.current?.abort();
+      eligibilityRequest.current?.abort();
+    };
   }, []);
+  async function checkEligibility() {
+    if (!state.inbox || checkingEligibility) return;
+    const controller = new AbortController();
+    eligibilityRequest.current = controller;
+    setCheckingEligibility(true);
+    setEligibility('');
+    try {
+      const result = await connectionRequest(
+        'inboxes/' + encodeURIComponent(state.inbox.id) + '/agent-eligibility',
+        undefined,
+        controller.signal,
+      );
+      setEligibility(
+        result.eligible === true
+          ? '此号码符合 Meta Business Agent 资格。'
+          : result.eligible === false
+            ? `此号码暂不符合资格。${result.reason || ''}`
+            : result.reason,
+      );
+    } catch (e) {
+      if (!controller.signal.aborted)
+        setEligibility(e instanceof Error ? e.message : '资格查询失败，请重试。');
+    } finally {
+      if (!controller.signal.aborted) setCheckingEligibility(false);
+    }
+  }
   useEffect(() => {
     if (!channel || state.inbox || link) return;
     const controller = new AbortController();
@@ -435,6 +472,8 @@ function InboxDialog({
               projectId: project,
               mode: project ? mode : 'draft',
               instruction: override ? instruction.trim() : null,
+              materialIds,
+              handoffText,
             }),
           },
           controller.signal,
@@ -545,7 +584,7 @@ function InboxDialog({
 
   return (
     <dialog
-      className="social-dialog"
+      className={whatsappSettings ? 'social-dialog social-project-editor' : 'social-dialog'}
       ref={dialog}
       onClose={() => {
         if (link && !state.linked && linkInfo?.status !== 'connected')
@@ -821,7 +860,10 @@ function InboxDialog({
                   所属项目
                   <select
                     value={project ?? ''}
-                    onChange={(e) => setProject(Number(e.target.value) || null)}
+                    onChange={(e) => {
+                      setProject(Number(e.target.value) || null);
+                      setMaterialIds(null);
+                    }}
                   >
                     <option value="">未绑定项目</option>
                     {projects.map((p) => (
@@ -842,29 +884,27 @@ function InboxDialog({
                         onChange={(e) => setMode(e.target.value as 'draft' | 'auto')}
                       >
                         <option value="draft">AI 写草稿</option>
-                        {state.inbox?.status !== 'disconnected' && (
+                        {state.inbox?.pilotAllowed && state.inbox.status === 'connected' && (
                           <option value="auto">自动回复常规问题</option>
                         )}
                       </select>
                     </label>
-                    {mode === 'auto' && (
-                      <p>
-                        资料明确的常规问题可自动发送。优惠、特殊要求与资料不清楚的问题会进入人工确认。
-                      </p>
-                    )}
+                    {!state.inbox?.pilotAllowed && <p>该号码尚未指定为自动回复试点。</p>}
+                    {mode === 'auto' && <p>资料明确的常规问题会自动回复，其他问题转人工处理。</p>}
                     <label>
-                      提示词来源
+                      回复语气
                       <select
+                        aria-label="回复语气"
                         value={override ? 'number' : 'project'}
                         onChange={(e) => setOverride(e.target.value === 'number')}
                       >
-                        <option value="project">使用项目默认提示词</option>
-                        <option value="number">自定义此号码的提示词</option>
+                        <option value="project">沿用项目默认语气</option>
+                        <option value="number">自定义此号码的语气</option>
                       </select>
                     </label>
                     {override && (
                       <label>
-                        号码提示词
+                        号码回复语气
                         <textarea
                           rows={3}
                           maxLength={4000}
@@ -874,10 +914,60 @@ function InboxDialog({
                         />
                       </label>
                     )}
+                    <label>
+                      引用素材
+                      <select
+                        aria-label="引用素材"
+                        value={materialIds === null ? 'project' : 'number'}
+                        onChange={(e) =>
+                          setMaterialIds(
+                            e.target.value === 'project'
+                              ? null
+                              : [...(projects.find((p) => p.id === project)?.materialIds ?? [])],
+                          )
+                        }
+                      >
+                        <option value="project">沿用项目素材</option>
+                        <option value="number">单独选择此号码的素材</option>
+                      </select>
+                    </label>
+                    {materialIds !== null && (
+                      <fieldset>
+                        <legend>此号码的素材</legend>
+                        <MailKnowledgeScope
+                          ids={materialIds}
+                          onChange={setMaterialIds}
+                          subject="此号码"
+                        />
+                      </fieldset>
+                    )}
+                    <label>
+                      转人工提示（可选）
+                      <textarea
+                        rows={2}
+                        maxLength={500}
+                        value={handoffText}
+                        placeholder="例如：我帮您确认一下，稍后由同事继续回复您。"
+                        onChange={(e) => setHandoffText(e.target.value)}
+                      />
+                    </label>
                   </>
                 )}
                 {state.inbox?.projectId !== project && (
                   <p>保存后，该号码的对话访问权限和引用素材将按所选项目更新。</p>
+                )}
+                {state.inbox?.transport === 'meta' && state.inbox.status !== 'disconnected' && (
+                  <div>
+                    <button
+                      type="button"
+                      className="social-button"
+                      disabled={checkingEligibility}
+                      onClick={() => void checkEligibility()}
+                    >
+                      {checkingEligibility ? '正在查询…' : '检查 Meta Business Agent 资格'}
+                    </button>
+                    {eligibility && <p role="status">{eligibility}</p>}
+                  </div>
                 )}
               </>
             )}
@@ -998,7 +1088,14 @@ export default function SocialCommunicationPrototype() {
     whatsapp?: WhatsAppThread;
   } | null>(null);
   const [workingAI, setWorkingAI] = useState(false);
-  const [draftPanel, setDraftPanel] = useState<{ id: number; open: boolean }>();
+  const [previewInbox, setPreviewInbox] = useState<Inbox | null>(null);
+  const draftRequest = useRef<AbortController | null>(null);
+  const replyInput = useRef<HTMLTextAreaElement>(null);
+  const [draftFeedback, setDraftFeedback] = useState<{
+    id: number;
+    text: string;
+    busy?: boolean;
+  }>();
   const [historySync, setHistorySync] = useState<{
     id: number;
     busy: boolean;
@@ -1073,7 +1170,10 @@ export default function SocialCommunicationPrototype() {
   }, [offset, revision, settings, workspacePath, deferSearch, serverFilters]);
 
   const [editingMessage, setEditingMessage] = useState<
-    Record<number, { text: string; note: boolean; target?: number | null }>
+    Record<
+      number,
+      { text: string; note: boolean; target?: number | null; sources?: WhatsAppDraftSource[] }
+    >
   >({});
   const threadScroll = useRef<HTMLDivElement>(null);
 
@@ -1163,9 +1263,9 @@ export default function SocialCommunicationPrototype() {
   const activeInbox = inboxes.find((inbox) => inbox.id === selected?.inbox);
   const draft = selected ? editingMessage[selected.id] : undefined;
   const whatsapp = detail && detail.id === activeId ? detail.whatsapp : undefined;
-  const whatsappDraft = whatsapp?.draft;
-  const draftPanelOpen =
-    draftPanel && draftPanel.id === activeId ? draftPanel.open : Boolean(whatsappDraft);
+  const draftStatus = draftFeedback?.id === activeId ? draftFeedback : undefined;
+  const draftSources =
+    !draft?.note && draft?.text && draft.target === whatsapp?.pendingId ? draft.sources : undefined;
   const draftBlocked = !activeInbox?.projectId
     ? '绑定项目后，AI 会使用该项目的素材起草回复。'
     : activeInbox.status === 'disconnected'
@@ -1177,11 +1277,71 @@ export default function SocialCommunicationPrototype() {
           : '';
 
   useEffect(() => {
+    setDraftFeedback(undefined);
+    return () => draftRequest.current?.abort();
+  }, [activeId, settings]);
+
+  function cancelDraft() {
+    draftRequest.current?.abort();
+    setDraftFeedback(undefined);
+  }
+
+  async function generateDraft() {
+    if (!activeId || draftStatus?.busy) return;
+    if (draftBlocked) {
+      setDraftFeedback({ id: activeId, text: draftBlocked });
+      return;
+    }
+    const controller = new AbortController();
+    draftRequest.current = controller;
+    setDraftFeedback({ id: activeId, text: '正在起草…', busy: true });
+    try {
+      const path = 'threads/' + activeId;
+      const job = await connectionRequest(path + '/draft', {}, controller.signal);
+      const deadline = Date.now() + 180000;
+      while (!controller.signal.aborted && Date.now() < deadline) {
+        const page = await connectionRequest(path, undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        const result = (page.whatsapp as WhatsAppThread | undefined)?.draft;
+        if (page.whatsapp?.pendingId !== job.target || result?.revision !== job.revision)
+          throw new Error('会话或资料已更新，请再点一次 AI 起草。');
+        if (result?.state === 'ready' && result.body) {
+          setEditingMessage((value) => ({
+            ...value,
+            [activeId]: {
+              text: result.body,
+              note: false,
+              target: job.target,
+              sources: result.sources,
+            },
+          }));
+          setDraftFeedback(undefined);
+          replyInput.current?.focus();
+          return;
+        }
+        if (result?.state !== 'queued')
+          throw new Error(result?.reason || '暂时无法起草回复，请重试。');
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      if (!controller.signal.aborted) throw new Error('起草暂未完成，请重试。');
+    } catch (e) {
+      if (!controller.signal.aborted)
+        setDraftFeedback({
+          id: activeId,
+          text: e instanceof Error ? e.message : '起草失败，请重试。',
+        });
+    } finally {
+      if (draftRequest.current === controller) draftRequest.current = null;
+    }
+  }
+
+  useEffect(() => {
     const thread = threadScroll.current;
     if (thread && historyPages === 1) thread.scrollTop = thread.scrollHeight;
   }, [activeId, messageCount, mobilePane, settings]);
 
   function selectScope(value: string) {
+    setFeedback('');
     setScope(value);
     setStatus('default');
     setProjectFilter('');
@@ -1250,7 +1410,7 @@ export default function SocialCommunicationPrototype() {
       setRevision((n) => n + 1);
     }
   }
-  async function runThreadAction(action: 'draft' | 'reconcile') {
+  async function runThreadAction(action: 'reconcile' | 'resume') {
     if (!selected || workingAI) return;
     if (
       action === 'reconcile' &&
@@ -1261,7 +1421,7 @@ export default function SocialCommunicationPrototype() {
     try {
       await connectionRequest(
         'threads/' + selected.id + '/' + action,
-        action === 'draft' ? {} : { messageId: whatsapp?.uncertainId, confirmed: true },
+        action === 'reconcile' ? { messageId: whatsapp?.uncertainId, confirmed: true } : {},
       );
     } catch (e) {
       setFeedback(e instanceof Error ? e.message : '操作失败，请重试。');
@@ -1493,6 +1653,15 @@ export default function SocialCommunicationPrototype() {
                   </div>
                   {canManage && (
                     <div className="social-number-actions">
+                      {inbox.transport && inbox.projectId && (
+                        <button
+                          className="social-button"
+                          aria-label={'试聊 ' + inbox.name}
+                          onClick={() => setPreviewInbox(inbox)}
+                        >
+                          试聊
+                        </button>
+                      )}
                       {inbox.transport === 'baileys' &&
                         (inbox.status === 'authorization_required' ||
                           inbox.status === 'disconnected') && (
@@ -1876,6 +2045,7 @@ export default function SocialCommunicationPrototype() {
                   </div>
                   <form
                     className="social-composer"
+                    data-channel={activeInbox.channel}
                     data-note={draft?.note || false}
                     onSubmit={send}
                   >
@@ -1899,97 +2069,57 @@ export default function SocialCommunicationPrototype() {
                       <button
                         type="button"
                         aria-pressed={!!draft?.note}
-                        onClick={() =>
+                        onClick={() => {
+                          cancelDraft();
                           setEditingMessage((value) => ({
                             ...value,
                             [selected.id]: { text: draft?.text ?? '', note: true },
-                          }))
-                        }
+                          }));
+                        }}
                       >
                         <LockKeyhole size={14} /> 私密备注
                       </button>
-                      {activeInbox.transport && (
+                      {activeInbox.transport && !draft?.note && (
                         <button
                           type="button"
                           className="social-ai-entry"
-                          aria-expanded={draftPanelOpen}
-                          aria-controls="social-whatsapp-draft-panel"
-                          onClick={() => {
-                            setDraftPanel({ id: selected.id, open: !draftPanelOpen });
-                            if (!draftPanelOpen && !whatsappDraft && !draftBlocked)
-                              void runThreadAction('draft');
-                          }}
+                          disabled={draftStatus?.busy}
+                          onClick={() => void generateDraft()}
                         >
                           <Sparkles size={15} /> AI 起草
                         </button>
                       )}
                     </div>
                     {activeInbox.transport && (
-                      <div className="social-whatsapp-tools" id="social-whatsapp-draft-panel">
-                        {draftPanelOpen && !whatsappDraft && (
-                          <div className="social-whatsapp-draft">
-                            <p role="status">
-                              {draftBlocked ||
-                                (workingAI
-                                  ? '正在请求 AI 起草…'
-                                  : '根据项目素材起草，可编辑后发送。')}
-                            </p>
-                            {!activeInbox.projectId && canManage && (
-                              <div>
+                      <div className="social-whatsapp-tools">
+                        {whatsapp?.handoffReason && (
+                          <div className="social-whatsapp-handoff" role="status">
+                            <strong>已转人工，自动回复已暂停</strong>
+                            {activeInbox.mode === 'auto' &&
+                              !whatsapp.pendingId &&
+                              !whatsapp.uncertainId && (
                                 <button
                                   type="button"
                                   className="social-button"
-                                  onClick={() => setParams({ view: 'settings' })}
+                                  disabled={workingAI}
+                                  onClick={() => void runThreadAction('resume')}
                                 >
-                                  前往渠道设置
+                                  恢复自动回复
                                 </button>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        {draftPanelOpen && whatsappDraft && (
-                          <div className="social-whatsapp-draft" role="status">
-                            <strong>
-                              {whatsappDraft.state === 'queued'
-                                ? 'AI 正在起草'
-                                : whatsappDraft.state === 'scheduled'
-                                  ? '自动回复待发'
-                                  : whatsappDraft.state === 'review'
-                                    ? '待人工确认'
-                                    : 'AI 草稿'}
-                            </strong>
-                            {whatsappDraft.reason && <p>{whatsappDraft.reason}</p>}
-                            {whatsappDraft.body && <p>{whatsappDraft.body}</p>}
-                            {whatsappDraft.sources.length > 0 && (
-                              <details>
-                                <summary>查看回复依据</summary>
-                                <ul>
-                                  {whatsappDraft.sources.map((ref, i) => (
-                                    <li key={i}>
-                                      {[ref.file, ref.ref].filter(Boolean).join(' · ')}
-                                    </li>
-                                  ))}
-                                </ul>
-                              </details>
-                            )}
-                          </div>
-                        )}
-                        {activeInbox.projectId === null &&
-                          activeInbox.status !== 'disconnected' && (
-                            <p>
-                              {canManage ? (
-                                <button
-                                  type="button"
-                                  className="social-button"
-                                  onClick={() => setParams({ view: 'settings' })}
-                                >
-                                  到渠道设置绑定项目
-                                </button>
-                              ) : (
-                                '此号码尚未绑定项目'
                               )}
-                            </p>
-                          )}
+                          </div>
+                        )}
+                        {activeInbox.projectId === null && canManage && (
+                          <p>
+                            <button
+                              type="button"
+                              className="social-button"
+                              onClick={() => setParams({ view: 'settings' })}
+                            >
+                              前往渠道设置
+                            </button>
+                          </p>
+                        )}
                         {activeInbox.status === 'disconnected' ? (
                           <p role="status">
                             WhatsApp 收件号码 {activeInbox.account}{' '}
@@ -2029,42 +2159,8 @@ export default function SocialCommunicationPrototype() {
                               </button>
                             </p>
                           )}
-                        <div className="social-whatsapp-actions">
-                          {draftPanelOpen &&
-                            activeInbox.status !== 'disconnected' &&
-                            whatsappDraft?.body && (
-                              <button
-                                type="button"
-                                className="social-button"
-                                onClick={() =>
-                                  setEditingMessage((value) => ({
-                                    ...value,
-                                    [selected.id]: {
-                                      text: whatsappDraft.body,
-                                      note: false,
-                                      target: whatsapp?.pendingId,
-                                    },
-                                  }))
-                                }
-                              >
-                                使用草稿
-                              </button>
-                            )}
-                          {draftPanelOpen &&
-                            !draftBlocked &&
-                            whatsappDraft &&
-                            whatsappDraft.state !== 'queued' &&
-                            whatsappDraft.state !== 'scheduled' && (
-                              <button
-                                type="button"
-                                className="social-button"
-                                disabled={workingAI}
-                                onClick={() => void runThreadAction('draft')}
-                              >
-                                重新起草
-                              </button>
-                            )}
-                          {whatsapp?.uncertainId && (
+                        {whatsapp?.uncertainId && (
+                          <p>
                             <button
                               type="button"
                               className="social-button"
@@ -2073,26 +2169,45 @@ export default function SocialCommunicationPrototype() {
                             >
                               解除发送待确认
                             </button>
-                          )}
-                        </div>
+                          </p>
+                        )}
                       </div>
                     )}
                     <textarea
+                      ref={replyInput}
                       aria-label={draft?.note ? '私密备注内容' : '回复内容'}
                       placeholder={draft?.note ? '输入私密备注…' : '输入回复内容…'}
+                      rows={activeInbox.channel === 'whatsapp' && !draft?.note ? 1 : undefined}
                       maxLength={2000}
                       value={draft?.text ?? ''}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        cancelDraft();
                         setEditingMessage((value) => ({
                           ...value,
                           [selected.id]: {
                             text: e.target.value,
                             note: draft?.note ?? false,
                             target: draft?.text ? draft.target : whatsapp?.pendingId,
+                            sources: draft?.sources,
                           },
-                        }))
-                      }
+                        }));
+                      }}
                     />
+                    {draftStatus && (
+                      <p className="social-compose-hint" role="status">
+                        {draftStatus.text}
+                      </p>
+                    )}
+                    {!!draftSources?.length && (
+                      <details className="social-compose-hint">
+                        <summary>起草依据（{draftSources.length}）</summary>
+                        <ul>
+                          {draftSources.map((source, i) => (
+                            <li key={i}>{[source.file, source.ref].filter(Boolean).join(' · ')}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
                     <div className="social-composer-footer">
                       <span>
                         {draft?.note
@@ -2264,6 +2379,9 @@ export default function SocialCommunicationPrototype() {
             setRevision((n) => n + 1);
           }}
         />
+      )}
+      {previewInbox && (
+        <WhatsAppReplyPreview inbox={previewInbox} onClose={() => setPreviewInbox(null)} />
       )}
       {(feedback || (workspaceError && !settings)) && (
         <div className="social-feedback" role="status">

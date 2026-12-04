@@ -183,7 +183,7 @@ export function answerMailQuestion(
   mailbox,
   input,
   now = Date.now(),
-  { subject = '', forDraft = false, searchWords = [] } = {},
+  { subject = '', forDraft = false, searchWords = [], sourceScope = 'all' } = {},
 ) {
   const question = String(input || '')
     .trim()
@@ -199,15 +199,10 @@ export function answerMailQuestion(
     ? selected.filter((p) => namedSites.some((website) => siteAllowsProduct(p, { website }, true)))
     : selected;
   if (namedSites.length && !products.length) return fallback(zh, '已选文件无法核实来信所指品牌');
-  const structured = parameterAnswer(
-    products,
-    knowledge,
-    question,
-    lookup,
-    zh,
-    forDraft,
-    searchWords,
-  );
+  const structured =
+    sourceScope === 'faq'
+      ? null
+      : parameterAnswer(products, knowledge, question, lookup, zh, forDraft, searchWords);
   const asks = attributes.filter((a) => a.query.test(question));
   const fileRequest =
     !asks.length &&
@@ -221,7 +216,10 @@ export function answerMailQuestion(
   const models = lookup.match(/\b[a-z]+(?:[-_]?[a-z]+)*[-_]?\d+[a-z0-9_-]*\b/giu) || [];
   const vocabulary = searchTerms([lookup, ...searchWords].join(' '), models);
   const allowed = new Map(products.map((p) => [p.id, p]));
-  const faqs = namedSites.length ? [] : mailboxFaqs(knowledge.db, mailbox.knowledgeProductIds);
+  const faqs =
+    namedSites.length || sourceScope === 'materials'
+      ? []
+      : mailboxFaqs(knowledge.db, mailbox.knowledgeProductIds);
   const acceptsAttachment = replyAttachmentFilter(lookup);
   const acceptsFile = (doc) => acceptsAttachment(doc.contentType);
   function addResource(source, label, tags) {
@@ -276,6 +274,10 @@ export function answerMailQuestion(
       faq.question,
       tags,
     );
+  }
+  if (sourceScope === 'faq') {
+    const { selected: sources, truncated } = draftEvidence(hits, []);
+    return { sources, ...(truncated && { searchVersions: faqs.map((f) => [f.id, f.version]) }) };
   }
   for (const product of products) {
     if (product.parameterSet) continue;

@@ -131,6 +131,19 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
       init.headers.Authorization === 'Bearer fixture-token'
     )
       return new Response(mediaFiles.get(url.pathname));
+    if (url.hostname === 'api.facebook.com' && p[1] === 'agent_eligibility') {
+      graphCalls.push({ method: init.method, path: url.pathname });
+      if (
+        init.headers.Authorization !== 'Bearer fixture-token' ||
+        init.headers['X-API-Version'] !== '2.0.0'
+      )
+        return Response.json({ detail: 'missing credentials' }, { status: 401 });
+      return Response.json(
+        p[0] === metaPhone
+          ? { is_eligible: false, ineligibility_reason: '测试号码地区暂未开放' }
+          : { is_eligible: true },
+      );
+    }
     if (url.hostname === 'graph.facebook.com') {
       if (mediaFiles.has('/' + p[1]) && url.searchParams.get('phone_number_id') === metaPhone)
         return Response.json({ url: 'https://lookaside.fbsbx.com/' + p[1] });
@@ -189,20 +202,22 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
       const data = JSON.parse(request.messages[1].content);
       modelCalls.push(data);
       if (hold && data.customer.includes(hold.match)) await hold.promise;
+      const topics = data.customer.split('以及');
+      const matches = topics.map((topic) => data.materials.find((row) => topic.includes(row.file)));
+      const responseFacts =
+        topics.length > 1 ? [...new Set(matches.filter(Boolean))] : data.materials.slice(0, 1);
       const answer =
         data.writing !== undefined
           ? {
               reply:
                 (data.writing ? data.writing + ' ' : '') +
-                (data.materials[0]?.value ?? '请人工确认'),
-              citations: data.materials.length
-                ? [{ index: 1, quote: data.materials[0].value }]
-                : [],
+                (responseFacts.map((row) => row.value).join(' ') || '请人工确认'),
+              citations: responseFacts.map((row) => ({ index: row.index, quote: row.value })),
             }
           : {
               verdict: data.materials.some((row) => row.value.includes('冲突样本'))
                 ? 'conflict'
-                : data.customer.includes('无资料')
+                : data.customer.includes('无资料') || matches.some((row) => !row)
                   ? 'missing'
                   : 'routine',
             };
@@ -355,9 +370,9 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
   };
   const addProject = (name, instruction, materialIds, members = ['helper']) =>
     api('projects', { body: { name, instruction, materialIds, members } }).then((r) => r.project);
-  const saveFaq = (id, answer, version = 0) =>
+  const saveFaq = (id, answer, version = 0, question = hours) =>
     read('/api/v1/materials/faq', {
-      body: { id, version, question: hours, answer, keywords: [hours], attachments: [] },
+      body: { id, version, question, answer, keywords: [question], attachments: [] },
     });
   const threads = (query = '', user = 'owner') =>
     api('workspace?' + query, { user }).then((r) => r.conversations);
@@ -424,6 +439,9 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
     completeLink,
     inboxes,
     saveNumber,
+    designatePilot: (id) => {
+      env.WHATSAPP_FAQ_PILOT_NUMBER_ID = id;
+    },
     addProject,
     saveFaq,
     threads,

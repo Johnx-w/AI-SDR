@@ -137,7 +137,16 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     adminOnly(user);
     const input = await body();
     if (number[2]) return reply(await inbox.disconnectNumber(number[1], input?.version));
+    if (input?.mode === 'auto' && number[1] === store.pilotNumber && !inbox.getDraftModel())
+      throw whatsappError(409, '启用自动回复前请在 API 连接配置回复模型');
     return reply({ inbox: store.saveNumber(number[1], input, inbox.now()) });
+  }
+  const faq = /^inboxes\/([\w-]{1,80})\/(preview|agent-eligibility)$/.exec(path);
+  if (faq?.[2] === 'preview' && method === 'POST')
+    return reply(await inbox.preview(faq[1], user, await body()));
+  if (faq?.[2] === 'agent-eligibility' && method === 'GET') {
+    adminOnly(user);
+    return reply(await inbox.agentEligibility(faq[1]));
   }
   if (path === 'projects' && method === 'POST') {
     adminOnly(user);
@@ -190,7 +199,9 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     throw whatsappError(405, '不支持此附件操作');
   }
   const thread =
-    /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile|history|contact-name))?$/.exec(path);
+    /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile|history|contact-name|resume))?$/.exec(
+      path,
+    );
   if (thread) {
     const id = integer(thread[1]),
       action = thread[2];
@@ -219,6 +230,7 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
       if (action === 'reply' || action === 'note')
         return reply(await inbox.send(id, user, { ...input, note: action === 'note' }));
       if (action === 'status') return reply(inbox.setStatus(id, user, input?.status));
+      if (action === 'resume') return reply(inbox.resumeThread(id, user));
       if (action === 'draft') return reply(inbox.retryDraft(id, user));
       if (action === 'reconcile') return reply(inbox.clearUncertain(id, user, input));
       if (action === 'history')
