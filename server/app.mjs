@@ -19,8 +19,9 @@ import {
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
 import { ContactDirectory, contactFileBytes } from './contact-directory.mjs';
+import { CustomerExports } from './customer-exports.mjs';
 import { reviewWebsiteContacts } from './contact-website-review.mjs';
-import { validateTarget } from './search-target.mjs';
+import { countryTarget, validateTarget } from './search-target.mjs';
 import {
   BatchJobs,
   validateCount,
@@ -28,6 +29,7 @@ import {
   validateAutoFirstTouch,
 } from './batch-jobs.mjs';
 import { acquisitionOutreachSources } from './acquisition-outreach.mjs';
+import { normalizeAcquisitionResourceLimits } from './acquisition-budget.mjs';
 import {
   AcquisitionReviews,
   acquisitionReviewSubmission,
@@ -68,6 +70,7 @@ import { LeadPerformance } from './lead-performance.mjs';
 import { OverviewService, positiveReplyPageNumber } from './overview.mjs';
 import { overviewRange } from '../src/domain/overview-rules.mjs';
 import { websiteScope } from './website-metadata.mjs';
+import { domainKey } from './website-identity.mjs';
 import { acquisitionJobs, syncOperationalFeishu } from './operational-feishu.mjs';
 import { syncAssessmentFeishu } from './assessment-feishu.mjs';
 
@@ -88,6 +91,13 @@ const types = {
 const maxJsonBytes = 32768;
 const compress = promisify(gzip);
 const brotli = promisify(brotliCompress);
+function validateResourceBudget(value) {
+  try {
+    return normalizeAcquisitionResourceLimits(value);
+  } catch (error) {
+    throw new ApiError(400, error.message);
+  }
+}
 export function validateInput(input, { requireOutreachConfirmation = false } = {}) {
   const target = validateTarget(input);
   if (input.auto_first_touch !== undefined)
@@ -103,6 +113,8 @@ export function validateInput(input, { requireOutreachConfirmation = false } = {
       validateAutoFirstTouch(input.auto_follow_up) && target.auto_first_touch === true;
   if (input.research_budget !== undefined)
     target.research_budget = validateResearchBudget(input.research_budget);
+  const limits = validateResourceBudget(input.resource_budget);
+  if (limits) target.resource_budget = limits;
   // The saved seed participates in request idempotency; dispatch has its own scoped plan.
   if (target.query_mode === 'auto') return { ...target, search_query: buildSearchQuery(target) };
   if (
@@ -172,6 +184,7 @@ export function createApp({
   });
   const brandingCache = new BrandingCache({ path: env.BRANDING_CACHE_PATH, ...brandingOptions });
   let leadLibrary;
+  let customerExports;
   let leadPerformance = new LeadPerformance();
   const library = () => {
     if (!leadLibrary) {
@@ -179,6 +192,10 @@ export function createApp({
       leadLibrary = new LeadLibrary({
         isSyncing: () => provider.syncing,
         path: env.LEAD_LIBRARY_DB_PATH || env.BATCH_DB_PATH || ':memory:',
+        acquisitionHistory: {
+          path: env.ACQUISITION_DB_PATH || env.BATCH_DB_PATH,
+          scope: `${String(current.FEISHU_APP_TOKEN)}/${String(current.FEISHU_TABLE_ID)}`,
+        },
         scope: createHash('sha256')
           .update(
             JSON.stringify([
@@ -220,10 +237,12 @@ export function createApp({
       discoveryReady: (id) => provider.discoveryReady(id),
       operationProgress: (id) => provider.operationProgress(id),
       identityVersion: provider.identityVersion,
+      acquisitionWorkflowFor: provider.acquisitionWorkflowFor,
       assertAutomaticIdentityIntegrity: () => provider.assertAutomaticIdentityIntegrity(),
       readLeads: verifiedLeads,
       readLead: (id) => library().localDetail(id).lead,
       readAcquisitionCaptures: () => provider.acquisitionCaptures(),
+      recordTargetCountry: (id, country) => library().recordTargetCountry(id, country),
       isMaintaining,
       onOutreachChange: () => wakeAutomaticOutreach(),
     }));
@@ -510,12 +529,14 @@ export function createApp({
     const lead = provider.decorateLeads({ leads: [data.lead] }, { withResponsibilities: true })
       .leads[0];
     const sources = provider.acquisitionSources(id);
+    const registration = provider.registrationFor(lead, sources);
     return {
       ...data,
       lead: {
         ...lead,
         contactResponsibilitiesLoaded: true,
         ...(sources.length ? { acquisitionSources: sources } : {}),
+        ...(registration ? { registration } : {}),
       },
     };
   };
@@ -553,7 +574,7 @@ export function createApp({
             direct: Number(Boolean(directTask)) + activeReviews.size,
             outreach: Number(Boolean(outbound?.running)) + (outbound?.preparing?.size || 0),
             replies: outbound?.replies?.pending.size || 0,
-            whatsapp: Number(Boolean(whatsapp?.work)),
+            whatsapp: Number(Boolean(whatsapp?.work || whatsapp?.mediaWork)),
             mail: outbound?.conversations?.pending.size || 0,
             business: business.active + (business.syncing || 0),
             customers: Number(Boolean(provider.syncing)),
@@ -754,6 +775,7 @@ export function createApp({
             const result = connections.update(body);
             leadLibrary?.close();
             leadLibrary = undefined;
+            customerExports = undefined;
             leadPerformance = new LeadPerformance();
             overview.reset();
             business.reset();
@@ -909,11 +931,23 @@ export function createApp({
         }
         if (url.pathname === `${prefix}/search-preview` && request.method === 'POST') {
           const input = validateInput({ ...(await readJson(request)), query_mode: 'auto' });
-          return json(response, 200, {
-            queries: provider.identityVersion
-              ? unifiedSearchPlan(input, readPlatformFilters(jobs().db))
-              : searchPlan(input),
-          });
+          const filters = provider.identityVersion ? readPlatformFilters(jobs().db) : undefined;
+          const plan = (target) =>
+            provider.identityVersion ? unifiedSearchPlan(target, filters) : searchPlan(target);
+          if (input.market_countries.length <= 1)
+            return json(response, 200, { queries: plan(input) });
+          const first = [],
+            extra = [];
+          const extraLimit = Math.max(0, 100 - input.market_countries.length);
+          let totalQueries = 0;
+          for (const country of input.market_countries) {
+            const queries = plan(countryTarget(input, country));
+            if (queries[0]) first.push(queries[0]);
+            totalQueries += queries.length;
+            if (extra.length < extraLimit)
+              extra.push(...queries.slice(1, 1 + extraLimit - extra.length));
+          }
+          return json(response, 200, { queries: first.concat(extra), totalQueries });
         }
         if (
           url.pathname === `${prefix}/schedules` ||
@@ -1021,19 +1055,39 @@ export function createApp({
               ? library().page(url.searchParams, business.state().store.development())
               : library().snapshot();
           });
-        if (url.pathname === '/api/v1/leads/real' && request.method === 'GET')
-          return await leadJson(
-            response,
-            'export',
-            url.searchParams.has('page')
-              ? () =>
-                  library().page(url.searchParams, business.state().store.development(), {
-                    exportDetails: true,
-                  })
-              : async () => provider.decorateLeads(await loadLeads()),
+        if (
+          url.pathname === '/api/v1/leads/real' &&
+          request.method === 'GET' &&
+          !url.searchParams.has('page')
+        )
+          return await leadJson(response, 'export', async () =>
+            provider.decorateLeads(await loadLeads()),
           );
+        const exportRoute = url.pathname.match(
+          /^\/api\/v1\/leads\/exports(?:\/([a-f0-9-]{36})(?:\/(retry|download)(?:\/(\d+))?)?)?$/,
+        );
+        if (exportRoute) {
+          const [, id, action, part] = exportRoute;
+          const number = part === undefined ? undefined : Number(part);
+          if (number !== undefined && (!Number.isSafeInteger(number) || number < 1))
+            throw new ApiError(400, '导出批次无效');
+          if (!id && request.method === 'POST') {
+            const input = await readJson(request, 4 * 1024 * 1024);
+            return json(response, 202, exports().submit(input));
+          }
+          const manager = exports();
+          if (!id && request.method === 'GET')
+            return json(response, 200, manager.list(url.searchParams.get('offset')));
+          if (id && !action && request.method === 'GET')
+            return json(response, 200, manager.detail(id, url.searchParams.get('after')));
+          if (action === 'retry' && request.method === 'POST')
+            return json(response, 202, manager.retry(id, number));
+          if (action === 'download' && request.method === 'GET')
+            return await manager.download(response, id, number);
+          throw new ApiError(405, '不支持的导出操作');
+        }
         const directoryBatchRoute = url.pathname.match(
-          /^\/api\/v1\/leads\/contact-directory\/(export|preview|confirm|pending)$/,
+          /^\/api\/v1\/leads\/contact-directory\/(preview|confirm|pending)$/,
         );
         if (directoryBatchRoute) {
           const action = directoryBatchRoute[1];
@@ -1043,7 +1097,6 @@ export function createApp({
           if (request.method !== 'POST' || action === 'pending')
             throw new ApiError(405, '不支持的联系人流转操作');
           const input = await readJson(request, contactFileBytes + 4096);
-          if (action === 'export') return json(response, 200, directory.export(input || {}));
           if (action === 'preview') return json(response, 200, directory.preview(input?.file));
           return json(response, 200, directory.confirm(input?.file, input?.token));
         }
@@ -1093,12 +1146,14 @@ export function createApp({
               { withResponsibilities: true },
             ).leads[0];
             const sources = provider.acquisitionSources(lead.id);
+            const registration = provider.registrationFor(lead, sources);
             return {
               ...data,
               lead: {
                 ...lead,
                 contactResponsibilitiesLoaded: true,
                 ...(sources.length ? { acquisitionSources: sources } : {}),
+                ...(registration ? { registration } : {}),
               },
             };
           });
@@ -1394,7 +1449,12 @@ export function createApp({
               }
               try {
                 const output = await provider.research(
-                  job.input,
+                  countryTarget(
+                    job.input,
+                    row.target_country ||
+                      job.searchStats?.find((item) => item.id === row.search_id)?.country ||
+                      job.input.country,
+                  ),
                   {
                     ...row,
                     source_url: attempt.source_url,
@@ -1409,6 +1469,12 @@ export function createApp({
                       ? { executionVersion: job.executionVersion, isMaintaining }
                       : {}),
                     ...(review ? { identityVersion: provider.identityVersion, review } : {}),
+                    ...(job.workflowVersion
+                      ? {
+                          workflowVersion: job.workflowVersion,
+                          platformFilters: job.platformFilters,
+                        }
+                      : {}),
                   },
                 );
                 return json(response, 200, { resolution: reviews().settle(job.id, index, output) });
@@ -1441,6 +1507,7 @@ export function createApp({
                 reviewJob(
                   await jobs().resume(suffix[0], {
                     sourceControlRevision: body.sourceControlRevision,
+                    resourceLimits: validateResourceBudget(body.resource_budget),
                   }),
                 ),
               );
@@ -1594,9 +1661,16 @@ export function createApp({
   let maintenanceTimer;
   let cleanupWork;
   let shutdownWork;
+  const exports = () =>
+    (customerExports ??= new CustomerExports(
+      library(),
+      () => business.state().store.development(),
+      isMaintaining,
+    ));
   const startBackground = () => {
     if (backgroundStarted || isMaintaining()) return;
     backgroundStarted = true;
+    exports().wake();
     plans().start();
     if (env.CUSTOMER_BUSINESS_DB_PATH || env.BATCH_DB_PATH) business.start();
     if (env.OUTREACH_DB_PATH || jobs().outreachJobs().length) outreach().start();
@@ -1609,6 +1683,7 @@ export function createApp({
       if (isMaintaining()) batch?.abortCollectors();
       else {
         startBackground();
+        exports().wake();
         void provider.maintainPageSnapshots()?.catch((error) => {
           console.error('官网快照清理失败：' + error.message);
         });

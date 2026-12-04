@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { NativeAcquisition } from '../server/native-acquisition.mjs';
 import { createApp } from '../server/app.mjs';
+import { withApp } from './helpers/http.mjs';
 const env = { ...feishuEnv, TAVILY_API_KEY: 'test', DEEPSEEK_API_KEY: 'test' };
 const input = {
   country: 'United States',
@@ -635,4 +636,83 @@ test('两国立即获客和异国定时轮次并行，同国互斥，新增企�
     releaseSearch();
     await new Promise((resolve) => app.close(resolve));
   }
+});
+
+test('一条获客任务逐国执行并分别报告有结果、零结果、失败与不可用', async () => {
+  const countries = ['Mexico', 'Chile', 'Brazil', 'Argentina', 'Peru'];
+  const searched = [];
+  await withApp(
+    {
+      env,
+      nativeImpl: {
+        async discover(target, query) {
+          searched.push(query);
+          assert.deepEqual(target.market_countries, [query.country]);
+          if (query.country === 'Mexico')
+            throw Object.assign(new Error('请求失败'), { status: 502 });
+          if (query.country === 'Brazil')
+            throw Object.assign(new Error('服务不覆盖该国'), { code: 'COUNTRY_UNAVAILABLE' });
+          if (query.country === 'Chile')
+            return {
+              skipped_existing: [{ url: 'https://known.example.org', record_id: 'rec-known' }],
+            };
+          return { candidates: [] };
+        },
+        decorateLeads: (data) => data,
+        close() {},
+      },
+    },
+    async (base) => {
+      const root = base + '/api/v1/acquisition';
+      const body = { ...input, country: countries[0], market_countries: countries };
+      const post = (route) =>
+        fetch(root + route, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'batch-multi-country' },
+          body: JSON.stringify(body),
+        });
+      const preview = await post('/search-preview');
+      assert.equal(preview.status, 200);
+      assert.deepEqual(
+        (await preview.json()).queries.slice(0, countries.length).map((query) => query.country),
+        countries,
+      );
+      const response = await post('/jobs');
+      assert.equal(response.status, 202);
+      let job = await response.json();
+      assert.equal(job.target, countries.length);
+      for (let i = 0; job.status === 'running' && i < 100; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        job = await (await fetch(root + '/jobs/' + job.id)).json();
+      }
+      assert.equal(job.status, 'partial');
+      assert.deepEqual([...new Set(searched.map((entry) => entry.country))], countries);
+      const locations = {
+        Mexico: ['Mexico', 'México', 'MX'],
+        Chile: ['Chile', 'CL'],
+        Brazil: ['Brazil', 'Brasil', 'BR'],
+        Argentina: ['Argentina', 'AR'],
+        Peru: ['Peru', 'PE'],
+      };
+      for (const search of searched) {
+        if (search.directory_id) continue;
+        assert.ok(
+          locations[search.country].some((location) => search.query.includes(location)),
+          JSON.stringify(search),
+        );
+      }
+      assert.deepEqual(
+        job.countryResults.map(({ status, count }) => [status, count]),
+        [
+          ['failed', 0],
+          ['completed', 1],
+          ['unavailable', 0],
+          ['completed', 0],
+          ['completed', 0],
+        ],
+      );
+      assert.equal(job.countryResults[0].error, '请求失败');
+      assert.equal((await (await post('/jobs')).json()).id, job.id);
+    },
+  );
 });

@@ -20,6 +20,8 @@ Windows 用同一个 Playwright 命令并省去 `--with-deps`。本地安装的 
 
 正式打包从通过 CI 的同一次运行取得 Docling 和 Scrapling 运行时。采集包随发布携带内置 Python 的 PEX 工作进程和压缩的固定 Chromium。手工发布和 CD 均先检查合包小于 512 MiB。新版本在独立目录安装时，由运行用户解包并通过同一采集接口渲染固定页面，校验两种工具及浏览器和 Python 版本。系统共享依赖由目标机提供，缺依赖或沙箱启动失败会在切换前暴露。旧版本回退使用自己的发布目录和运行时。开发环境可指定 `SCRAPLING_PYTHON`，带离线包的 Linux 发布目录默认使用随版本交付的运行时。暂存安装的离线包探测输出 `archive_only`，用于核对包、依赖及沙箱；生产资源隔离另在受委托单元中核对。
 
+获客流程默认停用 Scrapling，显式设置 `ACQUISITION_SCRAPLING_ENABLED=true` 后才会派发浏览器补抓。发布探测和采集器独立验证仍直接调用采集接口。
+
 ### Ubuntu 26.04 浏览器沙箱
 
 目标机已读回 Ubuntu 26.04、AppArmor 启用及 `kernel.apparmor_restrict_unprivileged_userns=1`。以 `shadeflow` 运行的普通 `unshare -Ur true` 被拒绝。浏览器保持 Chromium 沙箱启用，由管理员通过 AppArmor 只授权锁定二进制使用用户命名空间。[Ubuntu AppArmor 策略说明](https://canonical.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces) · [Chromium 沙箱说明](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)

@@ -103,6 +103,27 @@ test('summary omits full dossiers while preserving rating and contact indicators
   );
 });
 
+test('客户归属采用实际地址和官网国家域名，冲突或通用域名保留待确定', () => {
+  const buyer = lead({ market: '', website: 'https://blinds.example.com.br/' });
+  assert.equal(summarizeLead(buyer).customerCountry, 'BR');
+  assert.equal(
+    summarizeLead({ ...buyer, address: 'Avenida Principal, Santiago, Chile' }).customerCountry,
+    'CL',
+  );
+  assert.equal(
+    summarizeLead({
+      ...buyer,
+      address: 'Avenida Principal, Santiago, Chile',
+      locationEvidence: [{ street: 'Rua Principal', country: 'Brazil' }],
+    }).customerCountry,
+    '',
+  );
+  assert.equal(
+    summarizeLead({ ...buyer, website: 'https://blinds.example.ai/' }).customerCountry,
+    '',
+  );
+});
+
 function observeCustomerWrites(library) {
   library.db.exec(`CREATE TABLE observed_customer_writes(operation TEXT);
     CREATE TRIGGER observe_customer_insert AFTER INSERT ON lead_library_customers

@@ -64,6 +64,42 @@ export function whatsappApi(env, fetchImpl) {
   }
 
   return {
+    async media(phone, token, id) {
+      const info = await call(id, token, { query: { phone_number_id: phone } });
+      const url = new URL(info.url);
+      if (url.origin !== 'https://lookaside.fbsbx.com') throw whatsappError(502, '媒体地址无效');
+      const response = await fetchImpl(url, {
+        headers: { Authorization: 'Bearer ' + token },
+        redirect: 'error',
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!response.ok || !response.body) throw whatsappError(502, '附件下载失败');
+      return response.body;
+    },
+    async agentEligibility(phone, token) {
+      let response;
+      try {
+        response = await fetchImpl('https://api.facebook.com/' + phone + '/agent_eligibility', {
+          method: 'GET',
+          redirect: 'error',
+          signal: AbortSignal.timeout(12000),
+          headers: { Authorization: 'Bearer ' + token, 'X-API-Version': '2.0.0' },
+        });
+      } catch {
+        throw whatsappError(502, '暂时无法连接 Meta 资格接口，请重试');
+      }
+      const value = await response.json().catch(() => null);
+      if (!response.ok || typeof value?.is_eligible !== 'boolean') {
+        const reason = [401, 403].includes(response.status)
+          ? '请检查 Meta 系统用户令牌及消息权限'
+          : '请稍后重试或在 WhatsApp Manager 核对号码';
+        throw whatsappError(502, 'Meta 资格查询未完成，' + reason);
+      }
+      return {
+        eligible: value.is_eligible,
+        reason: value.is_eligible ? '' : String(value.ineligibility_reason || '').slice(0, 500),
+      };
+    },
     async verify(waba, phone, token) {
       const debug = await call(
         'debug_token',
@@ -171,11 +207,21 @@ export function whatsappEvent(value, raw, outgoing) {
   const time = eventTime(raw.timestamp);
   if (!time) return;
   return {
+    ...(graphId(field?.id) &&
+      !field.view_once &&
+      !raw.view_once && {
+        media: {
+          mime: field.mime_type,
+          name: field.filename,
+          source: { id: field.id },
+          hash: field.sha256,
+        },
+      }),
     provider: raw.id,
     customer,
     bsuid,
     name,
-    type,
+    type: field?.view_once || raw.view_once ? 'view_once' : type,
     time,
     target: messageId(target) ? target : null,
     body,

@@ -1,3 +1,5 @@
+import { sendStoredFile } from './file-response.mjs';
+import { mediaRecord, documentPreview } from './whatsapp-media.mjs';
 import { metaAvailable, whatsappConfigured } from './whatsapp-inbox.mjs';
 import { validSignature, sameSecret, whatsappError } from './whatsapp-api.mjs';
 import { threadStatuses, workspaceUser, text } from './whatsapp-store.mjs';
@@ -135,7 +137,16 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     adminOnly(user);
     const input = await body();
     if (number[2]) return reply(await inbox.disconnectNumber(number[1], input?.version));
+    if (input?.mode === 'auto' && number[1] === store.pilotNumber && !inbox.getDraftModel())
+      throw whatsappError(409, '启用自动回复前请在 API 连接配置回复模型');
     return reply({ inbox: store.saveNumber(number[1], input, inbox.now()) });
+  }
+  const faq = /^inboxes\/([\w-]{1,80})\/(preview|agent-eligibility)$/.exec(path);
+  if (faq?.[2] === 'preview' && method === 'POST')
+    return reply(await inbox.preview(faq[1], user, await body()));
+  if (faq?.[2] === 'agent-eligibility' && method === 'GET') {
+    adminOnly(user);
+    return reply(await inbox.agentEligibility(faq[1]));
   }
   if (path === 'projects' && method === 'POST') {
     adminOnly(user);
@@ -145,8 +156,52 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     const id = store.saveProject(input);
     return reply({ project: store.projects(user, true).find((p) => p.id === id) });
   }
+  const media = /^threads\/(\d+)\/media\/(\d+)(?:\/(retry|preview))?$/.exec(path);
+  if (media) {
+    const thread = integer(media[1]),
+      message = integer(media[2]);
+    const file = mediaRecord(store, user, thread, message);
+    if (method === 'POST' && media[3] === 'retry') {
+      await body();
+      const current = mediaRecord(store, user, thread, message);
+      if (store.number(current.phone).disconnected)
+        throw whatsappError(422, '请先重新连接收件号码');
+      store.db
+        .prepare("UPDATE wa_media SET state='pending' WHERE message=? AND state='failed'")
+        .run(message);
+      return reply({ ok: true });
+    }
+    if (file.state !== 'ready') throw whatsappError(404, '附件暂不可用');
+    const read = (offset, length) =>
+      store.db
+        .prepare('SELECT substr(content,?,?) bytes FROM wa_media WHERE message=?')
+        .get(offset, length, message).bytes;
+    if (method === 'POST' && media[3] === 'preview') {
+      const preview = await documentPreview(
+        file.mime,
+        Buffer.from(read(1, file.size)),
+        integer(query.get('page') ?? '1'),
+      );
+      mediaRecord(store, user, thread, message);
+      return reply(preview);
+    }
+    if (method === 'GET' && !media[3]) {
+      const inline = /^(?:image\/|audio\/|video\/|application\/pdf$|text\/)/.test(file.mime);
+      const contentType = file.mime.startsWith('text/') ? 'text/plain; charset=utf-8' : file.mime;
+      return sendStoredFile(
+        request,
+        response,
+        { ...file, contentType },
+        !inline || query.get('download') === '1',
+        read,
+      );
+    }
+    throw whatsappError(405, '不支持此附件操作');
+  }
   const thread =
-    /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile|history|contact-name))?$/.exec(path);
+    /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile|history|contact-name|resume))?$/.exec(
+      path,
+    );
   if (thread) {
     const id = integer(thread[1]),
       action = thread[2];
@@ -175,9 +230,17 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
       if (action === 'reply' || action === 'note')
         return reply(await inbox.send(id, user, { ...input, note: action === 'note' }));
       if (action === 'status') return reply(inbox.setStatus(id, user, input?.status));
+      if (action === 'resume') return reply(inbox.resumeThread(id, user));
       if (action === 'draft') return reply(inbox.retryDraft(id, user));
       if (action === 'reconcile') return reply(inbox.clearUncertain(id, user, input));
-      if (action === 'history') return reply(await inbox.syncThreadHistory(id, user));
+      if (action === 'history')
+        return reply(
+          await inbox.syncThreadHistory(
+            id,
+            user,
+            input?.attachment === undefined ? undefined : integer(input.attachment),
+          ),
+        );
       if (action === 'contact-name') return reply(store.setContactAlias(id, user, input?.name));
     }
   }

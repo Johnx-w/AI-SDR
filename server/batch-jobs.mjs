@@ -12,10 +12,20 @@ import {
   unifiedSearchPlan,
 } from './search-plan.mjs';
 import { exclusionConditionsKey } from './exclusion-conditions.mjs';
-import { validateCountryScope } from './search-target.mjs';
-import { acquisitionCountryNames, WORLDWIDE_COUNTRY } from '../src/domain/country-catalog.ts';
+import { countryTarget, validateCountryScope } from './search-target.mjs';
+import {
+  acquisitionCountryNames,
+  countryFor,
+  WORLDWIDE_COUNTRY,
+} from '../src/domain/country-catalog.ts';
 import { websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { initPlatformFilters, readPlatformFilters } from './acquisition-platforms.mjs';
+import {
+  acquisitionEvidenceYieldCode,
+  isAcquisitionResourceBudget,
+  normalizeAcquisitionResourceLimits,
+} from './acquisition-budget.mjs';
+import { subjectEvidenceWorkflow } from './acquisition-workflow.mjs';
 import {
   discoveryUrlKey,
   identityIntegrityCode,
@@ -23,7 +33,7 @@ import {
 } from './acquisition-subject.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
-function discoveryPlanKey(input, plan, platformFilters) {
+function discoveryPlanKey(input, plan, platformFilters, workflowVersion) {
   try {
     return createHash('sha256')
       .update(
@@ -31,6 +41,7 @@ function discoveryPlanKey(input, plan, platformFilters) {
           exclusionConditionsKey(input),
           plan,
           ...(platformFilters ? [platformFilters] : []),
+          ...(workflowVersion ? [workflowVersion] : []),
         ]),
       )
       .digest('hex');
@@ -110,10 +121,14 @@ export function validateResearchBudget(value, targetCount = 20) {
 const labels = {
   target_reached: '已达到新增目标',
   research_limit: '已达到研究次数上限',
+  resource_limit: '任务资源额度已用尽，已保留执行进度',
   search_quota_exhausted: '本轮两个搜索服务的额度均已用尽，已有候选已处理',
   search_limit: '已达到搜索次数上限',
   time_limit: '已达到 6 小时运行上限',
   exhausted: '当前筛选条件下的候选已处理完',
+  market_failures: '本轮结束，部分国家未完成抓取',
+  failed: '本轮未完成抓取',
+  unavailable: '本轮数据源不可用',
   stopped: '已停止，已入库客户保留',
   interrupted: '服务中断，继续前需核对当前企业',
   checkpointed: '已保存执行进度，等待继续',
@@ -130,6 +145,9 @@ const activeDiscoverySource = (item) =>
   [undefined, 'web', 'directory', 'social_post', 'social_profile'].includes(item?.source_kind);
 const socialSourceUrl = (item) => item.social_post?.url || item.social_profile_url;
 const uncertainReason = (job) => (job.batch ? 'write_uncertain' : 'uncertain');
+const resourceBudget = (job) => job.resourceLimits && { jobId: job.id, limits: job.resourceLimits };
+const pendingPaidRequest = (progress) =>
+  progress?.requests?.some(({ status }) => ['pending', 'unknown'].includes(status));
 const batchCapacity = 200;
 const nextBatch = (job, reason) => ({
   number: (job.batch?.number || 0) + 1,
@@ -156,6 +174,7 @@ const jobTimestamp =
 const overviewUpdated = `CASE WHEN ${jobTimestamp} GLOB '[0-9]*' THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${jobTimestamp}) END`;
 const overviewCard = `json_object(
         'id',id,'input',json_object('country',data -> '$.input.country','region',data -> '$.input.region',
+          'market_countries',data -> '$.input.market_countries',
           'product',data -> '$.input.product','products',data -> '$.input.products','product_scope',data -> '$.input.product_scope'),
         'status',data -> '$.status','inserted',data -> '$.inserted',
         'target',data -> '$.target','updated',data -> '$.updated','pending',data -> '$.pending',
@@ -173,8 +192,13 @@ const firstTouchProjection = `SELECT id,rowid,json_object(
   'outreachGeneration',data -> '$.outreachGeneration','scheduleId',data -> '$.scheduleId',
   'scope',data -> '$.scope','createdAt',data -> '$.createdAt',
   'customerIds',json((SELECT json_group_array(value ->> '$.record_id')
-    FROM json_each(jobs.data, '$.rows') WHERE value ->> '$.stored'=1
-    AND COALESCE(value ->> '$.record_id','') <> ''))
+    FROM json_each(jobs.data, '$.rows') AS confirmed WHERE value ->> '$.stored'=1
+    AND COALESCE(value ->> '$.record_id','') <> ''
+    AND (COALESCE(value ->> '$.actual_country','') = ''
+         OR json_extract(jobs.data,'$.input.country') = 'worldwide'
+         OR value ->> '$.actual_country' = json_extract(jobs.data,'$.input.country')
+         OR EXISTS (SELECT 1 FROM json_each(jobs.data,'$.input.market_countries') AS market
+                    WHERE market.value = json_extract(confirmed.value,'$.actual_country')))))
 ) AS data FROM jobs`;
 const interruptedReasons = [
   'interrupted',
@@ -196,11 +220,13 @@ export class BatchJobs {
     readLeads,
     readLead,
     readAcquisitionCaptures = () => [],
+    recordTargetCountry = () => {},
     now = Date.now,
     schedule = true,
     provider = 'native',
     scope = '',
     identityVersion,
+    acquisitionWorkflowFor,
     assertAutomaticIdentityIntegrity = () => {},
     onOutreachChange = () => {},
     recoveryIntervalMs = 15000,
@@ -239,11 +265,13 @@ export class BatchJobs {
     this.readLeads = readLeads;
     this.readLead = readLead;
     this.readAcquisitionCaptures = readAcquisitionCaptures;
+    this.recordTargetCountry = recordTargetCountry;
     this.now = now;
     this.schedule = schedule;
     this.provider = provider;
     this.scope = scope || provider;
     this.identityVersion = identityVersion;
+    this.acquisitionWorkflowFor = acquisitionWorkflowFor;
     this.assertAutomaticIdentityIntegrity = assertAutomaticIdentityIntegrity;
     this.onOutreachChange = onOutreachChange;
     this.isMaintaining = isMaintaining;
@@ -453,10 +481,15 @@ export class BatchJobs {
   activeJobTargets() {
     return this.db
       .prepare(
-        `SELECT id, COALESCE(json_extract(data,'$.input.country'),'') AS country
+        `SELECT id, COALESCE(json_extract(data,'$.input.country'),'') AS country,
+          data -> '$.input.market_countries' AS markets
         FROM jobs INDEXED BY one_active_job_per_country WHERE ${activeJobStatus} ORDER BY rowid DESC`,
       )
-      .all();
+      .all()
+      .flatMap(({ id, country, markets }) => {
+        const values = markets && JSON.parse(markets);
+        return (values?.length > 1 ? values : [country]).map((market) => ({ id, country: market }));
+      });
   }
   activeJobs() {
     return this.db
@@ -509,9 +542,9 @@ export class BatchJobs {
       .prepare(
         'SELECT data FROM jobs WHERE ' +
           activeJobStatus +
-          " AND COALESCE(json_extract(data,'$.input.country'),'')=? ORDER BY rowid DESC LIMIT 1",
+          " AND (COALESCE(json_extract(data,'$.input.country'),'')=? OR EXISTS(SELECT 1 FROM json_each(data,'$.input.market_countries') WHERE value=?)) ORDER BY rowid DESC LIMIT 1",
       )
-      .get(country ?? '');
+      .get(country ?? '', country ?? '');
     return row ? JSON.parse(row.data) : undefined;
   }
   findByKey(key) {
@@ -603,6 +636,7 @@ export class BatchJobs {
     validateAutoFirstTouch(input.auto_first_touch);
     validateAutoFirstTouch(input.auto_follow_up);
     const researchBudget = validateResearchBudget(input.research_budget, input.target_count);
+    const resourceLimits = normalizeAcquisitionResourceLimits(input.resource_budget);
     if (typeof key !== 'string' || !/^[\w-]{8,100}$/.test(key))
       throw fail(400, '无效的 Idempotency-Key');
     const hash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -612,19 +646,27 @@ export class BatchJobs {
       return JSON.parse(old.data);
     }
     this.assertAutomaticIdentityIntegrity();
-    if (this.blockingJob(input.country))
+    const countries = input.market_countries?.length ? input.market_countries : [input.country];
+    const multi = countries.length > 1;
+    if (multi && input.target_count > batchCapacity)
+      throw fail(400, '多国任务每个国家的目标必须在 1–200 家之间');
+    if (countries.some((country) => this.blockingJob(country)))
       throw fail(409, '该获客范围已有未结束任务，请先继续或停止该任务');
     const executionVersion = this.identityVersion && unifiedExecutionVersion;
+    const workflowVersion = !multi && executionVersion && this.acquisitionWorkflowFor?.(input);
+    if (resourceLimits && workflowVersion !== subjectEvidenceWorkflow)
+      throw fail(400, '资源额度适用于本版美国和澳大利亚单国网页获客任务');
     const { disabledPostPlatforms, domainRules } = readPlatformFilters(this.db);
     const activeRules = domainRules.filter(({ active }) => active);
     const platformFilters =
       disabledPostPlatforms.length || activeRules.length
         ? { disabledPostPlatforms, domainRules: activeRules }
         : undefined;
+    const startInput = countryTarget(input, input.country);
     const queryPlan = executionVersion
-      ? unifiedSearchPlan(input, platformFilters)
-      : searchPlan(input);
-    const planKey = discoveryPlanKey(input, queryPlan, platformFilters);
+      ? unifiedSearchPlan(startInput, platformFilters)
+      : searchPlan(startInput);
+    const planKey = discoveryPlanKey(startInput, queryPlan, platformFilters, workflowVersion);
     const progress = this.db
       .prepare(
         'SELECT cursor,queue FROM discovery_progress WHERE scope=? AND provider=? AND schedule_id=? AND plan_key=?',
@@ -641,12 +683,18 @@ export class BatchJobs {
       reason: '',
       createdAt: new Date(this.now()).toISOString(),
       elapsedMs: 0,
-      target: input.target_count,
+      target: input.target_count * countries.length,
+      ...(multi && {
+        countryResults: countries.map((country) => ({ country, status: 'queued', count: 0 })),
+      }),
+      queryPlan,
       inserted: 0,
       countPolicy: 'broad-business-v1',
       admissionVersion: websiteAdmissionVersion,
       ...(this.identityVersion ? { identityVersion: this.identityVersion } : {}),
       ...(executionVersion ? { executionVersion } : {}),
+      ...(workflowVersion ? { workflowVersion } : {}),
+      ...(resourceLimits ? { resourceLimits } : {}),
       ...(platformFilters ? { platformFilters } : {}),
       updated: 0,
       skipped: 0,
@@ -656,7 +704,6 @@ export class BatchJobs {
       searches: 0,
       researched: 0,
       review: 0,
-      queryPlan,
       searchStats: [],
       cursor: progress?.cursor ?? this.historicalCursor(scheduleId, planKey, queryPlan),
       queue,
@@ -675,12 +722,156 @@ export class BatchJobs {
         timeMs: 21600000,
       },
     };
+    if (multi) this.startMarket(job, job.countryResults[0]);
     if (executionVersion) job.batch = nextBatch(job);
     this.db.prepare('INSERT INTO jobs VALUES(?,?,?,?)').run(job.id, key, hash, JSON.stringify(job));
     if (input.auto_first_touch) this.markOutreachJobChanged(job.id);
     this.kick(job.id);
     if (input.auto_first_touch) this.onOutreachChange();
     return job;
+  }
+  startMarket(job, market) {
+    const input = countryTarget(job.input, market.country);
+    const queryPlan = job.executionVersion
+      ? unifiedSearchPlan(input, job.platformFilters)
+      : searchPlan(input);
+    const planKey = discoveryPlanKey(input, queryPlan, job.platformFilters);
+    const progress = this.db
+      .prepare(
+        'SELECT cursor,queue FROM discovery_progress WHERE scope=? AND provider=? AND schedule_id=? AND plan_key=?',
+      )
+      .get(this.scope, this.provider, job.scheduleId || '', planKey);
+    const queue = progress ? JSON.parse(progress.queue) : [];
+    market.status = 'running';
+    delete job.nextKeyword;
+    delete job.pendingMetricId;
+    Object.assign(job, {
+      queryPlan,
+      cursor: progress?.cursor ?? this.historicalCursor(job.scheduleId, planKey, queryPlan),
+      queue,
+      carriedCandidates:
+        (job.countryResults?.some((entry) => entry !== market && entry.status !== 'queued')
+          ? job.carriedCandidates
+          : 0) + queue.length,
+      seen: queue.map((item) =>
+        job.identityVersion
+          ? discoveryUrlKey(item.source_url, socialSourceUrl(item) || item.discovery_profile_url)
+          : item.domain,
+      ),
+      skippedDomains: [],
+      searchSignatures: [],
+      pendingSearch: null,
+      marketStart: {
+        inserted: job.inserted,
+        researched: job.researched,
+        searches: job.searches,
+        failed: job.failed,
+        elapsedMs: job.elapsedMs,
+      },
+      marketRecordIds: [],
+    });
+  }
+  marketProgress(job) {
+    const market = job.countryResults?.find((entry) => entry.status === 'running');
+    return { market, input: countryTarget(job.input, market?.country ?? job.input.country) };
+  }
+  rememberMarket(job, input) {
+    const planKey =
+      job.queryPlan?.length &&
+      discoveryPlanKey(input, job.queryPlan, job.platformFilters, job.workflowVersion);
+    if (job.scope !== this.scope || job.provider !== this.provider || !planKey) return;
+    const deferred = [...(job.deferredEvidence || [])];
+    for (const { item } of job.budgetDeferred || []) {
+      const progress = this.operationProgress?.(item.operation_id);
+      if (pendingPaidRequest(progress)) (job.pendingCandidates ||= []).push({ item, progress });
+      else deferred.push(item);
+    }
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO discovery_progress
+        (scope,provider,schedule_id,plan_key,cursor,queue) VALUES(?,?,?,?,?,?)`,
+      )
+      .run(
+        job.scope,
+        job.provider,
+        job.scheduleId || '',
+        planKey,
+        Math.max(
+          0,
+          job.cursor -
+            ((job.nextKeyword || job.pendingSearch) &&
+            !(job.nextKeyword || job.pendingSearch).searchRegion
+              ? 1
+              : 0),
+        ),
+        JSON.stringify([
+          ...deferred.map(({ operation_id, job_id, ...item }) => item),
+          ...job.queue,
+        ]),
+      );
+  }
+  closeMarket(job, reason, error) {
+    const { market, input } = this.marketProgress(job);
+    const next = job.countryResults?.find((entry) => entry.status === 'queued');
+    if (!market || !next) {
+      this.finish(job, reason, error);
+      return false;
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.rememberMarket(job, input);
+      this.setMarketResult(job, market, reason, error);
+      this.startMarket(job, next);
+      if (job.batch) job.batch = nextBatch(job, reason);
+      this.save(job);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  setMarketResult(job, market, reason, error) {
+    const searches = job.searchStats.filter(
+      (item) => item.country === market.country && !item.directory_id,
+    );
+    const failedSearch = searches.findLast(
+      (item) => item.status === 'failed' || item.status === 'uncertain',
+    );
+    if (
+      !market.count &&
+      failedSearch &&
+      !searches.some((item) => item.status === 'completed') &&
+      ['exhausted', 'search_limit'].includes(reason)
+    ) {
+      market.status = failedSearch.paid_requests?.some(({ http_status }) =>
+        [402, 503].includes(http_status),
+      )
+        ? 'unavailable'
+        : 'failed';
+      market.error = failedSearch.error || '该国家的搜索未完成';
+      return;
+    }
+    if (reason === 'failed' || reason === 'unavailable') {
+      market.status = reason;
+      market.error = error;
+    } else if (reason === 'stopped') {
+      market.status = 'stopped';
+      market.error = labels[reason];
+    } else if (reason === 'time_limit') {
+      market.status = 'failed';
+      market.error = labels[reason];
+    } else if (
+      !market.count &&
+      job.failed > job.marketStart.failed &&
+      job.failed - job.marketStart.failed === job.researched - job.marketStart.researched
+    ) {
+      market.status = 'failed';
+      market.error = '本国候选均未完成采集或研究';
+    } else {
+      market.status = 'completed';
+      if (reason === 'research_limit' || reason === 'search_limit') market.error = labels[reason];
+    }
   }
   historicalCursor(scheduleId, planKey, queryPlan) {
     if (!scheduleId) return 0;
@@ -733,33 +924,24 @@ export class BatchJobs {
         this.workPromises.set(id, work);
       });
   }
-  finish(job, reason) {
+  finish(job, reason, error) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const planKey =
-        job.queryPlan?.length && discoveryPlanKey(job.input, job.queryPlan, job.platformFilters);
-      if (job.scope === this.scope && job.provider === this.provider && planKey) {
-        this.db
-          .prepare(
-            `INSERT OR REPLACE INTO discovery_progress
-            (scope,provider,schedule_id,plan_key,cursor,queue) VALUES(?,?,?,?,?,?)`,
-          )
-          .run(
-            job.scope,
-            job.provider,
-            job.scheduleId || '',
-            planKey,
-            Math.max(
-              0,
-              job.cursor -
-                ((job.nextKeyword || job.pendingSearch) &&
-                !(job.nextKeyword || job.pendingSearch).searchRegion
-                  ? 1
-                  : 0),
-            ),
-            JSON.stringify(job.queue),
-          );
+      const { market, input } = this.marketProgress(job);
+      this.rememberMarket(job, input);
+      if (market) this.setMarketResult(job, market, reason, error);
+      for (const entry of job.countryResults || []) {
+        if (entry.status !== 'queued') continue;
+        entry.status = 'stopped';
+        entry.error = labels[reason];
       }
+      if (
+        market &&
+        reason !== 'stopped' &&
+        job.countryResults.some((entry) => ['failed', 'unavailable'].includes(entry.status))
+      )
+        reason = 'market_failures';
+      if (market && reason === 'target_reached' && job.inserted < job.target) reason = 'exhausted';
       const awaiting =
         ['exhausted', 'research_limit', 'search_quota_exhausted'].includes(reason) &&
         (job.pendingCandidates?.length || job.searchStats?.some((metric) => metric.pendingQuery));
@@ -774,6 +956,10 @@ export class BatchJobs {
       }
       job.pendingSearch = null;
       job.current = null;
+      delete job.resourceWait;
+      delete job.deferredEvidence;
+      delete job.budgetDeferred;
+      delete job.yieldedForEvidence;
       this.save(job);
       this.db.exec('COMMIT');
       return job;
@@ -983,7 +1169,7 @@ export class BatchJobs {
     );
     return { newRecord: true, reason: 'new_business_record' };
   }
-  async resume(id, { automatic = false, sourceControlRevision } = {}) {
+  async resume(id, { automatic = false, sourceControlRevision, resourceLimits } = {}) {
     if (this.closed) throw fail(409, '服务已关闭');
     const current = this.get(id);
     if (
@@ -1025,7 +1211,13 @@ export class BatchJobs {
         this.hasPendingPayment(job);
       if (job.status !== 'paused' && !resumePending && !auditOnly)
         throw fail(409, '只有暂停任务或等待对账的任务可以继续');
-      if (resumePending && this.blockingJob(job.input.country))
+      if (
+        resumePending &&
+        (job.input.market_countries?.length
+          ? job.input.market_countries
+          : [job.input.country]
+        ).some((country) => this.blockingJob(country))
+      )
         throw fail(409, '请等待该获客范围内的任务结束');
       if (job.scope !== this.scope) throw fail(409, '任务所属客户库已变化，请切回原客户库再继续');
       if (!['web', 'tavily_web', undefined].includes(job.input.acquisition_channel))
@@ -1034,6 +1226,24 @@ export class BatchJobs {
         throw fail(409, '该任务由其他执行引擎创建，已停止支持，请核对历史结果');
       if (automatic && this.isMaintaining()) return job;
       if (auditOnly) return await this.auditFinishedRequests(job);
+      const updatedLimits = normalizeAcquisitionResourceLimits(resourceLimits);
+      const raised = new Set();
+      if (
+        updatedLimits &&
+        (!job.resourceWait ||
+          Object.entries(updatedLimits).some(
+            ([lane, maximum]) =>
+              job.resourceLimits?.[lane] === undefined || maximum < job.resourceLimits[lane],
+          ))
+      )
+        throw fail(400, '仅可为额度暂停任务提高原有资源上限');
+      for (const [lane, maximum] of Object.entries(updatedLimits || {}))
+        if (maximum > job.resourceLimits[lane]) raised.add(lane);
+      const exhaustedLanes = job.budgetDeferred?.length
+        ? job.budgetDeferred.map(({ lane }) => lane)
+        : [job.resourceWait?.lane];
+      if (job.resourceWait && !exhaustedLanes.some((lane) => raised.has(lane)))
+        throw fail(409, '请先提高已耗尽的资源额度再继续');
       this.assertAutomaticIdentityIntegrity();
       await this.reconcile(job);
       if (automatic && (this.closed || this.isMaintaining())) return job;
@@ -1060,8 +1270,17 @@ export class BatchJobs {
       if (resumePending && this.blockingJob(job.input.country))
         throw fail(409, '请等待该获客范围内的任务结束');
       delete job.completedAt;
+      delete job.resourceWait;
       job.status = job.stopRequested ? 'stopping' : 'running';
       job.reason = '';
+      if (updatedLimits) job.resourceLimits = { ...job.resourceLimits, ...updatedLimits };
+      if (job.budgetDeferred?.length) {
+        const ready = job.budgetDeferred.filter(({ lane }) => raised.has(lane));
+        if (ready.length) {
+          (job.deferredEvidence ||= []).push(...ready.map(({ item }) => item));
+          job.budgetDeferred = job.budgetDeferred.filter(({ lane }) => !raised.has(lane));
+        }
+      }
       job.manualPaused = false;
       if (!job.sourcePause?.outreachPlanId || job.input.auto_first_touch)
         job.autoFirstTouchPaused = false;
@@ -1222,8 +1441,18 @@ export class BatchJobs {
     this.onOutreachChange();
     return this.get(id);
   }
+  recordMarketCustomer(job, customerId, country) {
+    if (!customerId || !country) return;
+    const market = job.countryResults?.find((entry) => entry.country === country);
+    if (market?.status === 'running' && job.marketRecordIds.includes(customerId)) return;
+    this.recordTargetCountry(customerId, country);
+    if (market?.status === 'running') {
+      job.marketRecordIds.push(customerId);
+      market.count++;
+    }
+  }
   async accept(job, output) {
-    const item = job.current;
+    let item = job.current;
     if (!item) return;
     const stored = this.get(job.id);
     // A settled operation can be replayed by resume/status or a stale caller.
@@ -1231,6 +1460,16 @@ export class BatchJobs {
     if (item.operation_id && stored.rows.some((row) => row.operation_id === item.operation_id)) {
       Object.assign(job, stored);
       return;
+    }
+    const resolution = job.workflowVersion && output?.subject_source;
+    const resolvedDomain = resolution && domainKey(resolution.website_url);
+    if (resolvedDomain && resolution.original_url === (item.source_url || null)) {
+      item = {
+        ...item,
+        discovery_source_url: item.source_url || null,
+        source_url: resolution.website_url,
+        domain: resolvedDomain,
+      };
     }
     const rows = output?.明细 || [];
     const row = rows.find((r) => domainKey(r.source_url) === item.domain);
@@ -1249,6 +1488,13 @@ export class BatchJobs {
       );
       if (records.length !== 1) throw new Error('飞书读回核验失败');
       record = records[0];
+    }
+    const known = output?.skipped_existing?.find((entry) => entry.domain === item.domain);
+    if (written || known?.record_id) {
+      const country =
+        item.target_country ||
+        job.searchStats?.find((entry) => entry.id === item.search_id)?.country;
+      this.recordMarketCustomer(job, written ? row.record_id : known.record_id, country);
     }
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -1285,7 +1531,7 @@ export class BatchJobs {
         job.rows.push({
           ...item,
           result: 'duplicate',
-          record_id: row?.record_id,
+          record_id: row?.record_id || known?.record_id,
           reason: output.reason,
           assessment: output.assessment || null,
           handoff: output.handoff || null,
@@ -1348,7 +1594,11 @@ export class BatchJobs {
       }
       if (output.collection_gaps) acceptedRow.collection_gaps = output.collection_gaps;
       if (output.research_trace) acceptedRow.research_trace = output.research_trace;
-      if (written) acceptedRow.stored = true;
+      if (written) {
+        acceptedRow.stored = true;
+        const country = countryFor(output.research?.actual_country) || countryFor(record.market);
+        if (country) acceptedRow.actual_country = country.name;
+      }
       if (output.paid_requests?.length) acceptedRow.paid_requests = output.paid_requests;
       if (output.web_usage && (job.batch || output.web_usage.web_extract_calls))
         acceptedRow.web_usage = output.web_usage;
@@ -1402,12 +1652,16 @@ export class BatchJobs {
           return;
         }
         if (j.status === 'stopping') {
-          this.finish(j, 'stopped');
+          this.finish(j, j.inserted >= j.target ? 'target_reached' : 'stopped');
           return;
         }
         this.assertAutomaticIdentityIntegrity();
         validateCountryScope(j.input);
+        const { market, input } = this.marketProgress(j);
         const batch = j.executionVersion === unifiedExecutionVersion && j.batch;
+        const candidateBudgetReached =
+          batch && j.input.research_budget !== undefined && j.researched >= j.input.research_budget;
+        const freshCandidates = !candidateBudgetReached && j.queue.length;
         if (batch && this.isMaintaining()) {
           j.status = 'paused';
           j.reason = interruptedReason(j);
@@ -1415,8 +1669,37 @@ export class BatchJobs {
           checkpoint(j);
           return;
         }
-        if (batch && !j.current) {
-          if (j.input.research_budget !== undefined && j.researched >= j.input.research_budget) {
+        if (
+          !j.current &&
+          !freshCandidates &&
+          !j.deferredEvidence?.length &&
+          j.budgetDeferred?.length
+        ) {
+          j.status = 'paused';
+          j.reason = 'resource_limit';
+          j.resourceWait = { lane: j.budgetDeferred[0].lane };
+          j.pending = j.budgetDeferred.length;
+          checkpoint(j);
+          return;
+        }
+        if (market && !j.current) {
+          const start = j.marketStart;
+          const limit =
+            j.inserted - start.inserted >= j.input.target_count
+              ? 'target_reached'
+              : j.elapsedMs - start.elapsedMs >= j.limits.timeMs
+                ? 'time_limit'
+                : j.researched - start.researched >= j.limits.research
+                  ? 'research_limit'
+                  : !j.queue.length && j.searches - start.searches >= j.limits.searches
+                    ? 'search_limit'
+                    : '';
+          if (limit) {
+            if (this.closeMarket(j, limit)) continue;
+            return;
+          }
+        } else if (batch && !j.current) {
+          if (candidateBudgetReached && !j.deferredEvidence?.length) {
             this.finish(j, 'research_limit');
             return;
           }
@@ -1433,7 +1716,7 @@ export class BatchJobs {
           if (boundary) {
             j.batch = nextBatch(j, boundary);
           }
-        } else if (!batch) {
+        } else if (!batch && !market) {
           const limit =
             j.elapsedMs >= j.limits.timeMs
               ? 'time_limit'
@@ -1447,7 +1730,7 @@ export class BatchJobs {
             return;
           }
         }
-        if (!j.current && !j.queue.length) {
+        if (!j.current && !j.queue.length && !j.deferredEvidence?.length) {
           const exhaustedProviders = new Set();
           for (const metric of j.searchStats || []) {
             for (const receipt of metric.paid_requests || []) {
@@ -1464,10 +1747,12 @@ export class BatchJobs {
             exhaustedProviders.has('anysearch') &&
             exhaustedProviders.has('deepseek')
           ) {
-            this.finish(j, 'search_quota_exhausted');
+            if (market) {
+              if (this.closeMarket(j, 'unavailable', labels.search_quota_exhausted)) continue;
+            } else this.finish(j, 'search_quota_exhausted');
             return;
           }
-          const plan = j.queryPlan || searchPlan(j.input);
+          const plan = j.queryPlan || searchPlan(input);
           j.searchSignatures ||= [];
           const unusedSearch = (candidate) => {
             if (!candidate || !activeDiscoverySource(candidate)) return;
@@ -1481,7 +1766,11 @@ export class BatchJobs {
           let search =
             j.pendingSearch ||
             j.nextKeyword ||
-            unusedSearch(regionalSearchAfter(j)) ||
+            unusedSearch(
+              market && j.searchStats.at(-1)?.country !== market.country
+                ? undefined
+                : regionalSearchAfter(market ? { ...j, input } : j),
+            ) ||
             (batch && productiveSearch(j, plan, unusedSearch));
           // Revisit a query only when excluded domains have changed. This can
           // discover >100 companies without repeating an identical paid search.
@@ -1489,7 +1778,7 @@ export class BatchJobs {
             search = unusedSearch(plan[j.cursor++ % plan.length]);
           }
           if (!search) {
-            this.finish(j, 'exhausted');
+            if (this.closeMarket(j, 'exhausted')) continue;
             return;
           }
           j.searchStats ||= [];
@@ -1501,7 +1790,7 @@ export class BatchJobs {
             continue;
           }
           if (batch && !j.pendingSearch) {
-            const directory = this.directoryFor?.(j.input, search.country, j.searchStats);
+            const directory = this.directoryFor?.(input, search.country, j.searchStats);
             if (directory) {
               j.nextKeyword = search;
               search = {
@@ -1558,9 +1847,11 @@ export class BatchJobs {
           checkpoint(j);
           let found;
           try {
-            found = await this.discover(j.input, search, j.seen, {
+            found = await this.discover(input, search, j.seen, {
               exhaustedProviders,
               platformFilters: j.platformFilters,
+              ...(j.workflowVersion ? { workflowVersion: j.workflowVersion } : {}),
+              ...(j.resourceLimits ? { resourceBudget: resourceBudget(j) } : {}),
               admissionVersion: j.admissionVersion || 'legacy',
               ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
               ...(metric.discoveryRequestId
@@ -1568,6 +1859,18 @@ export class BatchJobs {
                 : {}),
             });
           } catch (error) {
+            if (isAcquisitionResourceBudget(error)) {
+              if (this.get(id).status === 'stopping') {
+                this.finish(j, 'stopped');
+                return;
+              }
+              metric.status = 'deferred';
+              j.status = 'paused';
+              j.reason = 'resource_limit';
+              j.resourceWait = { lane: error.lane };
+              checkpoint(j);
+              return;
+            }
             metric.status = error.code === 'ACQUISITION_PAID_UNKNOWN' ? 'uncertain' : 'failed';
             if (error.paidRequest) metric.paid_requests = error.paidRequests || [error.paidRequest];
             metric.error =
@@ -1592,8 +1895,23 @@ export class BatchJobs {
               continue;
             }
             checkpoint(j);
+            if (j.status === 'stopping') {
+              this.finish(j, 'stopped');
+              return;
+            }
+            if (market) {
+              const unavailable =
+                error.status === 503 ||
+                ['COUNTRY_UNAVAILABLE', 'WEB_SEARCH_UNAVAILABLE'].includes(error.code);
+              const reason = unavailable ? 'unavailable' : 'failed';
+              if (this.closeMarket(j, reason, metric.error)) continue;
+              return;
+            }
             throw error;
           }
+          if (market)
+            for (const match of found.skipped_existing || [])
+              this.recordMarketCustomer(j, match.record_id, market.country);
           metric.status = 'completed';
           metric.completedAt = new Date(this.now()).toISOString();
           metric.usage = found.usage || null;
@@ -1612,6 +1930,7 @@ export class BatchJobs {
               ...c,
               result: 'review',
               search_id: metric.id,
+              target_country: market?.country,
               search_query: search.query,
             });
           }
@@ -1648,7 +1967,9 @@ export class BatchJobs {
             const candidate =
               c.directory_id && urlKey
                 ? JSON.stringify([c.directory_id, c.directory_name, urlKey])
-                : urlKey;
+                : j.workflowVersion && c.directory_id && c.directory_name
+                  ? JSON.stringify([c.directory_id, c.directory_name])
+                  : urlKey;
             if (candidate && !j.seen.includes(candidate)) {
               j.seen.push(candidate);
               if (socialUrl && !j.seen.includes(socialUrl)) j.seen.push(socialUrl);
@@ -1665,6 +1986,7 @@ export class BatchJobs {
                 source_url: c.source_url,
                 source_title: c.source_title || '',
                 search_id: metric.id,
+                target_country: market?.country,
                 search_query: search.query,
               });
               metric.queued++;
@@ -1687,7 +2009,8 @@ export class BatchJobs {
           checkpoint(j);
           continue;
         }
-        const item = j.current || j.queue.shift();
+        const deferred = !j.current && (candidateBudgetReached || !j.queue.length);
+        const item = j.current || (deferred ? j.deferredEvidence.shift() : j.queue.shift());
         if (!activeDiscoverySource(item)) {
           j.current = null;
           checkpoint(j);
@@ -1695,20 +2018,39 @@ export class BatchJobs {
         }
         // Keeping one operation in flight per job reserves its final slot until readback.
         if (!j.current) {
-          j.current = {
-            ...item,
-            operation_id: `${j.id}-${j.researched + 1}`,
-            ...(j.identityVersion ? { job_id: j.id } : {}),
-          };
-          j.researched++;
+          if (deferred) j.current = item;
+          else {
+            j.current = {
+              ...item,
+              operation_id: `${j.id}-${j.researched + 1}`,
+              ...(j.identityVersion ? { job_id: j.id } : {}),
+            };
+            j.researched++;
+          }
           checkpoint(j);
         }
         const controller = batch ? new AbortController() : null;
         if (controller) this.collecting.set(id, controller);
         try {
-          const output = await this.research(j.input, j.current, {
+          const output = await this.research(input, j.current, {
             admissionVersion: j.admissionVersion || 'legacy',
             ...(j.identityVersion ? { identityVersion: j.identityVersion } : {}),
+            ...(j.workflowVersion
+              ? { workflowVersion: j.workflowVersion, platformFilters: j.platformFilters }
+              : {}),
+            ...(j.resourceLimits ? { resourceBudget: resourceBudget(j) } : {}),
+            ...(batch && j.workflowVersion === subjectEvidenceWorkflow
+              ? {
+                  yieldForEvidence: () =>
+                    Boolean(
+                      !candidateBudgetReached &&
+                        j.queue.length &&
+                        !j.yieldedForEvidence?.includes(j.current.operation_id) &&
+                        !controller.signal.aborted &&
+                        !pendingPaidRequest(this.operationProgress?.(j.current.operation_id)),
+                    ),
+                }
+              : {}),
             ...(batch
               ? {
                   executionVersion: j.executionVersion,
@@ -1730,6 +2072,27 @@ export class BatchJobs {
           stamp(j);
           await this.accept(j, output);
         } catch (error) {
+          if (error.code === acquisitionEvidenceYieldCode) {
+            (j.deferredEvidence ||= []).push(j.current);
+            (j.yieldedForEvidence ||= []).push(j.current.operation_id);
+            j.current = null;
+            j.pending = 0;
+            delete j.collectionWait;
+            checkpoint(j);
+            continue;
+          }
+          if (isAcquisitionResourceBudget(error)) {
+            (j.budgetDeferred ||= []).push({ item: j.current, lane: error.lane });
+            j.current = null;
+            j.pending = 0;
+            delete j.collectionWait;
+            if (this.get(id).status === 'stopping') {
+              this.finish(j, 'stopped');
+              return;
+            }
+            checkpoint(j);
+            continue;
+          }
           if (batch && error.code === 'ACQUISITION_PAID_UNKNOWN') {
             this.parkCandidate(j);
             checkpoint(j);
@@ -1794,6 +2157,9 @@ export class BatchJobs {
       pendingCandidates: summary
         ? undefined
         : job.pendingCandidates?.map(({ item, progress }) => ({ ...item, progress })),
+      deferredEvidence: undefined,
+      budgetDeferred: undefined,
+      yieldedForEvidence: undefined,
       queue: undefined,
       seen: undefined,
       skippedDomains: undefined,
@@ -1806,7 +2172,8 @@ export class BatchJobs {
           }
         : {}),
       message: labels[job.reason] || '正在搜索与研究客户',
-      queued: job.queue.length,
+      queued:
+        job.queue.length + (job.deferredEvidence?.length || 0) + (job.budgetDeferred?.length || 0),
     };
   }
   abortCollectors() {

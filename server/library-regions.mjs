@@ -22,8 +22,8 @@ for (const country of countries) {
   }
   subdivisionsByCountry.set(country.code, lookup);
 }
-export function addressRegion(lead) {
-  const country = countryFor(lead.market);
+export function addressRegion(lead, countryValue = lead.market) {
+  const country = countryFor(countryValue);
   const token = String(lead.region || '')
     .split('·')[0]
     .trim()

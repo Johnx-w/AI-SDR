@@ -55,6 +55,7 @@ async function run(
   {
     scheduled = false,
     target = 2,
+    researchBudget,
     keywordSites = sites,
     product = 'roller blinds',
     pageset = sites,
@@ -104,32 +105,45 @@ async function run(
     }
     if (url.endsWith('/extract')) return Response.json({ results: [] });
     assert.equal(url, 'https://api.deepseek.com/responses');
-    const { post, pages, sources: proof } = JSON.parse(JSON.parse(options.body).input[1].content);
+    const {
+      post,
+      pages,
+      evidence,
+      candidate_url,
+      sources: proof,
+    } = JSON.parse(JSON.parse(options.body).input[1].content);
     let data;
     if (post) {
       const quote = postQuotes.find((quote) => post.includes(quote)) || '';
       data = { result: quote ? 'own_product' : 'unconfirmed', quote };
     } else if (proof)
-      data = { result: 'relevant', sources: proof.map((x) => x.i), reason: '官网原文' };
+      data = {
+        result: 'relevant',
+        sources: proof.map((x) => x.evidence_id ?? x.i),
+        reason: '官网原文',
+      };
     else {
-      const s = pageset.find((s) => s.website === pages[0].source_url);
+      const siteUrl = candidate_url || (pages || evidence)[0]?.source_url;
+      const s = pageset.find((s) => s.website === siteUrl);
       const identity = s.name + ' is a company based in ' + s.country + '.';
-      const fact = (value, quote) => ({ value, quote, source_url: s.website });
+      const fact = (value, quote) => {
+        if (!evidence) return { value, quote, source_url: s.website };
+        const block = evidence.find(
+          ({ source_url, text }) => source_url === s.website && text.includes(quote),
+        );
+        return block ? { value, evidence_id: block.evidence_id } : null;
+      };
+      const rollerBlinds = s.qualified ? fact('roller blinds', s.quote) : null;
+      const rollerProducts = rollerBlinds
+        ? [{ ...rollerBlinds, window_use: 'window_covering' }]
+        : [];
       data = {
         company_name: fact(s.name, identity),
         entity_type: fact('business', identity),
         actual_country: fact(s.country, identity),
-        products: s.qualified
-          ? [{ ...fact('roller blinds', s.quote), window_use: 'window_covering' }]
-          : [],
-        admission_facts: s.qualified ? [fact('complete_supply', s.quote)] : [],
-        ...(s.manufactures
-          ? {
-              manufactured_products: [
-                { ...fact('roller blinds', s.quote), window_use: 'window_covering' },
-              ],
-            }
-          : {}),
+        products: rollerProducts,
+        admission_facts: s.qualified ? [fact('complete_supply', s.quote)].filter(Boolean) : [],
+        ...(s.manufactures ? { manufactured_products: rollerProducts } : {}),
       };
     }
     return Response.json({
@@ -176,6 +190,7 @@ async function run(
         product,
         query_mode: 'auto',
         target_count: target,
+        ...(researchBudget !== undefined ? { research_budget: researchBudget } : {}),
         auto_first_touch: false,
       };
       const post = async (path, body, key = 'directory-isolation') => {
@@ -242,9 +257,16 @@ async function run(
 
 for (const [country, id] of markets.slice(0, 2))
   test(country + ' 仅使用本国获准名录，独立官网核实后写入并读回', async (t) => {
-    const { job, leads, details, queries } = await run(t, country);
+    const { job, leads, details, queries } = await run(t, country, sources, {
+      target: 3,
+      researchBudget: 3,
+    });
+    assert.equal(job.rows.length, 3);
     assert.equal(job.inserted, 2);
-    assert.deepEqual(queries, []);
+    assert.deepEqual(
+      queries.filter((query) => !query.startsWith('site:')),
+      [],
+    );
     assert.deepEqual(leads.map((l) => l.website).sort(), expectedWebsites[country].toSorted());
     assert.equal(
       job.rows.filter((r) => r.result === 'review' || r.result === 'rejected').length,
@@ -269,7 +291,8 @@ test('待授权、目录故障、名额耗尽和无配置市场各自回退关�
   ]) {
     const { job, leads, queries } = await run(t, country, config);
     assert.deepEqual(leads.map((l) => l.website).sort(), expectedWebsites[country].toSorted());
-    assert.ok(queries.length > 0 && queries.every((q) => q.includes(country)));
+    const discoveryQueries = queries.filter((query) => !query.startsWith('site:'));
+    assert.ok(discoveryQueries.length > 0 && discoveryQueries.every((q) => q.includes(country)));
     const directory = job.searchStats.find((m) => m.directory_id);
     assert.equal(directory?.status || 'absent', expected);
   }
@@ -290,7 +313,10 @@ test('错绑名录候选待核实，同网址独立关键词命中仍按实际�
   const { job, leads, details } = await run(t, 'Australia', config);
   assert.deepEqual(leads.map((l) => l.website).sort(), [harbour.website, coast.website].sort());
   assert.ok(job.rows.some((r) => r.result === 'review' && r.directory_name === 'Unrelated Travel'));
-  assert.ok(job.rows.some((r) => r.name === 'No Site Ltd' && r.result === 'review'));
+  assert.ok(
+    job.rows.some((r) => r.name === 'No Site Ltd' && r.result === 'review'),
+    JSON.stringify(job.rows),
+  );
   assert.equal(
     details.find((l) => l.name === harbour.name).acquisitionSources[0].source_kind,
     'web',
@@ -400,6 +426,7 @@ test('澳洲品牌展厅按名称与城市定位独立主体，跨门店与其�
         job.rows.some(
           (r) => r.name === workshop.name && r.result === 'review' && r.reason.includes('官网'),
         ),
+        JSON.stringify(job.rows),
       );
       assert.ok(job.searchStats.some((m) => m.directory_id === brand.id && m.duplicates >= 1));
       for (const s of [workshop, retailer]) {

@@ -69,7 +69,7 @@ export function baileysMessage(sdk, message) {
   const content = sdk.normalizeMessageContent(message.message);
   if (!address || !Number.isSafeInteger(time) || time <= 0 || !content) return;
   const protocol = content.protocolMessage;
-  let type, body, target;
+  let type, body, target, media;
   if (protocol) {
     if (!baileysMessageId(protocol.key?.id)) return;
     if (protocol.type === sdk.proto.Message.ProtocolMessage.Type.REVOKE) {
@@ -91,8 +91,29 @@ export function baileysMessage(sdk, message) {
     const part = content[kind];
     body = type === 'text' ? (typeof part === 'string' ? part : part?.text) : part?.caption;
     target = part?.contextInfo?.stanzaId;
+    const wrapper = message.message?.ephemeralMessage?.message ?? message.message;
+    if (part?.viewOnce || Object.keys(wrapper).some((k) => k.startsWith('viewOnceMessage'))) {
+      type = 'view_once';
+      body = '';
+    } else if (
+      typeof part?.directPath === 'string' &&
+      part.directPath.startsWith('/') &&
+      part.mediaKey
+    ) {
+      media = {
+        mime: part.mimetype,
+        name: part.fileName,
+        size: Number(part.fileLength),
+        hash: part.fileSha256 && Buffer.from(part.fileSha256).toString('base64'),
+        source: {
+          directPath: part.directPath,
+          mediaKey: Buffer.from(part.mediaKey).toString('base64'),
+        },
+      };
+    }
   }
   return {
+    media,
     provider,
     customer: phoneJid?.split('@')[0] ?? '',
     bsuid: lid,
@@ -382,7 +403,20 @@ export class WhatsAppLinkedDevice {
         for (const { key, update } of updates) {
           const status = baileysStatus(update.status);
           if (key.fromMe && status && baileysMessageId(key.id)) this.onReceipt(id, key.id, status);
-          if (update.message) {
+          if (
+            update.messageStubType != null &&
+            update.messageStubType === this.sdk.WAMessageStubType?.REVOKE &&
+            baileysMessageId(update.key?.id)
+          ) {
+            const item = baileysMessage(this.sdk, {
+              key: { ...key, id: update.key.id },
+              messageTimestamp: Math.floor(this.now() / 1000),
+              message: {
+                protocolMessage: { type: this.sdk.proto.Message.ProtocolMessage.Type.REVOKE, key },
+              },
+            });
+            if (item) this.onMessages(id, [item], false);
+          } else if (update.message) {
             const item = baileysMessage(this.sdk, { key, ...update });
             if (item) this.onMessages(id, [item], false);
           }
@@ -501,6 +535,22 @@ export class WhatsAppLinkedDevice {
       )
       .all();
     for (const { phone } of rows) void this.connect(phone).catch(() => {});
+  }
+
+  async media(source, type) {
+    this.sdk ??= await this.loadSdk();
+    // The pinned SDK forwards the dispatcher, but does not forward AbortSignal to fetch.
+    const signal = AbortSignal.timeout(60000);
+    const download = this.sdk.downloadContentFromMessage(source, type, {
+      options: { dispatcher: this.sdk.dispatcher },
+    });
+    const deadline = new Promise((_, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+    );
+    const stream = await Promise.race([download, deadline]);
+    if (stream.destroy)
+      signal.addEventListener('abort', () => stream.destroy(signal.reason), { once: true });
+    return stream;
   }
 
   numberIssue(id) {

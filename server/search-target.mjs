@@ -17,6 +17,18 @@ export function validateCountryScope(input) {
     });
 }
 
+export function countryTarget(input, country) {
+  if ((input.market_countries?.length ?? 0) < 2) return input;
+  return {
+    ...input,
+    country,
+    market_countries: [country],
+    target_markets: undefined,
+    query_mode: 'auto',
+    search_query: undefined,
+  };
+}
+
 export function validateTarget(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw invalid('请提交有效的搜索参数');
@@ -108,10 +120,12 @@ export function validateTarget(input) {
   if (input.query_mode !== undefined) {
     if (input.query_mode !== 'auto') throw invalid('新任务仅支持自动生成搜索词');
     result.query_mode = 'auto';
-  } else if (allProducts || country === WORLDWIDE_COUNTRY) result.query_mode = 'auto';
+  } else if (allProducts || country === WORLDWIDE_COUNTRY || input.market_countries?.length > 1)
+    result.query_mode = 'auto';
   const channel = input.acquisition_channel ?? 'tavily_web';
   if (!['tavily_web', 'web'].includes(channel)) throw invalid('该获客渠道尚未接入');
   result.acquisition_channel = channel;
-  result.market_countries = result.country === WORLDWIDE_COUNTRY ? [] : [result.country];
+  result.market_countries =
+    input.market_countries ?? (result.country === WORLDWIDE_COUNTRY ? [] : [result.country]);
   return result;
 }

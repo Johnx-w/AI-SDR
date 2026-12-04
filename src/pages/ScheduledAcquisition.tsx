@@ -243,10 +243,14 @@ export function ScheduledAcquisition() {
               <div className="schedule-target">
                 <span>获客范围</span>
                 <strong>
-                  {plan.input.country === WORLDWIDE_COUNTRY
-                    ? WORLDWIDE_LABEL
-                    : countryFor(plan.input.country)?.zh || plan.input.country}
-                  {plan.input.country !== WORLDWIDE_COUNTRY && isCountryScope(plan.input)
+                  {plan.input.market_countries && plan.input.market_countries.length > 1
+                    ? `${plan.input.market_countries.length} 个国家或地区`
+                    : plan.input.country === WORLDWIDE_COUNTRY
+                      ? WORLDWIDE_LABEL
+                      : countryFor(plan.input.country)?.zh || plan.input.country}
+                  {plan.input.country !== WORLDWIDE_COUNTRY &&
+                  (plan.input.market_countries?.length || 0) <= 1 &&
+                  isCountryScope(plan.input)
                     ? '全境'
                     : ''}
                   {plan.input.region ? ` / ${plan.input.region}` : ''}
@@ -271,7 +275,12 @@ export function ScheduledAcquisition() {
                       </span>
                     )}
                 </small>
-                <small>每轮新增目标 {plan.input.target_count} 家</small>
+                <small>
+                  {(plan.input.market_countries?.length || 0) > 1
+                    ? '每个国家或地区的目标'
+                    : '每轮新增目标'}{' '}
+                  {plan.input.target_count} 家
+                </small>
               </div>
               <dl className="schedule-times">
                 <div>

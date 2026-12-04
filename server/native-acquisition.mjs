@@ -15,18 +15,45 @@ import {
   socialPlatform,
 } from './acquisition-platforms.mjs';
 import { productTerms } from '../src/domain/acquisition-products.mjs';
+import {
+  applyRegionalOperator,
+  archivedTradingName,
+  ownedWebsiteLink,
+  regionalParentStatement,
+} from './acquisition-website-recovery.mjs';
 import { approvedDirectories, nextDirectory, readDirectory } from './acquisition-directories.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { acquisitionConfig } from './acquisition-config.mjs';
+import {
+  fieldsForGap,
+  isSubjectEvidenceWorkflow,
+  researchSubjectEvidence,
+  subjectEvidenceWorkflow,
+  subjectReviewReason,
+} from './acquisition-workflow.mjs';
+import {
+  acquisitionEvidenceYieldCode,
+  createAcquisitionResourceGate,
+  isAcquisitionResourceBudget,
+} from './acquisition-budget.mjs';
+import {
+  resolveSubjectCandidate,
+  selectSubjectCandidates,
+} from './acquisition-subject-discovery.mjs';
+import { createAcquisitionProof } from './acquisition-proof.mjs';
+import { createAcquisitionEvidencePlan } from './acquisition-evidence-plan.mjs';
 import { addModelTokens, createResearchProviders } from './research-providers.mjs';
 import { canonicalJson, researchCacheKey } from './research-reuse.mjs';
 import {
   acquisitionIdentityVersion,
   acquisitionUrl,
+  applyOperatorStatements,
   discoveryUrlKey,
   identityIntegrityCode,
+  operatorEvidenceResolution,
   subjectName,
   verificationUrlKey,
+  verifiedOperatorStatements,
   verifiedRegistration,
 } from './acquisition-subject.mjs';
 import { activitySources, verifyCompanyActivity } from './activity-verification.mjs';
@@ -51,12 +78,13 @@ import {
   thirdPartySupplierProfile,
 } from './website-identity.mjs';
 import { calculateHandoffReadiness } from './handoff-readiness.mjs';
-import { readPublicHtml, websiteRedirectUrl, websiteUrl } from './branding.mjs';
+import { attributes, readPublicHtml, websiteRedirectUrl, websiteUrl } from './branding.mjs';
 import {
   planWebsiteContactPages,
   planWebsitePages,
   combineWebsiteEvidence,
   mergeWebsiteSocial,
+  websiteOperatingPagePriority,
   websitePagePriority,
   websiteRegionPath,
   websiteScope,
@@ -131,9 +159,13 @@ const paidUnknown = () =>
 const paidFailed = () =>
   Object.assign(new Error('已确认供应商请求失败'), { code: 'ACQUISITION_PAID_FAILED' });
 const recoverySignal = (error) =>
-  ['ACQUISITION_INTERRUPTED', 'ACQUISITION_PAID_UNKNOWN', identityIntegrityCode].includes(
-    error.code,
-  );
+  isAcquisitionResourceBudget(error) ||
+  [
+    'ACQUISITION_INTERRUPTED',
+    'ACQUISITION_PAID_UNKNOWN',
+    acquisitionEvidenceYieldCode,
+    identityIntegrityCode,
+  ].includes(error.code);
 const blockedMedia = [
   'abc.net.au',
   'smh.com.au',
@@ -377,9 +409,13 @@ function admissionGap(research) {
     )
   )
     return null;
-  if (!research.company_identity?.name || research.company_identity.status === 'identity_conflict')
+  if (
+    !research.company_identity?.name ||
+    research.company_identity.status === 'identity_conflict' ||
+    research.eligibility?.code === 'entity_unknown'
+  )
     return 'missing_company_identity';
-  if (research.eligibility?.status !== 'eligible' || research.product_match === 'unknown')
+  if (research.eligibility?.status !== 'eligible' || research.product_match !== 'matched')
     return 'missing_operating_evidence';
   return null;
 }
@@ -738,6 +774,8 @@ export class NativeAcquisition {
       discoveryRequestId,
       exhaustedProviders = new Set(),
       platformFilters,
+      workflowVersion,
+      resourceBudget,
     } = {},
   ) {
     input = { ...input, ...validateTarget(input) };
@@ -762,6 +800,12 @@ export class NativeAcquisition {
       found.candidates = found.candidates.filter(({ source_url }) =>
         retainSource(source_url, true),
       );
+      if (isSubjectEvidenceWorkflow(workflowVersion)) {
+        for (const { name, directory_id } of found.review_candidates) {
+          found.candidates.push({ name, directory_name: name, directory_id, source_title: name });
+        }
+        found.review_candidates = [];
+      }
       return { ...found, filtered_sources: filteredSources };
     }
     const byUrl = identityVersion === acquisitionIdentityVersion;
@@ -782,6 +826,7 @@ export class NativeAcquisition {
     };
     const { anySearch, web } = this.providers;
     const op = discoveryRequestId && this.store.begin(discoveryRequestId, { request }).operation;
+    if (op && resourceBudget) op.resourceBudget = resourceBudget;
     const firstRequest = Object.values(op?.paid_requests || {})[0];
     const useAnySearch = firstRequest
       ? firstRequest.provider === 'anysearch'
@@ -830,15 +875,25 @@ export class NativeAcquisition {
             }),
           )
         : new Map();
-    const selected = selectWebsiteCandidates(
-      results.filter((row) => !socialResults.has(row)),
-      excluded,
-      20,
-      byUrl,
-      admissionVersion === websiteAdmissionVersion,
-      input.country === 'United States' && byUrl && admissionVersion === websiteAdmissionVersion,
-      (url) => retainSource(url, true),
-    );
+    const websites = results.filter((row) => !socialResults.has(row));
+    const selected = isSubjectEvidenceWorkflow(workflowVersion)
+      ? selectSubjectCandidates(websites, {
+          seen: excluded,
+          classifySource: companyWebsiteSource,
+          profileWebsite,
+          retainWebsite: (url) => retainSource(url, true),
+        })
+      : selectWebsiteCandidates(
+          websites,
+          excluded,
+          20,
+          byUrl,
+          admissionVersion === websiteAdmissionVersion,
+          input.country === 'United States' &&
+            byUrl &&
+            admissionVersion === websiteAdmissionVersion,
+          (url) => retainSource(url, true),
+        );
     selected.filtered_sources.push(...filteredSources);
     if (socialResults.size) {
       selected.review_candidates = [];
@@ -932,10 +987,16 @@ export class NativeAcquisition {
       evidenceUrl,
       verifiedPage,
       target,
+      subjectFlow = false,
+      orchestrated = false,
       allowFallback = false,
+      preferAdvanced = false,
+      onRelatedWebsite,
+      archiveName,
       op,
       operationId,
       signal,
+      readDirect = (url, abort) => this.readPage(url, abort),
       isMaintaining = () => false,
       check = () => {},
     } = {},
@@ -950,8 +1011,14 @@ export class NativeAcquisition {
       pages = [],
       failures = new Set(),
       researchPages = new Map();
+    const regionPath = unified ? websiteRegionPath(initial.href, subjectFlow) : undefined;
+    const siteEntrance = initial.origin + (regionPath || '') + '/';
     const queue = [
-        ...new Set([initial.href, ...(domainKey(evidenceUrl) === domain ? [evidenceUrl] : [])]),
+        ...new Set([
+          ...(subjectFlow ? [siteEntrance] : []),
+          initial.href,
+          ...(domainKey(evidenceUrl) === domain ? [evidenceUrl] : []),
+        ]),
       ],
       planned = new Set(queue),
       visited = new Set();
@@ -966,23 +1033,36 @@ export class NativeAcquisition {
     const anySearchEnabled = unified && allowFallback && this.readAnySearchEvidence;
     const fallbackMethod = (method) => method === 'archive' || method === 'anysearch';
     const validFallback = (attempt) =>
+      (attempt.method !== 'external' || !humanVerificationPage(attempt.content || '')) &&
       (attempt.method !== 'anysearch' || anySearchEnabled) &&
       (attempt.method !== 'archive' ||
         (archiveEnabled && isRecentWebsiteArchive(attempt.archive?.captured_at, now)));
     const resolved = new Set();
     const matchedPages = new Set();
-    const regionPath = unified ? websiteRegionPath(initial.href) : undefined;
     const evidenceRegion = (url) => {
-      const region = regionPath && websiteRegionPath(url);
+      const region = regionPath && websiteRegionPath(url, subjectFlow);
       return !region || region === regionPath;
     };
+    const evidencePlan =
+      orchestrated &&
+      createAcquisitionEvidencePlan({
+        seeds: queue,
+        includes: (url) => domainKey(url) === domain && evidenceRegion(url),
+        matchedPages,
+      });
+    const retainedUrls =
+      evidencePlan && !refresh ? this.store.retainedAuthorityPageUrls(initial.href, { now }) : [];
     const enqueue = (url, content) => {
       const candidates = planWebsitePages(url, content, {
         includeProducts: unified,
+        includeServiceDetails: subjectFlow,
+        includeLanguageRegion: subjectFlow,
         target,
         matchedPages,
         regionPath,
+        allEvidenceRoles: Boolean(evidencePlan),
       });
+      if (evidencePlan) return evidencePlan.offer(candidates);
       if (unified) {
         const priority = (next) =>
           next === initial.href || next === evidenceUrl
@@ -1071,6 +1151,7 @@ export class NativeAcquisition {
         reused,
       };
       collection_attempts.push(trace);
+      evidencePlan && evidencePlan.observe(trace);
       onAttempt?.(trace);
     };
     const attempted = { basic: new Set(), advanced: new Set() };
@@ -1095,7 +1176,10 @@ export class NativeAcquisition {
       ) {
         if (attempt.reason !== 'contact_supplement') visited.add(stored.requested_url);
         retain({ ...stored, reason: attempt.reason }, true);
-      } else collection_attempts.push(attempt);
+      } else {
+        collection_attempts.push(attempt);
+        evidencePlan && evidencePlan.observe(attempt);
+      }
       if (attempt.reason === 'contact_supplement') continue;
       if (
         attempt.method === 'node' &&
@@ -1117,10 +1201,23 @@ export class NativeAcquisition {
         blocked.add(attempt.requested_url);
         visited.add(attempt.requested_url);
       }
+      if (
+        evidencePlan &&
+        attempt.method === 'node' &&
+        ['failed', 'empty', 'timeout'].includes(attempt.status)
+      ) {
+        visited.add(attempt.requested_url);
+        failures.add(attempt.requested_url);
+      }
       if (attempt.extract_depth) attempted[attempt.extract_depth]?.add(attempt.requested_url);
     }
     for (const page of pinned.values()) {
-      if (!validFallback(page)) continue;
+      if (
+        !validFallback(page) ||
+        domainKey(page.final_url) !== domain ||
+        !evidenceRegion(page.final_url)
+      )
+        continue;
       if (
         page.status === 'ok' &&
         evidenceRegion(page.final_url) &&
@@ -1192,35 +1289,48 @@ export class NativeAcquisition {
       if (status === 'ok') visited.add(verifiedPage.requested_url);
     }
     // Discover contact/about/service links from complete HTML before limiting AI input.
-    const readPlanned = async (supplementUrl) => {
+    const initialBudget = subjectFlow ? 3 : 5;
+    let directDeferred;
+    const readCached = (original, reason, contactOnly = false, exactAuthority = false) => {
+      if (!unified || refresh) return false;
+      const cached = this.store
+        .pageSnapshots(original, { now })
+        .filter(
+          (page) =>
+            validFallback(page) &&
+            (contactOnly || page.reason !== 'contact_supplement') &&
+            domainKey(page.final_url) === domain &&
+            evidenceRegion(page.final_url) &&
+            (!exactAuthority || websiteUrl(page.final_url)?.origin === new URL(original).origin),
+        );
+      if (!cached.length) return false;
+      cached.forEach((page) =>
+        retain(contactOnly || reason === 'targeted_search' ? { ...page, reason } : page, true),
+      );
+      return true;
+    };
+    const readPlanned = async (
+      supplementUrl,
+      limit = initialBudget,
+      plannedReason = 'initial_read',
+      evidenceQueue,
+    ) => {
       const contactOnly = Boolean(supplementUrl);
-      const pending = contactOnly ? [supplementUrl] : queue;
-      const reason = contactOnly ? 'contact_supplement' : 'initial_read';
-      while (pending.length && (contactOnly || visited.size < 5)) {
+      const pending = contactOnly ? [supplementUrl] : evidenceQueue || queue;
+      const reason = contactOnly ? 'contact_supplement' : plannedReason;
+      while (pending.length && (contactOnly || visited.size < limit)) {
         check();
         const original = pending.shift();
         if (visited.has(original) || resolved.has(original)) continue;
         if (!contactOnly) visited.add(original);
         if (blocked.has(original)) continue;
+        if (evidencePlan && !contactOnly) evidencePlan.visit(original);
         let url = websiteUrl(original),
           content = '',
           status = 'failed';
         let httpStatus, deadline;
-        if (unified && !refresh) {
-          const cached = this.store
-            .pageSnapshots(original, { now })
-            .filter(
-              (page) =>
-                validFallback(page) &&
-                (contactOnly || page.reason !== 'contact_supplement') &&
-                domainKey(page.final_url) === domain &&
-                evidenceRegion(page.final_url),
-            );
-          if (cached.length) {
-            cached.forEach((page) => retain(contactOnly ? { ...page, reason } : page, true));
-            continue;
-          }
-        }
+        if (readCached(original, reason, contactOnly)) continue;
+        if (evidencePlan && (directDeferred || !evidencePlan.canDispatch(original))) continue;
         if (unified && !this.store.canPersistPageBodies()) {
           if (!contactOnly) {
             failures.add(original);
@@ -1236,10 +1346,14 @@ export class NativeAcquisition {
           });
           continue;
         }
+        if (preferAdvanced && !subjectFlow && !contactOnly && !attempted.advanced.has(original)) {
+          await extractSelected([original], 'advanced', reason);
+          if (researchPages.has(original) || blocked.has(original)) continue;
+        }
         try {
           for (let hop = 0; hop < 4; hop++) {
             deadline = AbortSignal.timeout(12000);
-            const response = await this.readPage(
+            const response = await readDirect(
               url,
               signal ? AbortSignal.any([deadline, signal]) : deadline,
             );
@@ -1264,6 +1378,19 @@ export class NativeAcquisition {
                   });
                 }
                 throw new Error('官网跳转到其他域名');
+              }
+              if (evidencePlan && !evidencePlan.canDispatch(next.href)) {
+                status = 'blocked';
+                blocked.add(original);
+                record({
+                  requested_url: original,
+                  final_url: next.href,
+                  method: 'node',
+                  status,
+                  reason,
+                  failure_reason: 'website_access_stopped',
+                });
+                break;
               }
               url = next;
             } else {
@@ -1307,6 +1434,11 @@ export class NativeAcquisition {
           }
           if (!unified && !addPage(url.href, content, undefined, original)) failures.add(original);
         } catch (error) {
+          if (evidencePlan && isAcquisitionResourceBudget(error) && error.lane === 'directReads') {
+            directDeferred ||= error;
+            continue;
+          }
+          if (evidencePlan && recoverySignal(error)) throw error;
           if (!contactOnly) failures.add(original);
           if (unified && !signal?.aborted && (deadline?.aborted || error.name === 'TimeoutError'))
             status = 'timeout';
@@ -1343,13 +1475,22 @@ export class NativeAcquisition {
         }
       }
     };
+    const rateLimited = (url) =>
+      subjectFlow &&
+      collection_attempts.some(
+        (attempt) => attempt.requested_url === url && attempt.http_status === 429,
+      );
     const recoverBrowser = async (original, reason) => {
       check();
       if (
+        this.env.ACQUISITION_SCRAPLING_ENABLED !== 'true' ||
         browserVisited.size >= 2 ||
         blocked.has(original) ||
         browserVisited.has(original) ||
         diskDeferred.has(original) ||
+        rateLimited(original) ||
+        directDeferred ||
+        (evidencePlan && !evidencePlan.canDispatch(original)) ||
         !this.store.canPersistPageBodies()
       )
         return false;
@@ -1414,27 +1555,37 @@ export class NativeAcquisition {
     const recordExtract = (selected, depth, reason, extracted, failureReason, requestId) => {
       for (const url of selected) {
         const found = (extracted?.results || []).find((page) => websiteUrl(page.url)?.href === url);
-        const content = [found?.raw_content, found?.content].find(
+        const variants = [found?.raw_content, found?.content].filter(
+          (value) => typeof value === 'string',
+        );
+        const content = variants.find(
           (value) =>
-            typeof value === 'string' &&
+            !humanVerificationPage(value) &&
             hasUsableResearchText(researchPageText(value, value.length), value),
         );
+        const verification = !content && variants.some(humanVerificationPage);
+        if (verification) {
+          blocked.add(url);
+          failures.add(url);
+        }
         const status = record({
           requested_url: url,
           final_url: found ? url : null,
           method: 'external',
           status: content
             ? 'ok'
-            : found
-              ? 'empty'
-              : failureReason === 'provider_request_unknown'
-                ? 'unknown'
-                : 'failed',
+            : verification
+              ? 'blocked'
+              : found
+                ? 'empty'
+                : failureReason === 'provider_request_unknown'
+                  ? 'unknown'
+                  : 'failed',
           reason,
           extract_depth: depth,
-          failure_reason: failureReason,
+          failure_reason: verification ? 'human_verification' : failureReason,
           paid_request_id: requestId,
-          content: content ?? found?.raw_content ?? found?.content ?? '',
+          content: verification ? '' : (content ?? variants[0] ?? ''),
         });
         if (status === 'ok') {
           failures.delete(url);
@@ -1444,8 +1595,14 @@ export class NativeAcquisition {
     };
     if (restoring) {
       for (const entry of Object.values(op.paid_requests || {})) {
-        if (entry.kind !== 'web_extract' || !entry.source) continue;
+        if (
+          entry.kind !== 'web_extract' ||
+          !entry.source ||
+          entry.source.reason === 'regional_operator'
+        )
+          continue;
         const { urls, extract_depth, reason } = entry.source;
+        if (!urls.every((url) => domainKey(url) === domain && evidenceRegion(url))) continue;
         for (const url of urls) attempted[extract_depth].add(url);
         const failure =
           entry.status === 'completed'
@@ -1498,6 +1655,10 @@ export class NativeAcquisition {
           webUsage.observe(extracted);
         }
       } catch (error) {
+        // A lost extraction receipt stays reserved. Independently usable site
+        // captures may still settle this candidate without replaying the request.
+        if (evidencePlan && recoverySignal(error) && error.code !== 'ACQUISITION_PAID_UNKNOWN')
+          throw error;
         failureReason =
           error.code === 'ACQUISITION_PAID_UNKNOWN'
             ? 'provider_request_unknown'
@@ -1525,7 +1686,57 @@ export class NativeAcquisition {
           }
         }
     };
-    await readPlanned();
+    const canExtract = (url) =>
+      !blocked.has(url) &&
+      !diskDeferred.has(url) &&
+      !rateLimited(url) &&
+      !directDeferred &&
+      (!evidencePlan || evidencePlan.canDispatch(url)) &&
+      (!subjectFlow || (!attempted.advanced.has(url) && !attempted.basic.has(url)));
+    const extractMissing = async (urls, reason) => {
+      if (!subjectFlow || this.providers.web.provider !== 'tavily') return;
+      const missing = [...urls].filter((url) => failures.has(url) && canExtract(url)).slice(0, 2);
+      if (missing.length) await extractSelected(missing, 'advanced', reason);
+    };
+    const readEvidence = async (gap, limit, reason, { includeSeeds = false, searchUrls } = {}) => {
+      const selected = [];
+      const hasAvailablePage = (url) => !visited.has(url) && !resolved.has(url);
+      const cached = evidencePlan.rank(gap, {
+        urls: retainedUrls,
+        includeSeeds,
+        available: hasAvailablePage,
+      });
+      for (const url of cached) {
+        if (!readCached(url, reason, false, true)) continue;
+        evidencePlan.visit(url);
+        visited.add(url);
+        selected.push(url);
+        if (selected.length >= limit) return selected;
+      }
+      let remaining = limit - selected.length;
+      while (remaining > 0) {
+        const [url] = evidencePlan.rank(gap, {
+          includeSeeds,
+          ...(searchUrls ? { urls: searchUrls, allowUnclassified: true } : {}),
+          available: (candidate) =>
+            !directDeferred && hasAvailablePage(candidate) && evidencePlan.canDispatch(candidate),
+        });
+        if (!url) break;
+        selected.push(url);
+        await readPlanned(undefined, visited.size + 1, reason, [url]);
+        remaining--;
+      }
+      return selected;
+    };
+    if (evidencePlan) {
+      const remaining = initialBudget - visited.size;
+      if (remaining > 0)
+        await readEvidence('missing_page_body', remaining, 'initial_read', {
+          includeSeeds: true,
+        });
+    } else await readPlanned();
+    if (!evidencePlan || !researchPages.size)
+      await extractMissing(failures, 'initial_missing_body');
     check();
     const fallbackTargets = [...fallbackEligible].filter(
       (url) => !diskDeferred.has(url) && evidenceRegion(url),
@@ -1534,13 +1745,17 @@ export class NativeAcquisition {
       anySearchEnabled &&
       fallbackTargets.length &&
       !researchPages.size &&
+      !directDeferred &&
       this.store.canPersistPageBodies()
     ) {
       const deadline = AbortSignal.timeout(15_000);
       const anySearchSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-      const entries = await this.readAnySearchEvidence(fallbackTargets, {
-        signal: anySearchSignal,
-      });
+      const liveTargets = evidencePlan
+        ? fallbackTargets.filter((url) => evidencePlan.canDispatch(url))
+        : fallbackTargets;
+      const entries = liveTargets.length
+        ? await this.readAnySearchEvidence(liveTargets, { signal: anySearchSignal })
+        : [];
       check();
       for (const entry of entries) {
         if (
@@ -1566,7 +1781,12 @@ export class NativeAcquisition {
       }
     }
     // Look up prior public captures only after an observable live transport failure.
-    if (archiveEnabled && !researchPages.size && this.store.canPersistPageBodies()) {
+    if (
+      archiveEnabled &&
+      !researchPages.size &&
+      !directDeferred &&
+      this.store.canPersistPageBodies()
+    ) {
       const targets = fallbackTargets;
       const archiveLimit = AbortSignal.timeout(18_000);
       const archiveSignal = signal ? AbortSignal.any([signal, archiveLimit]) : archiveLimit;
@@ -1614,21 +1834,25 @@ export class NativeAcquisition {
         .filter(({ status, reason }) => status === 'ok' && reason !== 'contact_supplement')
         .every(({ method }) => fallbackMethod(method));
     // Supplement failed or dynamically rendered pages, bounded to the same five URLs.
-    while (!isBusinessDirectory() && !onlyFallbackPages()) {
+    while (
+      !isBusinessDirectory() &&
+      !onlyFallbackPages() &&
+      (!evidencePlan || !researchPages.size)
+    ) {
       if (unified) {
         for (const original of failures) {
           if (researchPages.size && /(?:^|\/)contact(?:-us)?\/?$/i.test(new URL(original).pathname))
             continue;
-          await recoverBrowser(original, 'missing_page_body');
+          if ((await recoverBrowser(original, 'missing_page_body')) && evidencePlan) break;
         }
-        if (queue.length) {
+        if (evidencePlan && researchPages.size) break;
+        if (!evidencePlan && queue.length && visited.size < initialBudget) {
           await readPlanned();
           continue;
         }
       }
-      const recoverable = [...failures].filter(
-        (url) => !blocked.has(url) && !diskDeferred.has(url),
-      );
+      if (preferAdvanced) break;
+      const recoverable = [...failures].filter(canExtract);
       const depth = (
         !unified && this.providers.web.provider !== 'deepseek' ? ['basic', 'advanced'] : ['basic']
       ).find((level) => recoverable.some((url) => !attempted[level].has(url)));
@@ -1640,12 +1864,178 @@ export class NativeAcquisition {
       await readPlanned();
     }
     check();
+    const recoverEvidenceBodies = async (urls, reason) => {
+      for (const url of urls) {
+        if (failures.has(url) && (await recoverBrowser(url, reason))) return;
+      }
+      await extractMissing(urls, reason);
+    };
+    const searchPages = async (reason, ownerHints) => {
+      const web = this.providers.web;
+      if (!this.store.canPersistPageBodies()) return [];
+      const terms = {
+        missing_operating_evidence:
+          'company about manufacturer made to measure blinds shutters curtains products',
+        missing_company_identity: 'about company locations showroom legal registered office',
+        missing_archive_identity: 'terms conditions trading as legal company business registration',
+        missing_market_evidence: 'contact locations where we operate registered address',
+        missing_page_body: 'company about manufacturer blinds shutters curtains products',
+      };
+      if (evidencePlan && !ownerHints) {
+        const prior = collection_attempts.length;
+        const found = () =>
+          collection_attempts.slice(prior).some((attempt) => attempt.status === 'ok');
+        const local = await readEvidence(reason, 2, 'targeted_search');
+        if (found()) return local;
+        if (directDeferred || !evidencePlan.canProbeAuthority(initial.href)) return [];
+        const pending = evidencePlan
+          .rank(reason, {
+            urls: [...failures, ...local],
+            includeVisited: true,
+            available: (url) => evidencePlan.canDispatch(url),
+          })
+          .slice(0, 2);
+        await recoverEvidenceBodies(pending, 'targeted_search');
+        if (found()) return local;
+      }
+      const rank = (url) => {
+        const path = new URL(url).pathname;
+        if (reason === 'missing_company_identity')
+          return /about|company|terms|legal|impressum|locations|showroom/.test(path) ? 2 : 0;
+        if (reason === 'missing_market_evidence')
+          return /contact|locations|showrooms|stores|terms/.test(path) ? 2 : 0;
+        if (subjectFlow) return websiteOperatingPagePriority(url, matchedPages);
+        return /\/(?:news|blog|local)\//.test(path)
+          ? -2
+          : /manufactur|\/(?:cat|collections?|products?)\/|about|product-range/.test(path)
+            ? 2
+            : 0;
+      };
+      const readSuggestions = async (urls) => {
+        const savedQueue = subjectFlow ? [...queue] : [];
+        for (const url of urls) planned.add(url);
+        for (const url of urls) {
+          if (visited.has(url)) continue;
+          queue.splice(0, queue.length, url);
+          await readPlanned(undefined, visited.size + 1, 'targeted_search');
+          if (subjectFlow) savedQueue.push(...queue);
+        }
+        queue.splice(0, queue.length, ...new Set(savedQueue.filter((url) => !visited.has(url))));
+        await extractMissing(urls, 'targeted_search');
+      };
+      if (subjectFlow && !evidencePlan && !ownerHints) {
+        const linked = queue
+          .filter((url) => !visited.has(url) && rank(url) > 0)
+          .sort((a, b) => rank(b) - rank(a))
+          .slice(0, 2);
+        if (linked.length) {
+          await readSuggestions(linked);
+          if (linked.some((url) => researchPages.has(url))) return linked;
+        }
+      }
+      if (!web.search) return [];
+      const query = ownerHints
+        ? '"' +
+          initial.hostname.replace(/^www\./, '') +
+          '" ' +
+          ownerHints.join(' ') +
+          ' official brand corporate owner group company'
+        : 'site:' +
+          domain +
+          (regionPath || '') +
+          ' ' +
+          (reason === 'missing_company_identity' && archiveName ? '"' + archiveName + '" ' : '') +
+          (evidencePlan ? evidencePlan.searchTerms(reason) : terms[reason]);
+      const request = { query, search_depth: 'advanced', max_results: 8 };
+      let response;
+      try {
+        response = op
+          ? await this.paidRequest(op, 'web_search', web, request, null, (id) =>
+              web.search(request, { requestId: id }),
+            )
+          : await web.search(request);
+      } catch (error) {
+        if (evidencePlan && recoverySignal(error)) throw error;
+        check();
+        return [];
+      }
+      const results = response.results || [];
+      if (evidencePlan && ownerHints) {
+        const identities = new Set(ownerHints.map(subjectName));
+        return [
+          ...new Set(
+            results.flatMap(({ url, title, content, raw_content }) => {
+              const excerpt = [content, raw_content].filter(Boolean).join('\n');
+              const site = companyWebsiteSourceUrl(url, { title, text: excerpt });
+              const host = domainKey(site?.href);
+              if (!site || host === domain) return [];
+              if (
+                identities.has(subjectName(host.split('.')[0])) ||
+                ownedWebsiteLink({ final_url: site.href, content: excerpt }, domain)
+              )
+                return [site.href];
+              return [];
+            }),
+          ),
+        ];
+      }
+      const urls = [...new Set(results.map(({ url }) => websiteUrl(url)?.href))].filter(
+        (url) => url && companyWebsiteSourceUrl(url),
+      );
+      if (ownerHints) return urls.filter((url) => domainKey(url) !== domain);
+      if (evidencePlan) {
+        const sameSite = urls.filter((url) => domainKey(url) === domain && evidenceRegion(url));
+        evidencePlan.offer(sameSite);
+        const selected = await readEvidence(reason, 2, 'targeted_search', { searchUrls: sameSite });
+        await recoverEvidenceBodies(selected, 'targeted_search');
+        return selected;
+      }
+      const newPages = urls
+        .filter(
+          (url) =>
+            domainKey(url) === domain &&
+            evidenceRegion(url) &&
+            !visited.has(url) &&
+            !resolved.has(url),
+        )
+        .sort((a, b) => rank(b) - rank(a))
+        .slice(0, subjectFlow ? 2 : 3);
+      if (newPages.length) await readSuggestions(newPages);
+      return newPages;
+    };
+    if (!researchPages.size && preferAdvanced && (allowFallback || onRelatedWebsite)) {
+      await searchPages('missing_page_body');
+      if (!researchPages.size && onRelatedWebsite && !directDeferred) {
+        const hints = onRelatedWebsite.hints().filter((name) => subjectName(name));
+        // An archived name can suggest an address. Only verified ownership on the other site accepts it.
+        const guessed = (evidencePlan ? [] : hints)
+          .slice(0, 1)
+          .map(subjectName)
+          .filter((slug) => /^[a-z][a-z0-9]{5,62}$/.test(slug))
+          .map((slug) => 'https://www.' + slug + '.com/');
+        const alternatives = [
+          ...new Set([
+            ...guessed,
+            ...(evidencePlan && !hints.length ? [] : await searchPages('missing_page_body', hints)),
+          ]),
+        ].filter((url) => domainKey(url) !== domain);
+        for (const url of alternatives.slice(0, 3)) {
+          const related = await onRelatedWebsite.read(url, domain);
+          if (related) return related;
+        }
+      }
+    }
+    if (!researchPages.size && directDeferred) throw directDeferred;
     if (!researchPages.size)
       throw Object.assign(
         new Error(
           collection_attempts.some((a) => a.failure_reason === 'human_verification')
             ? '官网要求人机验证，等待人工打开验证网页'
-            : '官网页面均未取得有效正文，采集未完成，未调用模型或写入',
+            : evidencePlan &&
+                !evidencePlan.canProbeAuthority(initial.href) &&
+                collection_attempts.some((a) => [401, 403].includes(a.http_status))
+              ? '官网多个入口明确拒绝访问，已结束实时探查；尚无可核对的留存正文'
+              : '官网页面均未取得有效正文，采集未完成，未调用模型或写入',
         ),
         {
           web_usage: op?.web_usage || webUsage.snapshot(),
@@ -1656,7 +2046,14 @@ export class NativeAcquisition {
     const result = () => {
       const captured = [...researchPages.values()];
       const originalChars = captured.reduce((sum, page) => sum + page.text.length, 0);
-      const compacted = captured.map((page) => ({
+      // Preserve the primary pages and make room within the same model budget for new proof.
+      const supplemental = collection_attempts
+        .filter(({ reason, status }) => reason === 'targeted_search' && status === 'ok')
+        .reverse()
+        .map(({ final_url }) => researchPages.get(final_url))
+        .filter(Boolean);
+      const ordered = [...new Set([...captured.slice(0, 2), ...supplemental, ...captured])];
+      const compacted = ordered.map((page) => ({
         source_url: page.source_url,
         text: unified
           ? page.selected.join(RESEARCH_GAP)
@@ -1688,7 +2085,7 @@ export class NativeAcquisition {
       }
       return {
         source_url: initial.href,
-        research_pages: bounded.pages,
+        research_pages: subjectFlow ? compacted : bounded.pages,
         contact_pages: contactPages,
         page_text: bounded.pages.map((page) => page.text).join('\n'),
         input_stats: bounded.stats,
@@ -1752,6 +2149,16 @@ export class NativeAcquisition {
       };
     if (unified)
       first.supplement = async (reason) => {
+        if (preferAdvanced || subjectFlow) {
+          const count = collection_attempts.length;
+          await searchPages(reason);
+          if (
+            directDeferred &&
+            !collection_attempts.slice(count).some(({ status }) => status === 'ok')
+          )
+            throw directDeferred;
+          return result();
+        }
         const preferredPath =
           reason === 'missing_company_identity'
             ? /about|contact|legal|terms|privacy|impressum/i
@@ -1814,6 +2221,14 @@ export class NativeAcquisition {
           }
         : null,
       checked_urls: research.checked_urls || [],
+      ...(operation.subject_resolution?.status === 'website_candidate'
+        ? {
+            subject_source: {
+              original_url: operation.input.item.source_url || null,
+              website_url: operation.subject_resolution.item.source_url,
+            },
+          }
+        : {}),
       ...(operation.research_usage ? { research_usage: operation.research_usage } : {}),
       ...(operation.web_usage ? { web_usage: operation.web_usage } : {}),
       ...(operation.paid_requests ? { paid_requests: paidRequestSummaries(operation) } : {}),
@@ -1828,6 +2243,14 @@ export class NativeAcquisition {
   }
   rejectNewCandidate(operation, reason) {
     const research = operation.research || {};
+    if (isSubjectEvidenceWorkflow(operation.input.workflowVersion)) {
+      const output = this.output(operation, {
+        research: { ...research, ok: false, reason },
+        outcome: 'rejected',
+        reason,
+      });
+      return this.store.complete(operation, output).output;
+    }
     const minimal = {
       id: operation.id,
       scope: operation.scope,
@@ -1948,13 +2371,22 @@ export class NativeAcquisition {
       signal,
       verifiedPage,
       review,
+      workflowVersion,
+      platformFilters,
+      resourceBudget,
+      yieldForEvidence,
     } = {},
   ) {
     // Also validate restored tasks and callers that bypass HTTP validation.
     const target = validateTarget(input);
     input = { ...input, ...target };
+    const subjectFlow =
+      isSubjectEvidenceWorkflow(workflowVersion) &&
+      admissionVersion === websiteAdmissionVersion &&
+      !item.target_record_id;
+    const orchestrated = subjectFlow && workflowVersion === subjectEvidenceWorkflow;
     const researchTarget =
-      executionVersion === unifiedExecutionVersion
+      executionVersion === unifiedExecutionVersion && !subjectFlow
         ? { ...target, customer_types: [], customer_type: '', customer_profile: 'all' }
         : target;
     const conditionsKey = exclusionConditionsKey(input);
@@ -1968,8 +2400,10 @@ export class NativeAcquisition {
       item,
       ...(identityVersion ? { identityVersion } : {}),
       ...(executionVersion ? { executionVersion } : {}),
+      ...(workflowVersion ? { workflowVersion } : {}),
       ...(review ? { review } : {}),
     });
+    if (resourceBudget) op.resourceBudget = resourceBudget;
     const resumable = scopedIdentity && executionVersion === unifiedExecutionVersion;
     if (existing && !(resumable && this.beforeAcquisitionWrite(op) && !this.active.has(id))) {
       const settled = await this.status(id);
@@ -1989,6 +2423,55 @@ export class NativeAcquisition {
     this.active.add(id);
     try {
       check();
+      if (subjectFlow) {
+        const resolution =
+          op.subject_resolution ||
+          (await resolveSubjectCandidate(item, {
+            country: target.country,
+            qualify: (url, evidence) =>
+              !configuredPlatformMatch(url, platformFilters, true) &&
+              companyWebsiteSourceUrl(url, evidence),
+            search: (query) => {
+              const request = { query, search_depth: 'basic', max_results: 6 };
+              return this.paidRequest(
+                op,
+                'web_search',
+                this.providers.web,
+                request,
+                null,
+                (requestId) => this.providers.web.search(request, { requestId }),
+                { query, search_depth: 'basic', reason: 'resolve_operating_subject' },
+              );
+            },
+          }));
+        op.subject_resolution = resolution;
+        const discoveryUrl = item.discovery_profile_url || item.source_url;
+        op.discovery_sources = discoveryUrl
+          ? [
+              {
+                source_url: discoveryUrl,
+                source_kind: item.source_kind || 'website',
+                title: item.discovery_profile_title || item.source_title || '',
+              },
+            ]
+          : [];
+        this.store.save(op);
+        if (resolution.status === 'unresolved') {
+          const reason =
+            resolution.reason === 'competing_websites'
+              ? '发现多个可能对应的官网，经营主体归属待核实'
+              : '未找到能与候选经营主体核对的独立官网';
+          const research = {
+            source_url: item.source_url,
+            review_required: true,
+            eligibility: { status: 'insufficient_evidence', code: 'official_site_missing', reason },
+          };
+          op.research = research;
+          return this.store.complete(op, this.output(op, { outcome: 'review', reason, research }))
+            .output;
+        }
+        item = resolution.item;
+      }
       const domain = domainKey(item.source_url);
       const candidateUrl = websiteUrl(item.source_url)?.href;
       if (!websiteScope(item.source_url) || !domain) throw new Error('企业网址无效');
@@ -2027,7 +2510,7 @@ export class NativeAcquisition {
         const output = this.output(op, {
           outcome: 'no_new_candidates',
           reason: '该企业已在飞书收录',
-          skipped: [{ domain, url: item.source_url }],
+          skipped: [{ domain, url: item.source_url, record_id: matching[0].record_id }],
         });
         this.store.complete(op, output);
         return output;
@@ -2057,8 +2540,31 @@ export class NativeAcquisition {
       }
       op.stage = 'extract';
       this.store.save(op);
+      const preferAdvanced =
+        unified &&
+        !review &&
+        !item.target_record_id &&
+        this.env.ACQUISITION_SCRAPLING_ENABLED !== 'true' &&
+        this.providers.web.provider === 'tavily' &&
+        executionVersion === unifiedExecutionVersion;
+      const dossiers =
+        (preferAdvanced || orchestrated) && scopedIdentity
+          ? this.feishu.websiteDossiers?.(domain)
+          : null;
+      const archiveName = dossiers?.length === 1 ? dossiers[0].name : undefined;
+      const onAttempt = (attempt) => {
+        const attempts = (op.collection_attempts ||= []);
+        const index = attempts.findIndex(({ snapshot_id }) => snapshot_id === attempt.snapshot_id);
+        if (index === -1) attempts.push(attempt);
+        else attempts[index] = attempt;
+        this.store.save(op);
+      };
+      const readDirect = this.operationDirectReader(op);
       const page = await this.collect(item.source_url, {
         target: researchTarget,
+        subjectFlow,
+        orchestrated,
+        readDirect,
         unified,
         check,
         signal,
@@ -2068,20 +2574,154 @@ export class NativeAcquisition {
         refresh: bypassExclusion,
         evidenceUrl: review?.decision?.source_url,
         verifiedPage,
+        preferAdvanced,
+        archiveName,
+        onRelatedWebsite:
+          preferAdvanced &&
+          scopedIdentity &&
+          !item.social_post &&
+          !item.social_profile_url &&
+          !item.directory_id &&
+          !item.discovery_profile_url
+            ? {
+                hints: () =>
+                  this.feishu
+                    .websiteDossiers?.(domain)
+                    .map(({ name }) => name)
+                    .slice(0, 2) || [],
+                read: async (url, originalDomain) => {
+                  // Extract providers may omit hyperlinks. Verify ownership in first-party HTML.
+                  const base = new URL(url);
+                  const checked = new Set();
+                  let corporateHome;
+                  const pending = [base.href];
+                  let witness;
+                  while (pending.length && checked.size < 3) {
+                    const href = pending.shift();
+                    if (checked.has(href)) continue;
+                    checked.add(href);
+                    let response;
+                    try {
+                      const deadline = AbortSignal.timeout(6000);
+                      const remaining = signal ? AbortSignal.any([signal, deadline]) : deadline;
+                      response = readDirect
+                        ? await readDirect(new URL(href), remaining)
+                        : await this.readPage(new URL(href), remaining);
+                    } catch (error) {
+                      if (orchestrated && recoverySignal(error)) throw error;
+                      continue;
+                    }
+                    check();
+                    if (response.http_status >= 400 || response.verification_required) continue;
+                    if (response.redirect) {
+                      const next = websiteRedirectUrl(response.redirect, href);
+                      if (next && domainKey(next.href) === domainKey(base.href))
+                        pending.unshift(next.href);
+                      continue;
+                    }
+                    const content = response.html || '';
+                    if (/\/home\/?$/i.test(new URL(href).pathname) && content) corporateHome = href;
+                    const alias = ownedWebsiteLink({ final_url: href, content }, originalDomain);
+                    if (alias) {
+                      const snapshot = this.store.savePageSnapshot(
+                        {
+                          requested_url: href,
+                          final_url: href,
+                          status: 'ok',
+                          method: 'node',
+                          reason: 'brand_ownership',
+                          content,
+                          raw_content: content,
+                          evidence_version: acquisitionEvidenceVersion,
+                          acquired_at: new Date().toISOString(),
+                          content_hash: createHash('sha256').update(content).digest('hex'),
+                        },
+                        { operationId: id },
+                      );
+                      if (snapshot.status !== 'ok') return null;
+                      const { content: _, raw_content: __, ...trace } = snapshot;
+                      onAttempt(trace);
+                      witness = {
+                        source_url: href,
+                        snapshot_id: snapshot.snapshot_id,
+                        alias,
+                        quote: alias,
+                      };
+                      break;
+                    }
+                    for (const [tag] of content.matchAll(/<a\b[^>]*>/gi)) {
+                      const next = websiteUrl(attributes(tag).href, href);
+                      if (next) next.hash = '';
+                      if (
+                        next &&
+                        domainKey(next.href) === domainKey(base.href) &&
+                        !checked.has(next.href) &&
+                        (/\/(?:home|brands?|our-brands|our-websites)\/?$/i.test(next.pathname) ||
+                          subjectName(next.pathname.split('/').pop()) ===
+                            originalDomain.split('.')[0])
+                      )
+                        if (
+                          subjectName(next.pathname.split('/').pop()) ===
+                          originalDomain.split('.')[0]
+                        )
+                          pending.unshift(next.href);
+                        else pending.push(next.href);
+                    }
+                  }
+                  if (orchestrated && !witness) return null;
+                  let related;
+                  try {
+                    related = await this.collect(
+                      (witness && corporateHome) || witness?.source_url || url,
+                      {
+                        target: researchTarget,
+                        orchestrated,
+                        readDirect,
+                        unified,
+                        check,
+                        signal,
+                        isMaintaining,
+                        operationId: id,
+                        op,
+                        evidenceUrl: witness?.source_url,
+                        preferAdvanced,
+                        onAttempt,
+                      },
+                    );
+                  } catch (error) {
+                    if (!error.collection_attempts) throw error;
+                    return null;
+                  }
+                  if (related.is_business_directory) return null;
+                  if (witness) {
+                    op.related_website = witness;
+                    return related;
+                  }
+                  for (const attempt of related.collection_attempts) {
+                    if (attempt.status !== 'ok') continue;
+                    const alias = ownedWebsiteLink(
+                      this.store.snapshotById(attempt.snapshot_id, { verify: true }),
+                      originalDomain,
+                    );
+                    if (!alias) continue;
+                    op.related_website = {
+                      source_url: attempt.final_url,
+                      snapshot_id: attempt.snapshot_id,
+                      alias,
+                      quote: alias,
+                    };
+                    return related;
+                  }
+                  return null;
+                },
+              }
+            : undefined,
         allowFallback: !review && !item.target_record_id,
         onCollectionQueue,
         ...(resumable && existing
           ? { previousAttempts: op.collection_attempts || [], restoring: true }
           : {}),
-        onAttempt: (attempt) => {
-          const attempts = (op.collection_attempts ||= []);
-          const index = attempts.findIndex(
-            ({ snapshot_id }) => snapshot_id === attempt.snapshot_id,
-          );
-          if (index === -1) attempts.push(attempt);
-          else attempts[index] = attempt;
-          this.store.save(op);
-        },
+        onAttempt,
       });
       page.admission_version = admissionVersion;
       page.source_title = item.source_title;
@@ -2253,16 +2893,134 @@ export class NativeAcquisition {
         bypassExclusion,
         identityVersion,
         review,
+        subjectFlow,
         check,
       };
-      let { response, parsed, cacheKey, extractionFromCache } = await this.researchPageEvidence(
-        page,
-        op,
-        context,
-      );
-      if (unified) {
-        const gap = admissionGap(parsed);
-        if (gap) {
+      if (preferAdvanced && scopedIdentity && !op.related_website) {
+        op.regional_operator = await this.verifyRegionalOperator(op, item, onAttempt);
+        check();
+      }
+      const study = (page, options) =>
+        this.researchPageEvidence(page, op, { ...context, ...options });
+      const resolveIdentity =
+        orchestrated && scopedIdentity && this.feishu.probeAcquisitionIdentity
+          ? (current, parsed, missing) => {
+              if (
+                parsed.eligibility?.status !== 'eligible' ||
+                !parsed.company_identity?.name ||
+                isExcludedAcquisitionLocation(parsed.actual_country) ||
+                [parsed.country_match, parsed.customer_type_match, parsed.profile_match].includes(
+                  'not_matched',
+                )
+              )
+                return undefined;
+              const acquisition = applyOperatorStatements(
+                this.subjectAcquisitionIdentity(op, current, item, parsed, archiveName),
+              );
+              const match = this.resolveArchiveWithKnownComparison(acquisition);
+              if (
+                match.status === 'same' &&
+                !missing.length &&
+                !review &&
+                !item.directory_id &&
+                !item.discovery_profile_url &&
+                !item.social_post &&
+                !item.social_profile_url &&
+                !op.related_website &&
+                !current.fallback_only &&
+                parsed.entity_type === 'business' &&
+                parsed.product_match === 'matched' &&
+                (op.resourceBudget?.limits?.modelCalls !== undefined ||
+                  (this.feishu.acquisitionObservationPatch &&
+                    !Object.keys(
+                      this.feishu.acquisitionObservationPatch(
+                        match.record_id,
+                        researchFields(parsed, current.website_metadata || {}, {}, []),
+                      ),
+                    ).length))
+              )
+                return { outcome: { archiveMatch: { record_id: match.record_id }, acquisition } };
+              if (match.status === 'ambiguous')
+                return {
+                  gap: 'missing_archive_identity',
+                  comparators: match.comparators,
+                  ...(!review
+                    ? { unresolved: { archiveMatch: { conflict: match.conflict }, acquisition } }
+                    : {}),
+                };
+            }
+          : undefined;
+      const evidence = subjectFlow
+        ? await researchSubjectEvidence(page, {
+            study: (page, options) => study(page, { ...options, extractOnly: true }),
+            supplement: async (gap, identity) => {
+              const result = await page.supplement(gap, identity);
+              op.web_usage = result.web_usage;
+              op.incomplete_urls = result.incomplete_urls;
+              return result;
+            },
+            finish: (page, prior) => study(page, { prior }),
+            onGaps: (gaps) => {
+              op.collection_gaps = gaps;
+              this.store.save(op);
+            },
+            assessIdentity: resolveIdentity,
+            ...(orchestrated
+              ? {
+                  completedGaps: op.completed_subject_gaps,
+                  onSupplementComplete: (gap) => {
+                    (op.completed_subject_gaps ||= []).push(gap);
+                    this.store.save(op);
+                  },
+                }
+              : {}),
+            beforeSupplement:
+              orchestrated && !review && yieldForEvidence
+                ? () => {
+                    if (yieldForEvidence())
+                      throw Object.assign(new Error('待继续补证，先处理未核验的候选'), {
+                        code: acquisitionEvidenceYieldCode,
+                      });
+                  }
+                : undefined,
+          })
+        : await study(page);
+      if (evidence.directory) return await reviewThirdParty();
+      if (evidence.archiveMatch) {
+        op.research = evidence.parsed;
+        op.identity_only = true;
+        op.research_pages = page.research_pages;
+        op.evidence = page.website_metadata;
+        op.acquisition = evidence.acquisition;
+        this.store.save(op);
+        const stopped = this.stopForAcquisitionLocation(op);
+        if (stopped) return stopped;
+        if (evidence.archiveMatch.conflict)
+          return await this.finishAcquisitionMatch(op, evidence.archiveMatch);
+        const match = this.feishu.probeAcquisitionIdentity(op.acquisition);
+        if (match.status === 'same' && match.record_id === evidence.archiveMatch.record_id)
+          return await this.finishAcquisitionMatch(op, evidence.archiveMatch);
+        // The archive may have changed while this job was waiting to settle.
+        return await this.finishAcquisitionMatch(op, {
+          conflict: '现有档案在核验期间发生变化，经营主体需重新核实',
+        });
+      }
+      let { response, parsed, cacheKey, extractionFromCache } = evidence;
+      if (unified && !subjectFlow) {
+        const gapFor = () =>
+          admissionGap(parsed) ||
+          (archiveName &&
+          !op.regional_operator &&
+          !op.related_website &&
+          parsed.eligibility?.status === 'eligible' &&
+          ![parsed.company_identity?.name, ...(parsed.company_identity?.aliases || [])].some(
+            (name) => subjectName(name) === subjectName(archiveName),
+          )
+            ? 'missing_company_identity'
+            : null);
+        const attemptedGaps = new Set();
+        for (let gap = gapFor(); gap && !attemptedGaps.has(gap); gap = gapFor()) {
+          attemptedGaps.add(gap);
           op.collection_gaps = [gap];
           const supplemented = await page.supplement(gap);
           op.web_usage = supplemented.web_usage;
@@ -2280,7 +3038,8 @@ export class NativeAcquisition {
               context,
             ));
             op.collection_gaps = [admissionGap(parsed)].filter(Boolean);
-          }
+          } else break;
+          if (!preferAdvanced) break;
         }
       }
       op.research_response = response;
@@ -2357,7 +3116,9 @@ export class NativeAcquisition {
       const hardMismatch =
         !(
           unified &&
-          ((!identityVerified && research.entity_type !== 'individual') ||
+          ((!identityVerified &&
+            research.entity_type !== 'individual' &&
+            (research.eligibility?.code !== 'unrelated_operator' || Boolean(op.related_website))) ||
             research.eligibility?.code === 'official_site_missing')
         ) &&
         (research.entity_type === 'individual' ||
@@ -2431,7 +3192,7 @@ export class NativeAcquisition {
           research,
           outcome: 'review',
           reason:
-            research.reason ||
+            (subjectFlow ? subjectReviewReason(research) : research.reason) ||
             (fallbackNeedsBusinessEvidence
               ? '官网补抓正文尚未核实企业客户供货，暂不入库'
               : '官网主体或窗饰产品关联尚未核实'),
@@ -2458,7 +3219,7 @@ export class NativeAcquisition {
       op.stage = 'prepare';
       this.store.save(op);
       check();
-      if (page.collectContacts && !item.phone_only) {
+      if (page.collectContacts && !item.phone_only && !subjectFlow) {
         const contacts = await page.collectContacts(
           research.address?.country || research.actual_country,
         );
@@ -2470,23 +3231,49 @@ export class NativeAcquisition {
         this.store.save(op);
       }
       if (scopedIdentity && !item.target_record_id) {
-        const registration = verifiedRegistration(research.company_identity, research.facts);
+        const regional =
+          op.regional_operator &&
+          research.company_identity.legal_name === op.regional_operator.legal_name &&
+          op.regional_operator;
+        const registration =
+          regional?.registration || verifiedRegistration(research.company_identity, research.facts);
+        const observedArchiveName =
+          archiveName &&
+          !op.related_website &&
+          archivedTradingName(page, research.company_identity, archiveName, domain);
         op.acquisition = {
+          ...(orchestrated ? this.subjectAcquisitionIdentity(op, page, item, research) : {}),
           operation_id: id,
           source_url: item.source_url,
           source_kind: item.source_kind || 'website',
+          ...(op.discovery_sources?.length ? { discovery_sources: op.discovery_sources } : {}),
           ...(item.directory_id ? { directory_id: item.directory_id } : {}),
           ...(op.verified_post ? { social_post: op.verified_post } : {}),
           ...(item.social_profile_url ? { social_profile_url: item.social_profile_url } : {}),
           name: research.company_identity.name,
           legal_name: research.company_identity.legal_name,
-          aliases: research.company_identity.aliases,
+          aliases: [
+            ...new Set(
+              [
+                ...research.company_identity.aliases,
+                op.related_website?.alias,
+                observedArchiveName?.value,
+              ].filter(Boolean),
+            ),
+          ],
           registration,
+          ...(observedArchiveName ? { archived_name_evidence: observedArchiveName } : {}),
+          ...(op.related_website ? { related_website: op.related_website } : {}),
+          ...(regional ? { regional_operator: regional } : {}),
           ...(op.content_key && registration ? { content_key: op.content_key } : {}),
           mode: review ? 'manual' : 'automatic',
           job_id: review?.job_id || item.job_id,
           ...(review ? { review } : {}),
         };
+        if (orchestrated) {
+          op.acquisition = applyOperatorStatements(op.acquisition);
+          this.resolveArchiveWithKnownComparison(op.acquisition);
+        }
         const matched = this.feishu.acquisitionMatch(op.acquisition);
         if (matched.record_id || matched.conflict)
           return await this.finishAcquisitionMatch(op, matched);
@@ -2515,7 +3302,7 @@ export class NativeAcquisition {
         const output = this.output(op, {
           research,
           outcome: 'no_new_candidates',
-          skipped: [{ domain, url: item.source_url }],
+          skipped: [{ domain, url: item.source_url, record_id: matching[0].record_id }],
           reason: '研究期间已被其他任务收录',
         });
         return this.store.completeResearch(
@@ -2648,7 +3435,7 @@ export class NativeAcquisition {
       if (recoverySignal(error)) throw error;
       if (op.stage === 'extract' && error.web_usage) op.web_usage = error.web_usage;
       if (unified && op.stage === 'extract' && error.collection_attempts) {
-        op.collection_attempts = error.collection_attempts;
+        op.collection_attempts ||= error.collection_attempts;
         op.incomplete_urls = error.incomplete_urls;
         op.research = {
           source_url: item.source_url,
@@ -2709,17 +3496,174 @@ export class NativeAcquisition {
       this.active.delete(id);
     }
   }
+  async verifyRegionalOperator(op, item, onAttempt) {
+    const url = websiteUrl(item.source_url);
+    if (!url || !/^\/(?:emea\/)?(?:uk|gb)(?:[/-]|$)/i.test(url.pathname)) return null;
+    const domain = domainKey(url.href);
+    const counterparts = (this.feishu.websiteDossiers?.(domain) || []).filter(({ website }) =>
+      /^\/(?:americas\/)?us(?:[/-]|$)/i.test(websiteUrl(website)?.pathname || ''),
+    );
+    const archived = counterparts.length === 1 ? counterparts[0] : null;
+    if (!archived?.name) return null;
+    const web = this.providers.web;
+    if (!web.search) return null;
+    const keyword = {
+      query: 'site:' + domain + ' modern slavery UK position statement',
+      max_results: 8,
+      search_depth: 'advanced',
+    };
+    const record = (url, content, method, requestId) => {
+      const snapshot = this.store.savePageSnapshot(
+        {
+          requested_url: url,
+          final_url: url,
+          status: 'ok',
+          method,
+          reason: 'regional_operator',
+          content,
+          raw_content: content,
+          acquired_at: new Date().toISOString(),
+          paid_request_id: requestId,
+          evidence_version: acquisitionEvidenceVersion,
+          content_hash: createHash('sha256').update(content).digest('hex'),
+        },
+        { operationId: op.id },
+      );
+      if (snapshot.status !== 'ok') return null;
+      const { content: _, raw_content: __, ...trace } = snapshot;
+      onAttempt(trace);
+      return snapshot.snapshot_id;
+    };
+    try {
+      const search = await this.paidRequest(op, 'web_search', web, keyword, null, (id) =>
+        web.search(keyword, { requestId: id }),
+      );
+      const links = [
+        ...new Set((search.results || []).map(({ url }) => websiteUrl(url)?.href).filter(Boolean)),
+      ]
+        .filter((href) => {
+          const host = domainKey(href);
+          return (
+            (host === domain || host.endsWith('.' + domain)) &&
+            /slavery|trafficking/i.test(new URL(href).pathname)
+          );
+        })
+        .sort((a, b) => {
+          const priority = (href) => {
+            const path = new URL(href).pathname.toLowerCase();
+            const year = Math.max(
+              ...(path.match(/\b20\d{2}\b|(?<=_)20\d{2}(?=_)/g) || [0]).map(Number),
+            );
+            return (
+              year + (/(?:^|[_/-])uk(?:[_/-]|$)/.test(path) && !/[_/-]us[_/-]/.test(path) ? 100 : 0)
+            );
+          };
+          return priority(b) - priority(a);
+        })
+        .slice(0, 3);
+      if (!links.length) return null;
+      const request = { urls: links, extract_depth: 'advanced', format: 'markdown' };
+      let extractId;
+      const extracted = await this.paidRequest(
+        op,
+        'web_extract',
+        web,
+        request,
+        null,
+        (id) => {
+          extractId = id;
+          return web.extract(request, { requestId: id });
+        },
+        { urls: links, extract_depth: 'advanced', reason: 'regional_operator' },
+      );
+      for (const page of extracted.results || []) {
+        const source = websiteUrl(page.url)?.href;
+        const content = page.raw_content || page.content;
+        if (!links.includes(source) || typeof content !== 'string') continue;
+        const statement = regionalParentStatement(
+          researchPageText(content, content.length),
+          archived.name,
+        );
+        if (!statement) continue;
+        const registry =
+          'https://find-and-update.company-information.service.gov.uk/company/' + statement.number;
+        const response = await this.readPage(new URL(registry), AbortSignal.timeout(8000));
+        if (
+          !response.html ||
+          response.http_status >= 400 ||
+          response.redirect ||
+          response.verification_required
+        )
+          continue;
+        const registryText = researchPageText(response.html || '', (response.html || '').length);
+        const lines = registryText.split('\n');
+        const registryQuote = new RegExp('Company number\\s+' + statement.number + '\\b', 'i').exec(
+          registryText,
+        )?.[0];
+        if (
+          !lines.some((line) => subjectName(line) === subjectName(statement.legal_name)) ||
+          !registryQuote ||
+          !/Company status\s+Active\b/i.test(registryText)
+        )
+          continue;
+        const snapshot_id = record(source, content, 'external', extractId);
+        const registry_snapshot_id = record(registry, response.html, 'node');
+        if (!snapshot_id || !registry_snapshot_id) return null;
+        const { parent, legal_name, number, quote, operating_quote } = statement;
+        return {
+          record_id: archived.id,
+          website: archived.website,
+          archived_name: archived.name,
+          parent,
+          legal_name,
+          operating_quote,
+          registration: {
+            key: 'gb-company:' + number,
+            kind: 'identifier',
+            evidence: {
+              field: 'legal_company_name',
+              value: legal_name,
+              quote,
+              source_url: source,
+              snapshot_id,
+            },
+            registry_evidence: {
+              source_url: registry,
+              snapshot_id: registry_snapshot_id,
+              quote: registryQuote,
+            },
+          },
+        };
+      }
+    } catch {
+      // A registry outage leaves the existing archive conflict in place.
+    }
+    return null;
+  }
   async paidRequest(op, kind, provider, request, onDispatch, send, source) {
     const key = createHash('sha256')
       .update(JSON.stringify([op.id, op.scope, kind, provider.provider, request]))
       .digest('hex');
+    const gate = this.operationResourceGate(op);
+    const lane = kind.startsWith('model_') ? 'modelCalls' : 'webCredits';
+    const planned =
+      lane === 'modelCalls'
+        ? 1
+        : (kind === 'web_extract' ? Math.max(1, Math.ceil(request.urls.length / 5)) : 1) *
+          (request.search_depth === 'advanced' || request.extract_depth === 'advanced' ? 2 : 1);
     const requests = (op.paid_requests ||= {});
     const previous = requests[key];
-    if (previous?.status === 'completed') return previous.response;
+    if (previous?.status === 'completed') {
+      this.settlePaidBudget(op, previous, previous.response);
+      return previous.response;
+    }
     if (previous)
       throw Object.assign(previous.status === 'failed' ? paidFailed() : paidUnknown(), {
         paidRequest: paidRequestSummaries(op).find((entry) => entry.id === key),
       });
+    gate?.reserve(lane, key, planned);
+    const priorResearchUsage = op.research_usage && { ...op.research_usage };
+    const priorWebUsage = op.web_usage && { ...op.web_usage };
     const entry = {
       id: key,
       kind,
@@ -2727,6 +3671,7 @@ export class NativeAcquisition {
       status: 'pending',
       started_at: new Date().toISOString(),
       ...(source ? { source } : {}),
+      ...(gate ? { resource_reserved: { lane, units: planned } } : {}),
     };
     requests[key] = entry;
     if (kind === 'web_extract') {
@@ -2745,6 +3690,17 @@ export class NativeAcquisition {
     try {
       response = await send(key);
     } catch (error) {
+      if (
+        (isAcquisitionResourceBudget(error) || error?.notDispatched === true) &&
+        !entry.http_status
+      ) {
+        gate?.release(lane, key);
+        delete requests[key];
+        op.research_usage = priorResearchUsage;
+        op.web_usage = priorWebUsage;
+        this.store.save(op);
+        throw error;
+      }
       const knownFailure =
         error.upstreamStatus >= 400 && error.upstreamStatus < 500 && error.upstreamStatus !== 408;
       entry.status = knownFailure ? 'failed' : 'unknown';
@@ -2781,6 +3737,106 @@ export class NativeAcquisition {
     );
     return response;
   }
+  settlePaidBudget(op, entry, response) {
+    if (!entry.resource_reserved) return;
+    const { lane, units } = entry.resource_reserved;
+    const reported = response?.usage?.credits;
+    this.operationResourceGate(op)?.settle(
+      lane,
+      entry.id,
+      lane === 'webCredits' && Number.isSafeInteger(reported) && reported >= 0 ? reported : units,
+    );
+  }
+  subjectAcquisitionIdentity(op, page, item, research, archiveName) {
+    const identity = research.company_identity;
+    const archivedName =
+      archiveName &&
+      !op.related_website &&
+      archivedTradingName(page, identity, archiveName, domainKey(item.source_url));
+    const operatorEvidence = [
+      ...(identity.evidence || []),
+      ...(research.facts || []).filter(({ field }) =>
+        ['actual_country', 'address'].includes(field),
+      ),
+    ];
+    return {
+      operation_id: op.id,
+      source_url: item.source_url,
+      source_kind: item.source_kind || 'website',
+      ...(op.discovery_sources?.length ? { discovery_sources: op.discovery_sources } : {}),
+      name: identity.name,
+      website_name: identity.website_name,
+      legal_name: identity.legal_name,
+      aliases: [...new Set([...(identity.aliases || []), archivedName?.value].filter(Boolean))],
+      ...(archivedName ? { archived_name_evidence: archivedName } : {}),
+      registration:
+        op.regional_operator?.registration || verifiedRegistration(identity, research.facts),
+      identity_resolution: operatorEvidenceResolution,
+      operator_evidence: operatorEvidence,
+      operator_statements: verifiedOperatorStatements(page, identity, item.source_url),
+      mode: op.input.review ? 'manual' : 'automatic',
+      job_id: op.input.review?.job_id || item.job_id,
+    };
+  }
+  resolveArchiveWithKnownComparison(acquisition) {
+    if (!this.feishu.probeAcquisitionIdentity) return undefined;
+    const initial = this.feishu.probeAcquisitionIdentity(acquisition);
+    if (initial.status !== 'ambiguous') return initial;
+    const comparisons = initial.comparators.flatMap(({ record_id, name, website }) => {
+      const saved = this.store.companyIdentity(record_id, website, name);
+      if (saved?.status !== 'legal_name_self_reported' || !saved.legal_name) return [];
+      const evidence = (saved.evidence || []).filter(({ snapshot_id, source_url, quote }) => {
+        if (!snapshot_id || !quote || domainKey(source_url) !== domainKey(website)) return false;
+        const capture = this.store.snapshotById(snapshot_id, { verify: true });
+        return (
+          capture?.status === 'ok' &&
+          capture.final_url === source_url &&
+          researchPageText(capture.content || '', (capture.content || '').length).includes(quote)
+        );
+      });
+      return evidence.length
+        ? [
+            {
+              record_id,
+              name,
+              source_url: website,
+              legal_name: saved.legal_name,
+              registration: verifiedRegistration(saved),
+              evidence,
+            },
+          ]
+        : [];
+    });
+    if (!comparisons.length) return initial;
+    acquisition.comparisons = comparisons;
+    return this.feishu.probeAcquisitionIdentity(acquisition);
+  }
+  operationResourceGate(op) {
+    const budget = op.resourceBudget;
+    return budget && createAcquisitionResourceGate(this.store, budget.jobId, budget.limits);
+  }
+  operationDirectReader(op) {
+    const gate = this.operationResourceGate(op);
+    if (!gate) return undefined;
+    return async (url, signal) => {
+      signal?.throwIfAborted();
+      const sequence = (op.direct_sequence || 0) + 1;
+      const id = op.id + ':direct:' + sequence;
+      gate.reserve('directReads', id);
+      op.direct_sequence = sequence;
+      this.store.save(op);
+      try {
+        const response = await this.readPage(url, signal);
+        gate.settle('directReads', id, 1);
+        return response;
+      } catch (error) {
+        if (error?.notDispatched === true || isAcquisitionResourceBudget(error)) {
+          gate.release('directReads', id);
+        } else gate.settle('directReads', id, 1);
+        throw error;
+      }
+    };
+  }
   confirmPaidRequest(op, entry, response) {
     entry.status = 'completed';
     entry.response = response;
@@ -2796,6 +3852,7 @@ export class NativeAcquisition {
         );
     }
     this.store.save(op);
+    this.settlePaidBudget(op, entry, response);
   }
   async reconcilePaidRequests(op, { deferExternal = false } = {}) {
     for (const entry of Object.values(op.paid_requests || {})) {
@@ -2878,48 +3935,77 @@ export class NativeAcquisition {
       bypassExclusion,
       identityVersion,
       review,
+      subjectFlow,
+      prior,
+      focus,
+      changed,
+      extractOnly,
       check = () => {},
     },
   ) {
     check();
-    op.research_usage.input_chars += page.input_stats.inputChars;
-    const prompt = companyResearchRequest(page, researchTarget);
-    const request = {
-      messages: prompt.messages,
-      schema: unified ? websiteAdmissionResearchSchema : companyResearchSchema,
-    };
-    const cacheKey = researchCacheKey({
-      ...request,
-      identity:
-        unified && this.providers.model.cacheIdentity
-          ? {
-              ...this.providers.model.cacheIdentity,
-              admission_version: admissionVersion,
-              evidence_version: acquisitionEvidenceVersion,
-              ...(identityVersion
-                ? { identity_version: identityVersion, subject: acquisitionUrl(item.source_url) }
-                : {}),
-              content_hashes: page.collection_attempts
-                .filter((attempt) => attempt.status === 'ok')
-                .map(({ final_url, content_hash }) => [final_url, content_hash]),
-            }
-          : this.providers.model.cacheIdentity,
-    });
-    if (identityVersion) {
+    const finalize = subjectFlow && prior && !focus;
+    const proof =
+      subjectFlow && createAcquisitionProof(changed ? { ...page, research_pages: changed } : page);
+    const fields = focus && fieldsForGap(focus);
+    const request = finalize
+      ? null
+      : proof
+        ? proof.request(focus ? researchTarget : { product_scope: 'all', country: 'worldwide' }, {
+            focus: fields || undefined,
+          })
+        : {
+            messages: companyResearchRequest(page, researchTarget).messages,
+            schema: unified ? websiteAdmissionResearchSchema : companyResearchSchema,
+          };
+    if (request)
+      op.research_usage.input_chars += subjectFlow
+        ? request.messages[1].content.length
+        : page.input_stats.inputChars;
+    const cacheKey = finalize
+      ? prior.cacheKey
+      : researchCacheKey({
+          ...request,
+          identity:
+            unified && this.providers.model.cacheIdentity
+              ? {
+                  ...this.providers.model.cacheIdentity,
+                  admission_version: admissionVersion,
+                  evidence_version: acquisitionEvidenceVersion,
+                  // This describes the model packet contract, not the job scheduler.
+                  ...(subjectFlow ? { workflow_version: 'subject-evidence-v1' } : {}),
+                  ...(identityVersion
+                    ? {
+                        identity_version: identityVersion,
+                        subject: acquisitionUrl(item.source_url),
+                      }
+                    : {}),
+                  content_hashes: page.collection_attempts
+                    .filter((attempt) => attempt.status === 'ok')
+                    .map(({ final_url, content_hash }) => [final_url, content_hash]),
+                }
+              : this.providers.model.cacheIdentity,
+        });
+    if (identityVersion && !finalize) {
       (op.research_trace ||= []).push({
         stage: 'extraction',
         request_key: cacheKey,
         admission_version: admissionVersion,
         identity_version: identityVersion,
         evidence_version: acquisitionEvidenceVersion,
+        ...(focus ? { focus } : {}),
         subject: acquisitionUrl(item.source_url),
         snapshot_ids: page.collection_attempts
           .filter((attempt) => attempt.status === 'ok')
           .map((attempt) => attempt.snapshot_id),
       });
     }
-    let response, parsed;
-    if (cacheKey && typeof this.store.modelResponse === 'function') {
+    let response = finalize ? prior.response : undefined;
+    let parsed = finalize ? prior.parsed : undefined;
+    let prepared = finalize ? prior.prepared : undefined;
+    let supplemental = prior?.supplemental || [];
+    const hydrate = (result) => (proof ? proof.hydrate(result) : result);
+    if (!finalize && cacheKey && typeof this.store.modelResponse === 'function') {
       try {
         response = this.store.modelResponse(cacheKey);
         if (!response && !item.target_record_id && !bypassExclusion) {
@@ -2927,20 +4013,24 @@ export class NativeAcquisition {
         }
         // Replay through today's evidence and policy checks, never cached
         // eligibility, scores, customer writes or a prior operation result.
-        if (response) parsed = parseCompanyResearch(response, page, researchTarget);
+        if (response) {
+          prepared = hydrate(response);
+          parsed = parseCompanyResearch(prepared, page, researchTarget);
+        }
       } catch {
         // Corrupt/obsolete cache data is not research evidence. A fresh
         // request may replace it; cache failure must not block valid research.
         response = undefined;
+        prepared = undefined;
       }
     }
-    const extractionFromCache = Boolean(parsed);
-    if (identityVersion) op.research_trace.at(-1).reused = extractionFromCache;
-    if (parsed) {
+    const extractionFromCache = finalize ? prior.extractionFromCache : Boolean(parsed);
+    if (identityVersion && !finalize) op.research_trace.at(-1).reused = extractionFromCache;
+    if (extractionFromCache && !finalize) {
       op.research_usage.cache_hits++;
       op.research_usage.input_tokens ??= 0;
       op.research_usage.output_tokens ??= 0;
-    } else {
+    } else if (!finalize) {
       // Count attempts before the network call, including an unknown remote
       // outcome; this is not a claim that the provider charged a given amount.
       const start = () => {
@@ -2965,9 +4055,49 @@ export class NativeAcquisition {
       op.research_response = response;
       this.store.save(op);
       check();
-      parsed = parseCompanyResearch(response, page, researchTarget);
+      prepared = hydrate(response);
+      parsed = parseCompanyResearch(prepared, page, researchTarget);
     }
-    let operatorFacts = [];
+    if (subjectFlow && !finalize) {
+      if (focus) {
+        const current = readResearchJson(prepared);
+        const merged = readResearchJson(prior.prepared);
+        const extra = parsed.facts.filter(({ field }) => fields.includes(field));
+        supplemental = [...supplemental, ...extra];
+        supplemental = [
+          ...new Map(supplemental.map((fact) => [canonicalJson(fact), fact])).values(),
+        ];
+        for (const field of fields)
+          if (merged[field] == null && current[field] != null) merged[field] = current[field];
+        prepared = {
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(merged) } }],
+        };
+        parsed = parseCompanyResearch(prepared, page, researchTarget, undefined, supplemental);
+      }
+      const audit = (op.proof_research ||= []);
+      const proofKey =
+        cacheKey || createHash('sha256').update(canonicalJson(request)).digest('hex');
+      if (!audit.some(({ request_key }) => request_key === proofKey)) {
+        audit.push({
+          request_key: proofKey,
+          focus: focus || null,
+          decision_input: request.messages[1].content,
+          blocks: proof.blocks.map(({ text, ...block }) => block),
+          model_output: readResearchJson(response),
+        });
+      }
+      if (!extractionFromCache && cacheKey) {
+        try {
+          this.store.saveModelResponse(cacheKey, response);
+        } catch {
+          op.research_usage.cache_unavailable = true;
+        }
+      }
+      this.store.save(op);
+    }
+    if (extractOnly)
+      return { response, prepared, parsed, cacheKey, extractionFromCache, supplemental };
+    let operatorFacts = supplemental;
     if (review?.decision) {
       const { decision } = review;
       const { source_url, identity_quote, operating_quote, company_name, product, admission_fact } =
@@ -3011,6 +4141,7 @@ export class NativeAcquisition {
         method: 'manual_review',
       });
       operatorFacts = [
+        ...supplemental,
         ...(!parsed.company_identity.name
           ? [evidence('company_name', company_name, identity_quote)]
           : []),
@@ -3023,8 +4154,9 @@ export class NativeAcquisition {
         evidence('admission_facts', admission_fact, operating_quote),
         { ...evidence('products', product, operating_quote), window_use: 'window_covering' },
       ];
-      parsed = parseCompanyResearch(response, page, researchTarget, undefined, operatorFacts);
+      parsed = parseCompanyResearch(prepared, page, researchTarget, undefined, operatorFacts);
     }
+    applyRegionalOperator(parsed, op.regional_operator);
     if (
       parsed.product_match === 'matched' &&
       parsed.company_identity?.name &&
@@ -3035,7 +4167,7 @@ export class NativeAcquisition {
         ? parsed.eligibility?.status === 'eligible'
         : parsed.eligibility?.status !== 'rejected')
     ) {
-      const sources = activitySources(parsed.facts, item.source_url, page.research_pages);
+      const sources = activitySources(parsed.facts, page.source_url, page.research_pages);
       let verdict = { result: 'uncertain', reason: '官网经营用途缺少可复核的原文', sources: [] };
       if (sources.length) {
         const trace = identityVersion && {
@@ -3070,7 +4202,7 @@ export class NativeAcquisition {
             input,
             {
               name: parsed.company_identity.name,
-              website: item.source_url,
+              website: page.source_url,
               identity_evidence: parsed.company_identity.evidence
                 .slice(0, 6)
                 .map(({ value, quote, source_url }) => ({ value, quote, source_url })),
@@ -3104,6 +4236,7 @@ export class NativeAcquisition {
                   (id) => this.providers.model.research(request, { requestId: id }),
                 );
               }),
+            proof || undefined,
           );
         } catch (error) {
           if (recoverySignal(error)) throw error;
@@ -3111,12 +4244,13 @@ export class NativeAcquisition {
         }
       }
       parsed = parseCompanyResearch(
-        response,
+        prepared,
         page,
         researchTarget,
         verdict.result === 'relevant' ? verdict.sources : [],
         operatorFacts,
       );
+      applyRegionalOperator(parsed, op.regional_operator);
       parsed.activity_verification = {
         result: verdict.result,
         reason: verdict.reason,
@@ -3339,6 +4473,7 @@ export class NativeAcquisition {
     );
   }
   recordAcquisitionSource(op, recordId) {
+    const identityOnly = op.identity_only === true;
     this.feishu.observeAcquisition(
       recordId,
       op.id,
@@ -3350,23 +4485,32 @@ export class NativeAcquisition {
         research_trace: op.research_trace,
         target_market: op.research?.target_market,
         facts: op.research?.facts?.filter((f) =>
-          [
-            'products',
-            'actual_country',
-            'legal_company_name',
-            'company_name',
-            'admission_facts',
-            'service_areas',
-            'exclusive_service_areas',
-            'excluded_service_areas',
-          ].includes(f.field),
+          (identityOnly
+            ? ['legal_company_name', 'company_name']
+            : [
+                'products',
+                'actual_country',
+                'legal_company_name',
+                'company_name',
+                'admission_facts',
+                'service_areas',
+                'exclusive_service_areas',
+                'excluded_service_areas',
+              ]
+          ).includes(f.field),
         ),
-        eligibility: op.research?.eligibility,
-        activity: op.research?.activity_verification,
-        opportunities: op.research?.assessment_opportunities,
+        ...(identityOnly
+          ? { identity_only: true }
+          : {
+              eligibility: op.research?.eligibility,
+              activity: op.research?.activity_verification,
+              opportunities: op.research?.assessment_opportunities,
+            }),
         checked_at: new Date().toISOString(),
       },
-      op.research?.products ? researchFields(op.research, op.evidence || {}, {}, []) : {},
+      !identityOnly && op.research?.products
+        ? researchFields(op.research, op.evidence || {}, {}, [])
+        : {},
     );
   }
   previouslyVerifiedSubject(page, item, op, target) {
@@ -3470,7 +4614,11 @@ export class NativeAcquisition {
       this.output(op, {
         research: op.research,
         outcome: match.record_id ? 'no_new_candidates' : 'review',
-        reason: match.conflict || '经营主体已收录，已保留本次发现来源',
+        reason:
+          match.conflict ||
+          (op.identity_only
+            ? '经营主体已收录，已核对主体并记录发现来源'
+            : '经营主体已收录，已保留本次发现来源'),
         row: {
           source_url,
           result: match.record_id ? 'duplicate' : 'manual_review',

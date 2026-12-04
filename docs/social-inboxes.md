@@ -16,11 +16,21 @@
 
 Meta 通过管理接口核对号码和 WABA 归属、Cloud API 状态以及 `is_on_biz_app`，随后订阅已验证的 WABA。共存开通由有资格的 Solution Partner 或 Tech Provider 使用 Embedded Signup 完成。开通会解除已关联设备，受支持的设备可以重新关联。普通 WhatsApp 同号保留手机 App 可试用 Baileys，官方共存流程适用于 Business App。参考 [Meta 共存接入](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users)、[手机消息事件](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes)和 [WhatsApp App 切换说明](https://faq.whatsapp.com/663543925287107)。
 
-接入范围为一对一对话。媒体消息显示类别和可用说明，原件在手机查看。Baileys 建立连接时读取 WhatsApp 下发的通讯录资料，并接收后续联系人和历史事件。已接入号码可在现有对话中选择「同步更早消息」。页面仅导入 WhatsApp 提供的记录，导入的来信可手动起草。Meta 网页内自由文本依据最近一次通过 API 收到的客户消息计算 24 小时窗口，窗口结束后提示到手机处理。Meta 历史导入和模板发送属于后续范围。[Meta 服务消息](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages)
+接入范围为一对一对话。Baileys 建立连接时读取 WhatsApp 下发的通讯录资料，并接收后续联系人和历史事件。已接入号码可在现有对话中选择「同步更早消息」。页面仅导入 WhatsApp 提供的记录，导入的来信可手动起草。Meta 网页内自由文本依据最近一次通过 API 收到的客户消息计算 24 小时窗口，窗口结束后提示到手机处理。Meta 历史导入和模板发送属于后续范围。[Meta 服务消息](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages)
 
 会话优先显示工作台备注名，其次显示 WhatsApp 提供的通讯录姓名、企业名或公开昵称。缺少姓名资料时显示号码或联系人标识。可在「联系人详情 → 设置备注名」为当前收件号码的这段会话保存名称。备注名会显示在列表和会话标题，项目成员可搜索并编辑。留空保存后恢复默认显示。同一联系人在不同收件号码下的备注名各自保存。
 
 二维码用于等待扫码。WhatsApp 确认号码并建立连接后，收件箱才出现在列表。可在扫码窗口取消尚未完成的连接。管理员可从「渠道设置 → 现有收件箱」断开已接入的号码。系统保留收件箱、项目设置和历史会话，清理本地连接凭据，暂停该号的收发并切回草稿模式。Baileys 在线时会向 WhatsApp 解除关联设备，远端结果无法确认时提示到手机核对。Meta 按号码停用，同一 WABA 下其他号码可继续接收事件。重新扫码或重新授权从原收件箱恢复。
+
+### 号码状态与附件
+
+「收件号码已断开」适用于该收件箱下的全部会话。管理员从「渠道设置 → 现有收件箱」选择原号码的「重新连接」，扫码号在手机 WhatsApp 的「已关联设备」扫码。未绑定项目影响成员协作与 AI 起草，单独绑定项目不会恢复连接。
+
+在「社媒沟通 → WhatsApp」打开一对一会话，点图片或贴纸查看大图，使用播放控件查看视频、收听语音。PDF 可逐页预览，TXT 与 CSV 可查看文本，DOCX、XLSX、PPTX 通过服务器上的 Docling 预览文字和表格（最多 20 万字符，不保留完整排版和插图）。可下载原件。浏览器不支持的编码、其他文件格式或预览失败时使用下载入口。
+
+接收 Baileys 来信、关联设备出站消息和历史记录，以及 Meta 来信和共存回传时，有可用下载资料的普通媒体在后台逐件下载，视频上限 80 MiB，其他文件 50 MiB。一次性消息不保存附件。获取失败可在已连接的号码上点「重新获取」。旧记录如仅有类别和说明，在扫码号码已连接、同一会话还有后续平台消息时，可点「尝试同步原件」请求该消息附近的历史。只有 WhatsApp 再次下发原件资料且文件仍可下载时才能补回。无法补回的原件请在手机核对。
+
+附件与会话一同保存在 OUTREACH_DB_PATH 指定的 SQLite 数据库，备份大小随原件增加。待取回的媒体定位信息加密保存，成功后清除。每次读取、预览和下载都按当前项目权限检查会话及消息归属，网页读取原件不调用 WhatsApp。断开后仍可查看已保存附件，收到撤回事件后删除相应附件。会话分页只返回附件元数据，原件按需读取，音视频支持分段请求。
 
 ### 实号盘点（2026-12-03）
 
@@ -34,9 +44,23 @@ Meta 通过管理接口核对号码和 WABA 归属、Cloud API 状态以及 `is_
 
 在「渠道设置 → WhatsApp 项目」设置项目名称、默认提示词、引用素材和已有的个人登录用户名。管理员管理所有号码和项目，成员可读取并回复获准项目下的会话。号码未绑定时只供管理员处理，绑定后团队随项目权限查看该号对话。变更号码所属项目时，当前会话的访问权限和引用素材随所选项目更新。
 
-在号码「编辑」设置中可继承项目提示词或保存号码自定义提示词。回复只引用项目明确勾选的素材和 FAQ。工作区的模型沿用「API 连接」中的现有模型配置。
+在「渠道设置 → 收件箱管理 → 编辑」按号码设置回复语气和引用素材。既有号码默认沿用项目配置，也可以分别自定义。自定义素材为空时该号码没有可引用资料。同一份素材或 FAQ 可以供不同号码使用，原件仍在素材库维护。回复模型沿用「API 连接」中的现有配置。需要配置模型时，由管理员在模型服务商的控制台创建 API 密钥，在本项目的「API 连接」保存。
 
-号码默认生成草稿。每段 WhatsApp 会话的输入区提供「AI 起草」。号码未绑定项目时，可从入口前往渠道设置。已绑定项目的会话可查看引用来源、采用草稿编辑后发送或重新起草。常规问题必须有项目证据并通过独立复核，且号码已明确开启自动回复，才可发出。混合问题整体评估，优惠、特殊要求、素材未覆盖或矛盾进入「待人工确认」。开启自动回复后处理新来信。切回草稿可以取消待发的自动回复。
+保存后，可在渠道设置的号码旁打开「试聊」，按该号码已保存的资料和语气预览答复、引用或转人工结果。试聊调用工作区模型和发送前复核，不创建客户会话、不发送消息。接口或模型故障时可修正配置后重试。
+
+点击 WhatsApp 会话输入区的「AI 起草」，通过复核的文案直接填入回复框，可编辑并查看下方的起草依据。空白和单行回复框高 65 px，较长的内容可展开或滚动查看。回复框采用无焦点高亮样式。系统优先匹配号码已选的 FAQ，再用已选、已审核的素材补足所缺信息。资料无法覆盖整条来信时，输入区显示原因。号码未绑定项目时，可前往渠道设置。
+
+号码默认使用草稿模式。常规问题必须有该号码的资料支持并通过独立复核，才可由已启用的试点号码自动发送。混合问题整体评估。优惠、单独报价、特殊要求、资料未覆盖或互相矛盾时，系统发送转人工提示，并保留原问题待客服处理。管理员可在号码设置中自定义转人工文案，留空使用中文或英文默认提示。若当前通道状态不允许发送通知，对话仍进入人工处理。
+
+项目成员在原会话查看「已转人工，自动回复已暂停」，直接使用正常回复框。暂停跟随这段对话，在新来信和人工回复后保留。回复待处理来信并确认发送结果后，可在原会话点击「恢复自动回复」，仅恢复后续来信。切回号码草稿模式可以取消待发自动消息。
+
+### 单号码试点
+
+管理员可以在已连接的 Meta Cloud API 号码的编辑窗口执行「检查 Meta Business Agent 资格」。它以该号码已保存的系统用户授权请求官方资格接口。授权不足、查询失败和 Meta 明确判定不符合资格分别显示。若还没有 Cloud API 授权，在 WhatsApp Manager 取得 Messaging account/WABA ID 和 Phone Number ID，在 Meta Business Suite 的「系统用户」中给所用 App 和 WhatsApp 资产授权后生成令牌，再从本项目的 Meta Cloud API 表单保存。参见 [Agent Eligibility](https://developers.facebook.com/documentation/meta-business-agent/reference/onboard/agent-eligibility) 和 [官方设置指南](https://developers.facebook.com/documentation/meta-business-agent/get-started)。
+
+本地已实现的 FAQ 回复和人工接管沿用项目模型与现有收发通道。Meta 托管 Agent 的上线还需实号资格、所需条款及消息路由确认。[Meta Conversation Routing](https://developers.facebook.com/documentation/meta-business-agent/conversation-routing/)
+
+指定试点后，在运行环境将 `WHATSAPP_FAQ_PILOT_NUMBER_ID` 设为该号码的收件箱 ID，再由管理员在对应号码设置中选择「自动回复常规问题」。环境值留空时所有号码均按草稿模式工作。配置单个 ID 后，其他号码仍只能使用草稿。资格查询不变更 Meta 路由。
 
 发送前检查新来信、同事回复、手机回复、项目素材和同步状态。Baileys 未完成挂起消息同步、Meta 共存号码近 24 小时未观察到手机回复回调、回调明显延迟或发送结果不明时，草稿交给人工核对。收到手机或关联设备的回复后更新会话并撤掉仍待发送的自动回复。平台收发是异步的，同一秒内收到且无法关联的未引用手机回复交给人工确认。未收到的设备事件无法用于比对，Meta 与关联设备也没有跨设备原子发送接口。需要在手机端处理的时段可以切回草稿。发送结果不明时，可等平台回执，或核对手机和页面记录后解除待确认。
 
@@ -63,4 +87,4 @@ Baileys 的运行设计参考 GoodJob `whatsapp-plugin/src/server/providers` 的
 
 ## 验收
 
-运行 `npm run build`，然后执行 `node --test tests/social-communication.test.mjs tests/whatsapp-inbox.test.mjs tests/whatsapp-browser.test.mjs`。浏览器验收使用实际应用前端和 API，测试夹具在独立 SQLite 和本机 Basic Auth 网关运行。测试身份为 `owner / owner-test`、`helper / helper-test`、`outside / outside-test`，素材由测试写入，扫码、WebSocket、Meta Webhook、平台手机记录和模型均使用替身。故障用例包含过时回调、手机先回和发送响应超时。测试素材、账号与替身位于 `tests/`。
+运行 `npm run build`，然后执行 `node --test tests/social-communication.test.mjs tests/whatsapp-inbox.test.mjs tests/whatsapp-browser.test.mjs`。浏览器验收使用实际应用前端和 API，测试夹具在独立 SQLite 和本机 Basic Auth 网关运行。测试身份为 `owner / owner-test`、`helper / helper-test`、`outside / outside-test`，素材由测试写入，扫码、WebSocket、Meta Webhook、平台手机记录和模型均使用替身。故障用例包含过时回调、手机先回和发送响应超时。附件验收使用 tests/fixtures 中的 material-spec.webp、material-spec-demo.mp4 和 quote-table.pdf，核对两段附件会话与纯文字对照。收件箱测试模拟旧消息重放和首次下载缺少原件，补齐后重试，核对未重复入库、断开后读取、撤回失效与跨会话拒绝。测试素材、账号与替身位于 `tests/`。

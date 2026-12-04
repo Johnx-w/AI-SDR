@@ -1,16 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { countryFilters, acquisitionMarkets, countryFor } from '../src/domain/country-catalog.ts';
+import {
+  countryFilters,
+  acquisitionMarkets,
+  acquisitionContinents,
+  countryFor,
+} from '../src/domain/country-catalog.ts';
 import { validateTarget } from '../server/search-target.mjs';
 import { searchPlan } from '../server/search-plan.mjs';
 import { countryMatches } from '../server/relevance.mjs';
 import { LeadLibrary } from '../server/lead-library.mjs';
-test('指定的 25 国单选目录使用中英文名、代码和 GDP 排序，城市别名只定位其所属国家', () => {
+test('全球任务和客户库共用完整目录，保留旧市场值和城市别名', () => {
   assert.equal(countryFilters[0].label, '全部国家');
-  assert.deepEqual(
-    acquisitionMarkets.slice(0, 3).map((c) => countryFor(c.value).code),
-    ['US', 'DE', 'JP'],
-  );
+  assert.equal(acquisitionMarkets[0].value, 'United States');
   const codes = 'US AU CA GB SG MY NZ TH VN AE ZA GH PH PL NL DE IT BE BR CL AR CO MX KR JP'.split(
     ' ',
   );
@@ -22,10 +24,9 @@ test('指定的 25 国单选目录使用中英文名、代码和 GDP 排序，�
       c.name,
     ]);
   }
-  assert.deepEqual(
-    acquisitionMarkets.map((item) => countryFor(item.value).code).sort(),
-    codes.sort(),
-  );
+  assert.equal(new Set(acquisitionMarkets.map((item) => countryFor(item.value).code)).size, 250);
+  assert.equal(acquisitionMarkets.length, 250);
+  assert.equal(countryFilters.at(-1).label, '待确定');
   assert.deepEqual(
     countryFilters.slice(1, -1).map((item) => item.label),
     acquisitionMarkets.map((item) => item.label),
@@ -43,12 +44,25 @@ test('指定的 25 国单选目录使用中英文名、代码和 GDP 排序，�
       (q) => q.country === uae.value && !q.query.includes('Dubai'),
     ),
   );
+  assert.deepEqual(validateTarget({ country: 'France', product_scope: 'all' }).market_countries, [
+    'France',
+  ]);
+  assert.deepEqual(
+    validateTarget({
+      country: 'Canada',
+      market_countries: ['Canada', 'Japan'],
+      product_scope: 'all',
+    }).market_countries,
+    ['Canada', 'Japan'],
+  );
   for (const scope of [
     { country: 'Europe' },
-    { country: 'France' },
     { country: 'Dubai' },
     { country: 'United States', region: 'Texas' },
-    { country: 'Canada', market_countries: ['Canada', 'Japan'] },
+    { country: 'Canada', market_countries: [] },
+    { country: 'Canada', market_countries: ['Canada', 'Canada'] },
+    { country: 'Canada', market_countries: ['Japan', 'Canada'] },
+    { country: 'Canada', market_countries: ['Canada', 'Atlantis'] },
     { country: 'Canada', target_markets: ['Japan'] },
   ]) {
     assert.throws(() => validateTarget({ ...scope, product_scope: 'all' }), { status: 400 });
@@ -56,6 +70,24 @@ test('指定的 25 国单选目录使用中英文名、代码和 GDP 排序，�
   }
   assert.equal(countryMatches('Turkey', ['Türkiye']), 'matched');
   assert.equal(countryMatches('Europe', ['France']), 'unknown');
+});
+
+test('大洲组正好覆盖全球目录，南美洲和北美洲成员可跨组增减', () => {
+  const grouped = acquisitionContinents.flatMap(({ countries }) => countries).sort();
+  assert.deepEqual(grouped, acquisitionMarkets.map(({ value }) => value).sort());
+  const southAmerica = acquisitionContinents.find(({ label }) => label === '南美洲').countries;
+  assert.deepEqual(
+    southAmerica.map((value) => countryFor(value).code).sort(),
+    'AR BO BR BV CL CO EC FK GF GS GY PE PY SR UY VE'.split(' '),
+  );
+  const northAmerica = acquisitionContinents.find(({ label }) => label === '北美洲').countries;
+  assert.ok(northAmerica.includes('Mexico'));
+  const selected = southAmerica.filter((country) => country !== 'Brazil').concat('Mexico');
+  assert.deepEqual(
+    validateTarget({ country: selected[0], market_countries: selected, product_scope: 'all' })
+      .market_countries,
+    selected,
+  );
 });
 test('国家、双语州名及待核实在分页和导出时使用相同筛选', () => {
   const library = new LeadLibrary({
@@ -88,7 +120,7 @@ test('国家、双语州名及待核实在分页和导出时使用相同筛选',
     );
     assert.equal(page.filteredTotal, 10);
     assert.equal(page.leads.length, 2);
-    assert.equal(library.page(query, (x) => x, { exportDetails: true }).leads.length, 10);
+    assert.equal(library.exportIds(query, (x) => x).length, 10);
     assert.ok(
       page.facets.regions.indexOf('阿拉巴马州.Alabama') <
         page.facets.regions.indexOf('加利福尼亚州.California'),
@@ -132,7 +164,10 @@ test('旧州名缓存重新归类后可按新译名筛选及导出，同时可�
     const query = new URLSearchParams({ market: '美国', region: '阿拉巴马州.Alabama' });
     const page = library.page(query, (x) => x);
     assert.equal(page.filteredTotal, 1);
-    assert.equal(library.page(query, (x) => x, { exportDetails: true }).leads.length, 1);
+    assert.deepEqual(
+      library.exportIds(query, (x) => x),
+      ['old-alabama'],
+    );
     assert.match(page.facets.regionKeywords['阿拉巴马州.Alabama'], /亚拉巴马州/);
   } finally {
     library.close();

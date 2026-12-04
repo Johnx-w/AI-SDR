@@ -3,6 +3,9 @@ export const developmentStatuses = ['待开发', '已联系', '已回复', '跟�
 
 export const marketLabel = (value?: string | null) => countryFor(value)?.zh || '待核实';
 
+export const customerCountryLabel = (lead: { customerCountry?: string | null; market: string }) =>
+  countryFor(lead.customerCountry ?? lead.market)?.zh || '待确定';
+
 export const leadProductCategoryLabels = {
   plantation: 'Plantation Shutters（透气窗）',
   venetian: 'Venetian Blinds（百叶窗）',
@@ -42,3 +45,17 @@ export function leadProductCategories(value: string): string[] {
     ),
   ];
 }
+export const leadTypeNames: Record<string, string> = {
+  supplier: '专业供应商',
+  importer: '进口商',
+  trader: '贸易商',
+  brand: '品牌商',
+  installer: '安装服务商',
+  distributor: '批发／经销商',
+  wholesaler: '批发商',
+  retailer: '零售商',
+  contractor: '工程承包商',
+  manufacturer: '制造商',
+  service_provider: '服务商',
+  unknown: '待核实',
+};

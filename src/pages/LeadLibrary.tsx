@@ -17,6 +17,7 @@ import { CompanyLogo } from '../components/CompanyLogo';
 import { ContactDirectoryPanel } from '../components/ContactDirectoryPanel';
 import { ContactActionMenu } from '../components/ContactActionMenu';
 import { ContactTransfer } from '../components/ContactTransfer';
+import { CustomerExport } from '../components/CustomerExport';
 import { CustomerProfile } from '../components/CustomerProfile';
 import { CustomerRawFields } from '../components/CustomerRawFields';
 import { SupplementPanel } from '../components/SupplementPanel';
@@ -24,11 +25,11 @@ import type { SupplementContext } from '../services/leadSupplements';
 import { CustomerBusinessSummary } from '../components/CustomerBusinessSummary';
 import { leadLibrary as defaultLibrary, startLeadLibraryPolling } from '../services/leadLibrary';
 import type { Prospect } from '../services/leadLibrary';
-import { exportCsv } from '../services/csv';
 import {
+  customerCountryLabel,
   developmentStatuses,
   leadProductCategoryLabels,
-  marketLabel,
+  leadTypeNames,
 } from '../domain/lead-library-filters';
 import './LeadLibrary.css';
 import '../components/acquisition-sources.css';
@@ -37,20 +38,8 @@ const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sourc
 const SourceEvidence = localDemo
   ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceEvidence })))
   : null;
-const typeNames: Record<string, string> = {
-  supplier: '专业供应商',
-  importer: '进口商',
-  trader: '贸易商',
-  brand: '品牌商',
-  installer: '安装服务商',
-  distributor: '批发／经销商',
-  wholesaler: '批发商',
-  retailer: '零售商',
-  contractor: '工程承包商',
-  manufacturer: '制造商',
-  service_provider: '服务商',
-  unknown: '待核实',
-};
+const assignedCountryOptions = [{ label: '全部所属国家', value: '' }, ...countryFilters.slice(1)];
+
 function countryFlag(market: string) {
   const code = countryFor(market)?.code;
   return code
@@ -80,8 +69,7 @@ export function LeadLibrary({
   const [deleteTarget, setDeleteTarget] = useState<Prospect | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
-  const [exporting, setExporting] = useState(false);
-  const [transfer, setTransfer] = useState<'export' | 'import'>();
+  const [transfer, setTransfer] = useState<'csv' | 'ai' | 'history' | 'import'>();
   const [contactSelection, setContactSelection] = useState<string[]>([]);
   const [query, setQuery] = useState(params.get('q') || '');
   const [market, setMarket] = useState('');
@@ -227,53 +215,16 @@ export function LeadLibrary({
       setDeleting(false);
     }
   };
-  const download = async () => {
-    setExporting(true);
-    try {
-      const exported = await leadLibrary.exportDetails(listKey);
-      if (exported.length !== filteredTotal)
-        throw new Error('客户列表已发生变化，请刷新后重新导出');
-      exportCsv(
-        exported.map((l) => ({
-          公司名称: l.name,
-          官网名称: l.companyIdentity?.website_name || '',
-          公司别名: l.companyIdentity?.aliases.join('、') || '',
-          国家: marketLabel(l.market),
-          类型: typeNames[l.type] || l.type,
-          产品: l.product,
-          客户评级: l.grade,
-          评级依据: l.ratingReason || '',
-          开发状态: l.status,
-          企业经营产品: l.product,
-          主营产品概况: l.mainProductPreference || '',
-          公开采购需求: l.demandProducts || '',
-          主要供货机会: l.supplyOpportunity || '',
-          待确认事项: l.pendingQuestions || '',
-          客户行业画像: l.industryProfile || '',
-          邮箱: l.email,
-          电话: l.phone,
-          企业官网: l.website,
-          来源链接: l.source,
-        })),
-        '飞书真实客户.csv',
-      );
-      notify(`已导出 ${exported.length} 条真实客户`);
-    } catch (e) {
-      notify((e as Error).message);
-    } finally {
-      if (mounted.current) setExporting(false);
-    }
-  };
   return (
     <>
       <PageHeading eyebrow="CUSTOMER LIBRARY" title="客户库">
         <div className="library-transfer-actions">
           <ContactActionMenu
-            label={exporting ? '正在导出' : '导出客户'}
-            disabled={exporting}
+            label="导出客户"
             actions={[
-              { label: '导出客户 CSV', run: download, disabled: !filteredTotal },
-              { label: '导出给 AI', run: () => setTransfer('export') },
+              { label: '导出客户 CSV', run: () => setTransfer('csv') },
+              { label: '导出给 AI', run: () => setTransfer('ai') },
+              { label: '导出记录', run: () => setTransfer('history') },
             ]}
           />
           <button
@@ -349,8 +300,9 @@ export function LeadLibrary({
         <div className="library-filters">
           <SearchableLocation
             id="library-country"
-            label="国家筛选"
-            options={countryFilters}
+            label="客户所属国家筛选"
+            selectedPrefix="所属"
+            options={assignedCountryOptions}
             value={market}
             onChange={(value) => {
               setMarket(value);
@@ -462,10 +414,6 @@ export function LeadLibrary({
                         type="checkbox"
                         aria-label="选择本页客户"
                         checked={rows.every(({ id }) => contactSelection.includes(id))}
-                        disabled={
-                          !rows.every(({ id }) => contactSelection.includes(id)) &&
-                          new Set([...contactSelection, ...rows.map(({ id }) => id)]).size > 100
-                        }
                         onChange={(event) =>
                           setContactSelection(
                             event.target.checked
@@ -503,9 +451,6 @@ export function LeadLibrary({
                           type="checkbox"
                           aria-label={`选择 ${l.name}`}
                           checked={contactSelection.includes(l.id)}
-                          disabled={
-                            contactSelection.length >= 100 && !contactSelection.includes(l.id)
-                          }
                           onClick={(event) => event.stopPropagation()}
                           onChange={(event) =>
                             setContactSelection((current) =>
@@ -525,11 +470,11 @@ export function LeadLibrary({
                     </td>
                     <td>
                       <span>
-                        {countryFlag(l.market)} {marketLabel(l.market)}
+                        {countryFlag(l.customerCountry ?? l.market)} {customerCountryLabel(l)}
                         {l.regionLabel && l.regionLabel !== '待核实' ? ' · ' + l.regionLabel : ''}
                       </span>
                       <span className="subtext">
-                        {typeNames[l.type] || l.type}
+                        {leadTypeNames[l.type] || l.type}
                         {l.city ? ' · ' + l.city : ''}
                       </span>
                     </td>
@@ -697,7 +642,7 @@ export function LeadLibrary({
                       <CustomerProfile
                         key={viewed.id}
                         lead={viewed}
-                        typeLabel={typeNames[viewed.type] || viewed.type}
+                        typeLabel={leadTypeNames[viewed.type] || viewed.type}
                         onSupplement={setSupplement}
                         onRetryTrade={() => leadLibrary.retryTradeRecords(viewed.id)}
                         detailLoading={!viewed.contactResponsibilitiesLoaded && !detailError}
@@ -722,11 +667,15 @@ export function LeadLibrary({
           </div>
         </Modal>
       )}
-      {transfer && (
-        <ContactTransfer
+      {transfer === 'import' && <ContactTransfer onClose={() => setTransfer(undefined)} />}
+      {transfer && transfer !== 'import' && (
+        <CustomerExport
           mode={transfer}
-          country={market}
           selected={contactSelection}
+          filters={listKey}
+          filtered={remote?.filteredTotal}
+          total={remote?.total}
+          scope={remote?.scope}
           onClose={() => setTransfer(undefined)}
         />
       )}

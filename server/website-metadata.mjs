@@ -418,6 +418,8 @@ const aboutPage = /\/about(?:[-_]us)?(?:\.html?)?\/?$/i;
 const productDetail = /\/motorized-shad(?:es|ing)(?:\.html?)?\/?$/i;
 const productIndex =
   /\/(?:products?|collections?|shop|services?|blinds(?:-range)?|shutters|curtains|awnings)\/?$/i;
+const catalogDetailPath = /\/(?:products?|collections?)\/[^/]/i;
+const serviceDetailPath = /\/services?\/[^/]/i;
 const contactPath =
   /(?:^|[\s/_-])(?:contacts?(?:us|o)?|kontakt|contatti|contacto|showrooms?|locations?|stores?|branches|stockists?)(?=$|[\s/_.-])/i;
 
@@ -456,9 +458,47 @@ function productIndexPath(path) {
   return path.replace(/\/page\/\d+\/?$/i, '');
 }
 
-export function websiteRegionPath(url) {
+export function websiteOperatingPagePriority(url, matchedPages) {
   const path = websiteScope(url)?.path || '';
-  return path.match(/^\/(?:americas|emea|apac)\/[a-z]{2}(?:-[a-z]{2})?(?=\/|$)/i)?.[0];
+  if (/\/(?:news|blog|local)\//i.test(path)) return -2;
+  if (
+    matchedPages?.has(url) ||
+    productDetail.test(path) ||
+    productIndex.test(productIndexPath(path)) ||
+    catalogDetailPath.test(path) ||
+    serviceDetailPath.test(path) ||
+    /manufactur|\/cat\/|product-range/i.test(path)
+  )
+    return 2;
+  return /about/i.test(path) ? 1 : 0;
+}
+
+export function websiteEvidencePagePriority(url, gap, matchedPages) {
+  const path = websiteScope(url)?.path || '';
+  if (/\/(?:news|blog|local|author)\//i.test(path)) return -1;
+  const identityPage =
+    imprint.test(path) ||
+    legalPage.test(path) ||
+    /\/(?:company|legal|registered-office|warranty|guarantee)(?:[\/_-]|\.|$)/i.test(path);
+  const locationPage = locationsPage.test(path) || contactPath.test(path);
+  if (['missing_company_identity', 'missing_archive_identity'].includes(gap))
+    return identityPage ? 5 : aboutPage.test(path) ? 4 : locationPage ? 2 : 0;
+  if (gap === 'missing_market_evidence')
+    return locationPage ? 5 : identityPage || aboutPage.test(path) ? 3 : 0;
+  const operating = websiteOperatingPagePriority(url, matchedPages);
+  return gap === 'missing_page_body' && (identityPage || locationPage)
+    ? Math.max(1, operating)
+    : operating;
+}
+
+export function websiteRegionPath(url, includeLanguageRegion = false) {
+  const path = websiteScope(url)?.path || '';
+  const region = path.match(
+    /^\/(?:(?:americas|emea|apac)\/[a-z]{2}(?:-[a-z]{2})?|(?:us|uk|gb)\/[a-z]{2})(?=\/|$)/i,
+  )?.[0];
+  if (region || !includeLanguageRegion) return region;
+  const locale = /^\/[a-z]{2}-([a-z]{2})(?=\/|$)/i.exec(path);
+  return locale && countryFor(locale[1]) ? locale[0] : undefined;
 }
 
 export function websitePagePriority(url, includeProducts = false, matchedPages, regionPath) {
@@ -489,7 +529,15 @@ export function websitePagePriority(url, includeProducts = false, matchedPages, 
 export function planWebsitePages(
   sourceUrl,
   content = '',
-  { includeProducts = false, target, matchedPages, regionPath } = {},
+  {
+    includeProducts = false,
+    includeServiceDetails = false,
+    includeLanguageRegion = false,
+    target,
+    matchedPages,
+    regionPath,
+    allEvidenceRoles = false,
+  } = {},
 ) {
   const base = websiteScope(sourceUrl);
   if (!base) return [];
@@ -504,7 +552,7 @@ export function planWebsitePages(
   for (const m of links) {
     const raw = m[1] || m[4];
     const next = websiteScope(raw, base.url);
-    const linkedRegion = regionPath && websiteRegionPath(next?.url);
+    const linkedRegion = regionPath && websiteRegionPath(next?.url, includeLanguageRegion);
     if (linkedRegion && linkedRegion !== regionPath) continue;
     const label = (m[2] || m[3] || '')
       .replace(/<[^>]*>/g, ' ')
@@ -513,7 +561,8 @@ export function planWebsitePages(
     const matchedProduct =
       includeProducts &&
       next?.domain === base.domain &&
-      /\/(?:products?|collections?)\/[^/]/i.test(next.path) &&
+      (catalogDetailPath.test(next.path) ||
+        (includeServiceDetails && serviceDetailPath.test(next.path))) &&
       label.length <= 100 &&
       (target?.product_scope === 'specific'
         ? productsRelevant([label], target) === 'matched'
@@ -541,8 +590,10 @@ export function planWebsitePages(
       if (matchedProduct) matchedPages?.add(next.url);
     }
   }
-  const first = [...new Set(urls)].slice(0, base.path === '/' ? 1 : 2);
-  const extra = [...new Set(urls)]
+  const unique = [...new Set(urls)];
+  if (allEvidenceRoles) return unique;
+  const first = unique.slice(0, base.path === '/' ? 1 : 2);
+  const extra = unique
     .filter((u) => !first.includes(u))
     .sort(
       (a, b) =>

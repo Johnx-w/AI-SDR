@@ -1,27 +1,39 @@
 import { lookup } from 'node:dns/promises';
 import { Agent, request } from 'node:https';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 import { websiteProxyUrl } from './website-proxy.mjs';
 
 export const WEBSITE_USER_AGENT = 'Mozilla/5.0';
 
+// IANA IPv4 special-purpose prefixes that are unsafe as website destinations.
+// Match the assigned CIDRs, including documentation ranges, before pinning DNS.
+const nonPublicIPv4 = new BlockList();
+for (const [address, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+])
+  nonPublicIPv4.addSubnet(address, prefix, 'ipv4');
+
 export function publicAddress(address) {
-  if (isIP(address) === 6)
+  const family = isIP(address);
+  if (family === 6)
     return /^[23][0-9a-f]{3}:/i.test(address) && !/^2001:(?:0:|db8:|10:|20:)/i.test(address);
-  if (isIP(address) !== 4) return false;
-  const [a, b] = address.split('.').map(Number);
-  return !(
-    [0, 10, 127].includes(a) ||
-    a >= 224 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && [0, 168].includes(b)) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 198 && [18, 19, 51].includes(b)) ||
-    (a === 203 && b === 0)
-  );
+  return family === 4 && !nonPublicIPv4.check(address, 'ipv4');
 }
 export function websiteUrl(value, base) {
   try {

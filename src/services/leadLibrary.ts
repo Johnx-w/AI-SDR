@@ -38,8 +38,10 @@ export interface Prospect {
     notes?: string[];
     evidence: { field: string; value: string; quote: string; source_url: string }[];
   } | null;
+  registration?: { jurisdiction: string; number: string; source_url: string; legal_name?: string };
   domain: string;
   market: string;
+  customerCountry?: string;
   type: string;
   product: string;
   match: string;
@@ -64,6 +66,7 @@ export interface Prospect {
   social?: { platform: string; url: string; quote: string; source_url: string }[];
   locationEvidence?: {
     name?: string;
+    country?: string;
     street?: string;
     city?: string;
     region?: string;
@@ -105,6 +108,7 @@ export type LeadSummary = Pick<
   | 'name'
   | 'domain'
   | 'market'
+  | 'customerCountry'
   | 'type'
   | 'product'
   | 'score'
@@ -505,17 +509,6 @@ export class LeadLibraryClient {
     }
     this.detailRequests.delete(id);
     this.emit();
-  }
-  async exportDetails(key = ''): Promise<Prospect[]> {
-    const scope = this.snapshot?.scope;
-    const epoch = this.epoch;
-    const data = await this.request<LeadList & { leads: Prospect[] }>(
-      '/api/v1/leads/real' + (key ? '?' + key : ''),
-    );
-    if (epoch !== this.epoch || (scope && data.scope !== scope))
-      throw new Error('客户连接已变更，请刷新列表后重新导出');
-    if (!Array.isArray(data.leads)) throw new Error('客户导出数据不完整，请重试');
-    return data.leads;
   }
 }
 

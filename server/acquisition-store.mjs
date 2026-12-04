@@ -65,6 +65,8 @@ function quotedSnapshotIds(operation) {
     operation.research,
     operation.output?.research,
     operation.acquisition,
+    operation.related_website,
+    operation.regional_operator,
     operation.assessment,
     operation.evidence,
   ])
@@ -113,6 +115,11 @@ export class AcquisitionStore {
       model_attempts INTEGER NOT NULL DEFAULT 0, request_key TEXT, operation_id TEXT,
       PRIMARY KEY(scope,conditions_key,domain)
     )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS acquisition_resource_reservations (
+      scope TEXT NOT NULL, job_id TEXT NOT NULL, lane TEXT NOT NULL, request_id TEXT NOT NULL,
+      reserved INTEGER NOT NULL, actual INTEGER,
+      PRIMARY KEY(scope,job_id,lane,request_id)
+    ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS acquisition_page_snapshots (
       scope TEXT NOT NULL, id TEXT NOT NULL, requested_url TEXT NOT NULL,
       acquired_at TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL,
@@ -132,6 +139,60 @@ export class AcquisitionStore {
       CREATE TABLE IF NOT EXISTS acquisition_identity_hold (
         scope TEXT PRIMARY KEY, snapshot_id TEXT NOT NULL, detected_at TEXT NOT NULL
       )`);
+  }
+  reserveResource(jobId, lane, requestId, units, ceiling) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const keys = [this.scope, jobId, lane];
+      const previous = this.db
+        .prepare(
+          'SELECT reserved FROM acquisition_resource_reservations WHERE scope=? AND job_id=? AND lane=? AND request_id=?',
+        )
+        .get(...keys, requestId);
+      if (previous && previous.reserved !== units)
+        throw new Error('同一请求的资源预约额度不能变化');
+      const allowed =
+        previous ||
+        this.db
+          .prepare(
+            'SELECT COALESCE(SUM(COALESCE(actual,reserved)),0) AS total FROM acquisition_resource_reservations WHERE scope=? AND job_id=? AND lane=?',
+          )
+          .get(...keys).total <=
+          ceiling - units;
+      if (allowed && !previous)
+        this.db
+          .prepare('INSERT INTO acquisition_resource_reservations VALUES(?,?,?,?,?,NULL)')
+          .run(...keys, requestId, units);
+      this.db.exec('COMMIT');
+      return Boolean(allowed);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  settleResource(jobId, lane, requestId, units) {
+    this.db
+      .prepare(
+        'UPDATE acquisition_resource_reservations SET actual=? WHERE scope=? AND job_id=? AND lane=? AND request_id=? AND actual IS NULL',
+      )
+      .run(units, this.scope, jobId, lane, requestId);
+  }
+  releaseResource(jobId, lane, requestId) {
+    this.db
+      .prepare(
+        'DELETE FROM acquisition_resource_reservations WHERE scope=? AND job_id=? AND lane=? AND request_id=? AND actual IS NULL',
+      )
+      .run(this.scope, jobId, lane, requestId);
+  }
+  resourceUsage(jobId) {
+    return Object.fromEntries(
+      this.db
+        .prepare(
+          'SELECT lane,SUM(COALESCE(actual,reserved)) AS total FROM acquisition_resource_reservations WHERE scope=? AND job_id=? GROUP BY lane',
+        )
+        .all(this.scope, jobId)
+        .map(({ lane, total }) => [lane, total]),
+    );
   }
   assertAutomaticIdentityIntegrity() {
     if (this.db.prepare('SELECT 1 FROM acquisition_identity_hold WHERE scope=?').get(this.scope))
@@ -174,6 +235,24 @@ export class AcquisitionStore {
     const latest = rows.map((row) => this.verifiedPageSnapshot(row)).filter(Boolean);
     const directIndex = latest.findIndex(({ method }) => method === 'node');
     return directIndex < 0 ? latest.slice(0, 1) : latest.slice(0, directIndex + 1).reverse();
+  }
+  retainedAuthorityPageUrls(sourceUrl, { now = Date.now() } = {}) {
+    const origin = new URL(sourceUrl).origin;
+    return this.db
+      .prepare(
+        `SELECT requested_url,max(acquired_at) AS newest FROM acquisition_page_snapshots
+        WHERE scope=? AND requested_url>=? AND requested_url<? AND status='ok'
+          AND acquired_at BETWEEN ? AND ?
+        GROUP BY requested_url ORDER BY newest DESC,requested_url LIMIT 32`,
+      )
+      .all(
+        this.scope,
+        origin + '/',
+        origin + '0',
+        new Date(now - PAGE_SNAPSHOT_TTL_MS).toISOString(),
+        new Date(now).toISOString(),
+      )
+      .map(({ requested_url }) => requested_url);
   }
   savePageSnapshot(snapshot, { operationId } = {}) {
     let data = JSON.stringify(snapshot);

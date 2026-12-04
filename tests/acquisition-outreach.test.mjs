@@ -1050,6 +1050,32 @@ test('无邮箱客户本轮跳过，补齐及同轮更新不恢复，新轮可�
   }
 });
 
+test('本轮目标之外的客户继续入库且跳过自动首发，目标之内及国家待确定沿用首发规则', async () => {
+  const h = harness();
+  try {
+    const job = h.create({ market_countries: ['Australia', 'Chile'] });
+    const inside = { ...buyer('inside-market'), market: '智利' };
+    const outside = { ...buyer('outside-market'), market: '巴西' };
+    const unknown = { ...buyer('unknown-market'), market: '待确定' };
+    for (const lead of [inside, outside, unknown]) await h.capture(job.id, lead);
+    const stored = h.jobs.get(job.id);
+    assert.equal(stored.inserted, 3);
+    assert.deepEqual(
+      stored.rows.map((row) => row.actual_country),
+      ['Chile', 'Brazil', undefined],
+    );
+    assert.deepEqual(acquisitionOutreachSources(h.jobs, h.plans)[0].customerIds, [
+      inside.id,
+      unknown.id,
+    ]);
+    await h.pump();
+    await h.pump();
+    assert.deepEqual(h.state.sent.map((mail) => mail.to).sort(), [inside.email, unknown.email]);
+  } finally {
+    await h.close();
+  }
+});
+
 for (const missing of ['邮箱启用', '产品审核', '邮箱产品授权', '邮箱连接', '固定签名'])
   test(`一次性获客结束后补齐${missing}配置，自动继续首发且不重复发送`, async () => {
     const h = harness();
