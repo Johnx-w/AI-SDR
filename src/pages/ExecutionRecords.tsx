@@ -393,10 +393,15 @@ function ExecutionRecordRow({
   busy: boolean;
   control: (action: 'stop' | 'resume' | 'pause' | 'delete') => void;
 }) {
-  const { country, region, products, product, environment_preference } = job.input;
+  const { country, market_countries, region, products, product, environment_preference } =
+    job.input;
   const createdAt = new Date(job.createdAt);
   const market =
-    country === WORLDWIDE_COUNTRY ? WORLDWIDE_LABEL : countryFor(country)?.zh || country;
+    market_countries && market_countries.length > 1
+      ? `${market_countries.length} 个国家或地区`
+      : country === WORLDWIDE_COUNTRY
+        ? WORLDWIDE_LABEL
+        : countryFor(country)?.zh || country;
   const label = isAllProductScope(job.input)
     ? ALL_PRODUCTS_LABEL
     : products?.map(({ label }) => label).join('、') || product;

@@ -91,6 +91,11 @@ test('T7 保留执行状态与研究候选口径，历史词只收完成搜索',
     keywordRow({ ...terms, searchStats: [{ query: 'pending', status: 'failed' }] }),
     null,
   );
+  const multi = job('two-markets');
+  multi.input.market_countries = ['Australia', 'Mexico'];
+  assert.match(taskRow(multi).任务名称, /^2 个国家或地区/);
+  assert.equal(taskRow(multi)['目标国家/区域'], '澳大利亚 / 墨西哥');
+  assert.equal(keywordRow(multi)['国家/地区'], '澳大利亚 / 墨西哥');
 });
 
 test('正式 Base T11/T7/T8/T10 首次补写与再次同步均按业务键核对，凭证不外发', async () => {

@@ -20,7 +20,7 @@ import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligi
 import { BrandingCache } from './branding-cache.mjs';
 import { ContactDirectory, contactFileBytes } from './contact-directory.mjs';
 import { reviewWebsiteContacts } from './contact-website-review.mjs';
-import { validateTarget } from './search-target.mjs';
+import { countryTarget, validateTarget } from './search-target.mjs';
 import {
   BatchJobs,
   validateCount,
@@ -68,6 +68,7 @@ import { LeadPerformance } from './lead-performance.mjs';
 import { OverviewService, positiveReplyPageNumber } from './overview.mjs';
 import { overviewRange } from '../src/domain/overview-rules.mjs';
 import { websiteScope } from './website-metadata.mjs';
+import { domainKey } from './website-identity.mjs';
 import { acquisitionJobs, syncOperationalFeishu } from './operational-feishu.mjs';
 import { syncAssessmentFeishu } from './assessment-feishu.mjs';
 
@@ -179,6 +180,10 @@ export function createApp({
       leadLibrary = new LeadLibrary({
         isSyncing: () => provider.syncing,
         path: env.LEAD_LIBRARY_DB_PATH || env.BATCH_DB_PATH || ':memory:',
+        acquisitionHistory: {
+          path: env.ACQUISITION_DB_PATH || env.BATCH_DB_PATH,
+          scope: `${String(current.FEISHU_APP_TOKEN)}/${String(current.FEISHU_TABLE_ID)}`,
+        },
         scope: createHash('sha256')
           .update(
             JSON.stringify([
@@ -224,6 +229,7 @@ export function createApp({
       readLeads: verifiedLeads,
       readLead: (id) => library().localDetail(id).lead,
       readAcquisitionCaptures: () => provider.acquisitionCaptures(),
+      recordTargetCountry: (id, country) => library().recordTargetCountry(id, country),
       isMaintaining,
       onOutreachChange: () => wakeAutomaticOutreach(),
     }));
@@ -909,11 +915,23 @@ export function createApp({
         }
         if (url.pathname === `${prefix}/search-preview` && request.method === 'POST') {
           const input = validateInput({ ...(await readJson(request)), query_mode: 'auto' });
-          return json(response, 200, {
-            queries: provider.identityVersion
-              ? unifiedSearchPlan(input, readPlatformFilters(jobs().db))
-              : searchPlan(input),
-          });
+          const filters = provider.identityVersion ? readPlatformFilters(jobs().db) : undefined;
+          const plan = (target) =>
+            provider.identityVersion ? unifiedSearchPlan(target, filters) : searchPlan(target);
+          if (input.market_countries.length <= 1)
+            return json(response, 200, { queries: plan(input) });
+          const first = [],
+            extra = [];
+          const extraLimit = Math.max(0, 100 - input.market_countries.length);
+          let totalQueries = 0;
+          for (const country of input.market_countries) {
+            const queries = plan(countryTarget(input, country));
+            if (queries[0]) first.push(queries[0]);
+            totalQueries += queries.length;
+            if (extra.length < extraLimit)
+              extra.push(...queries.slice(1, 1 + extraLimit - extra.length));
+          }
+          return json(response, 200, { queries: first.concat(extra), totalQueries });
         }
         if (
           url.pathname === `${prefix}/schedules` ||
@@ -1394,7 +1412,12 @@ export function createApp({
               }
               try {
                 const output = await provider.research(
-                  job.input,
+                  countryTarget(
+                    job.input,
+                    row.target_country ||
+                      job.searchStats?.find((item) => item.id === row.search_id)?.country ||
+                      job.input.country,
+                  ),
                   {
                     ...row,
                     source_url: attempt.source_url,

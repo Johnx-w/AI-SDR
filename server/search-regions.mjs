@@ -1,5 +1,5 @@
 import subdivisions from './data/subdivisions-bilingual.json' with { type: 'json' };
-import { acquisitionMarkets, countryFor } from '../src/domain/country-catalog.ts';
+import { acquisitionCountryNames, countryFor } from '../src/domain/country-catalog.ts';
 import { marketRegions } from './market-regions.mjs';
 
 // Search one level per market. The customer library also recognises older names
@@ -76,7 +76,7 @@ function namesFor(country) {
   if (marketRegions[country]) return marketRegions[country].map((region) => region.name);
   const { code } = countryFor(country);
   if (nationalLists[code]) return nationalLists[code];
-  const names = subdivisions[code]
+  const names = (subdivisions[code] || [])
     .filter(([id]) => !includeCode[code] || includeCode[code](id))
     .map(([id, name]) => {
       if (code === 'NZ' && id === 'MBH') return 'Marlborough';
@@ -88,5 +88,5 @@ function namesFor(country) {
 }
 
 export const searchRegions = new Map(
-  acquisitionMarkets.map(({ value }) => [value, namesFor(value)]),
+  acquisitionCountryNames.map((value) => [value, namesFor(value)]),
 );

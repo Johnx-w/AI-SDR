@@ -16,7 +16,12 @@ import {
 import { validateTarget } from '../server/search-target.mjs';
 import { BatchJobs } from '../server/batch-jobs.mjs';
 import { withApp } from './helpers/http.mjs';
-import { acquisitionMarkets, countryFor, marketTimeZone } from '../src/domain/country-catalog.ts';
+import {
+  acquisitionCountryNames,
+  acquisitionMarkets,
+  countryFor,
+  marketTimeZone,
+} from '../src/domain/country-catalog.ts';
 import { scheduleRepeatLabel } from '../src/domain/schedule-timing.mjs';
 import { builtinProducts } from '../src/domain/acquisition-products.mjs';
 
@@ -174,7 +179,7 @@ test('本地上午 11 点按各国工作日执行并跨夏令时，周末无触�
 test('定时计划 API 保存并读回 25 国的工作日当地时间', async () => {
   await withApp({ env: nativeEnv }, async (base) => {
     const path = base + '/api/v1/acquisition/schedules';
-    const requested = acquisitionMarkets.map(({ value }) => value);
+    const requested = [...acquisitionCountryNames];
     assert.equal(new Set(requested).size, 25);
     for (const [index, country] of requested.entries()) {
       const response = await fetch(path, {

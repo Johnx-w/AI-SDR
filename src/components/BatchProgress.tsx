@@ -34,6 +34,14 @@ const metricState: Record<string, string> = {
   interrupted: '服务中断',
   uncertain: '供应商请求待核对',
 };
+const countryStates = {
+  queued: '待执行',
+  running: '抓取中',
+  completed: '已完成',
+  failed: '抓取失败',
+  unavailable: '数据源不可用',
+  stopped: '未完成',
+};
 const beijingTime = (value: string) =>
   new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
 function safeUrl(value?: string | null) {
@@ -1096,6 +1104,36 @@ function BatchProgressDetail({
         </div>
         <p>{job.message}</p>
       </div>
+      {!!job.countryResults?.length && (
+        <section aria-label="各国抓取结果">
+          <h3>各国抓取结果</h3>
+          <div className="acq-country-result-list">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">国家或地区</th>
+                  <th scope="col">抓取状态</th>
+                  <th scope="col">结果企业</th>
+                </tr>
+              </thead>
+              <tbody>
+                {job.countryResults.map((result) => (
+                  <tr key={result.country}>
+                    <th scope="row">{countryFor(result.country)?.zh || result.country}</th>
+                    <td>
+                      {result.status === 'completed' && !result.count
+                        ? '已完成 · 无结果'
+                        : countryStates[result.status]}
+                      {result.error && <small>{result.error}</small>}
+                    </td>
+                    <td>{result.count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       <dl className="batch-metrics">
         {[
           ['确认新增合计', job.confirmedInserted ?? job.inserted],

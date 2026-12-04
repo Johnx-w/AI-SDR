@@ -25,11 +25,7 @@ import { CustomerBusinessSummary } from '../components/CustomerBusinessSummary';
 import { leadLibrary as defaultLibrary, startLeadLibraryPolling } from '../services/leadLibrary';
 import type { Prospect } from '../services/leadLibrary';
 import { exportCsv } from '../services/csv';
-import {
-  developmentStatuses,
-  leadProductCategoryLabels,
-  marketLabel,
-} from '../domain/lead-library-filters';
+import { developmentStatuses, leadProductCategoryLabels } from '../domain/lead-library-filters';
 import './LeadLibrary.css';
 import '../components/acquisition-sources.css';
 
@@ -37,6 +33,10 @@ const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sourc
 const SourceEvidence = localDemo
   ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceEvidence })))
   : null;
+const assignedCountryOptions = [{ label: '全部所属国家', value: '' }, ...countryFilters.slice(1)];
+const customerCountryLabel = (lead: Pick<Prospect, 'customerCountry' | 'market'>) =>
+  countryFor(lead.customerCountry ?? lead.market)?.zh || '待确定';
+
 const typeNames: Record<string, string> = {
   supplier: '专业供应商',
   importer: '进口商',
@@ -238,7 +238,7 @@ export function LeadLibrary({
           公司名称: l.name,
           官网名称: l.companyIdentity?.website_name || '',
           公司别名: l.companyIdentity?.aliases.join('、') || '',
-          国家: marketLabel(l.market),
+          国家: customerCountryLabel(l),
           类型: typeNames[l.type] || l.type,
           产品: l.product,
           客户评级: l.grade,
@@ -349,8 +349,9 @@ export function LeadLibrary({
         <div className="library-filters">
           <SearchableLocation
             id="library-country"
-            label="国家筛选"
-            options={countryFilters}
+            label="客户所属国家筛选"
+            selectedPrefix="所属"
+            options={assignedCountryOptions}
             value={market}
             onChange={(value) => {
               setMarket(value);
@@ -525,7 +526,7 @@ export function LeadLibrary({
                     </td>
                     <td>
                       <span>
-                        {countryFlag(l.market)} {marketLabel(l.market)}
+                        {countryFlag(l.customerCountry ?? l.market)} {customerCountryLabel(l)}
                         {l.regionLabel && l.regionLabel !== '待核实' ? ' · ' + l.regionLabel : ''}
                       </span>
                       <span className="subtext">

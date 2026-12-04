@@ -9,6 +9,7 @@ import { createApp } from '../server/app.mjs';
 import { mapFeishuRecord } from '../server/feishu.mjs';
 import { assessCompany } from '../server/customer-assessment.mjs';
 import { AssessmentService } from '../server/assessment-service.mjs';
+import { AcquisitionStore } from '../server/acquisition-store.mjs';
 
 const env = {
   FEISHU_APP_ID: 'fixture-app',
@@ -88,6 +89,82 @@ test('网页分页与直达档案只读 SQLite；快照过期也不拉飞书', a
     assert.equal(reads, 0);
   } finally {
     await server.close();
+  }
+});
+
+test('客户库按实际所属国家和历史获客目标国家独立筛选，支持多来源、待确定及导出', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'lead-country-filters-'));
+  const persistent = {
+    ...env,
+    LEAD_LIBRARY_DB_PATH: join(folder, 'leads.sqlite'),
+    ACQUISITION_DB_PATH: join(folder, 'acquisition.sqlite'),
+  };
+  const chile = record('rec_chile', 'Andes Screens');
+  const mexico = record('rec_mexico', 'Luna Screens');
+  const pending = record('rec_pending', 'Canopy Screens');
+  chile.fields = { ...chile.fields, 国家: '', 详细地址: 'Avenida Central, Santiago, Chile' };
+  mexico.fields = { ...mexico.fields, 国家: '', 企业官网: 'https://lunascreens.com.mx/' };
+  pending.fields = { ...pending.fields, 国家: '', 企业官网: 'https://canopyscreens.ai/' };
+  const source = new AcquisitionStore(persistent.ACQUISITION_DB_PATH, 'fixture-base/fixture-table');
+  const operation = (record, country, { website = record.fields.企业官网, search = true } = {}) => {
+    const { operation } = source.begin(`historic-${record.record_id}-${country}`, {
+      input: { country },
+      item: { ...(search ? { search_id: 'historical-job:search:1' } : {}), source_url: website },
+    });
+    Object.assign(operation, {
+      recordId: record.record_id,
+      source_url: website,
+      recordVerifiedAt: '2026-11-03T00:00:00.000Z',
+    });
+    source.complete(operation, { 新增: 1 });
+  };
+  operation(chile, 'Brazil');
+  operation(chile, 'Mexico');
+  operation(mexico, 'Mexico');
+  operation(pending, 'Canada', { website: 'https://different.example.org/' });
+  operation(pending, 'Australia', { search: false });
+  source.close();
+
+  let reads = 0;
+  const options = {
+    env: persistent,
+    fetchImpl: async () => {
+      reads++;
+      throw Error('外部服务不可用');
+    },
+  };
+  let server;
+  async function list(filters, path = '/list') {
+    const result = await fetch(
+      server.base + path + '?' + new URLSearchParams({ page: '1', ...filters }),
+    );
+    assert.equal(result.status, 200);
+    const data = await result.json();
+    return [data.filteredTotal, data.leads.map((lead) => lead.id).sort()];
+  }
+  try {
+    server = await open(options, [chile, mexico, pending]);
+    assert.deepEqual(await list({ targetCountry: '巴西' }), [1, ['rec_chile']]);
+    assert.deepEqual(await list({ targetCountry: '墨西哥' }), [2, ['rec_chile', 'rec_mexico']]);
+    assert.deepEqual(await list({ targetCountry: '加拿大' }), [0, []]);
+    assert.deepEqual(await list({ targetCountry: '澳大利亚' }), [0, []]);
+    assert.deepEqual(await list({ market: '智利' }), [1, ['rec_chile']]);
+    assert.deepEqual(await list({ market: '墨西哥' }), [1, ['rec_mexico']]);
+    assert.deepEqual(await list({ market: '待确定' }), [1, ['rec_pending']]);
+    assert.deepEqual(await list({ targetCountry: '巴西', market: '智利' }, ''), [1, ['rec_chile']]);
+    assert.deepEqual(await list({ targetCountry: '巴西', market: '墨西哥' }), [0, []]);
+    assert.deepEqual(await list({ targetCountry: '巴西', market: '待确定' }), [0, []]);
+    assert.equal(
+      (await (await fetch(server.base + '/rec_chile')).json()).lead.customerCountry,
+      'CL',
+    );
+    await server.close();
+    server = await open(options);
+    assert.deepEqual(await list({ targetCountry: '墨西哥' }), [2, ['rec_chile', 'rec_mexico']]);
+    assert.equal(reads, 0);
+  } finally {
+    if (server?.app.listening) await server.close();
+    await rm(folder, { recursive: true, force: true });
   }
 });
 

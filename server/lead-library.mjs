@@ -1,14 +1,20 @@
 import { addressRegion, regionChoices, regionKeywords } from './library-regions.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { isDevelopmentCustomer } from './customer-eligibility.mjs';
-import { marketLabel, leadProductCategories } from '../src/domain/lead-library-filters.ts';
+import { countryFor } from '../src/domain/country-catalog.ts';
+import { leadProductCategories } from '../src/domain/lead-library-filters.ts';
+import { countryCode, customerCountry } from './customer-country.mjs';
+import { domainKey } from './website-identity.mjs';
 
 const eligible = "coalesce(json_extract(summary,'$.developmentEligible'),1) = 1";
 const newest = "coalesce(json_extract(summary,'$.createdAt'),0) DESC,position,record_id";
+const customerCountrySql = "json_extract(summary,'$.customerCountry')";
+const detailColumns = `detail AS data,${customerCountrySql} AS customerCountry`;
+const readDetail = ({ data, customerCountry }) => ({ ...JSON.parse(data), customerCountry });
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -85,6 +91,7 @@ function contactSummary(lead) {
 
 // Persist the projection separately so a list read never parses the research dossier.
 export function summarizeLead(lead) {
+  const country = customerCountry(lead);
   const fields = [
     'id',
     'name',
@@ -105,8 +112,9 @@ export function summarizeLead(lead) {
     'updatedAt',
   ];
   return {
-    regionLabel: addressRegion(lead),
-    regionLabelVersion: 2,
+    customerCountry: country,
+    regionLabel: addressRegion(lead, country),
+    regionLabelVersion: 3,
     version: contentVersion(lead),
     ...Object.fromEntries(
       fields.map((key) => [
@@ -130,7 +138,7 @@ export function summarizeLead(lead) {
 }
 
 export class LeadLibrary {
-  constructor({ path = ':memory:', scope = '', isSyncing = () => false } = {}) {
+  constructor({ path = ':memory:', scope = '', isSyncing = () => false, acquisitionHistory } = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.scope = scope;
@@ -158,6 +166,11 @@ export class LeadLibrary {
         ON lead_contact_imports(scope,json_extract(data,'$.file_hash'));
       CREATE INDEX IF NOT EXISTS lead_contact_pending_recent
         ON lead_contact_imports(scope,created_at DESC,token) WHERE json_array_length(data,'$.pending')>0;
+      CREATE TABLE IF NOT EXISTS lead_library_target_countries (
+        scope TEXT NOT NULL, country TEXT NOT NULL, record_id TEXT NOT NULL,
+        PRIMARY KEY(scope,country,record_id)
+      );
+      CREATE TABLE IF NOT EXISTS lead_library_country_backfill (scope TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS lead_library_sync (
         scope TEXT PRIMARY KEY, synced_at TEXT NOT NULL, refreshed_at INTEGER NOT NULL,
         revision INTEGER NOT NULL
@@ -170,10 +183,11 @@ export class LeadLibrary {
         scope TEXT PRIMARY KEY, data TEXT NOT NULL
       );`);
     this.migrateVersions();
+    this.migrateTargetCountries(acquisitionHistory);
     this.db
       .exec(`CREATE INDEX IF NOT EXISTS lead_page_order ON lead_library_customers(scope,${newest}) WHERE ${eligible};
+      CREATE INDEX IF NOT EXISTS lead_customer_country_page ON lead_library_customers(scope,${customerCountrySql},${newest}) WHERE ${eligible};
       CREATE INDEX IF NOT EXISTS archive_pending_by_scope ON customer_archive_sync(scope) WHERE json_extract(data,'$.revision') > json_extract(data,'$.syncedRevision')`);
-    this.db.function('lead_market', marketLabel);
     this.db.function('lead_has_product', (value, category) =>
       Number(leadProductCategories(value || '').includes(category)),
     );
@@ -200,7 +214,7 @@ export class LeadLibrary {
       );
     const rows = this.db
       .prepare(
-        "SELECT scope,record_id,detail FROM lead_library_customers WHERE version='' OR json_extract(summary,'$.regionLabelVersion') IS NOT 2",
+        "SELECT scope,record_id,detail FROM lead_library_customers WHERE version='' OR json_extract(summary,'$.regionLabelVersion') IS NOT 3",
       )
       .all();
     if (!rows.length) return;
@@ -219,6 +233,65 @@ export class LeadLibrary {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  migrateTargetCountries(history) {
+    if (
+      !history?.path ||
+      history.path === ':memory:' ||
+      !existsSync(history.path) ||
+      this.db.prepare('SELECT 1 FROM lead_library_country_backfill WHERE scope=?').get(this.scope)
+    )
+      return;
+    const source = new DatabaseSync(history.path, { readOnly: true });
+    let rows;
+    try {
+      if (!source.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_operations'").get())
+        return;
+      rows = source
+        .prepare(
+          `SELECT json_extract(data,'$.recordId') AS id,
+            json_extract(data,'$.input.input.country') AS country,
+            json_extract(data,'$.source_url') AS website
+          FROM acquisition_operations
+          WHERE json_extract(data,'$.state')='completed' AND json_extract(data,'$.scope')=?
+            AND json_extract(data,'$.recordVerifiedAt') IS NOT NULL
+            AND json_extract(data,'$.input.item.search_id') IS NOT NULL`,
+        )
+        .all(history.scope);
+    } finally {
+      source.close();
+    }
+    const find = this.db.prepare(
+      "SELECT json_extract(summary,'$.website') AS website FROM lead_library_customers WHERE scope=? AND record_id=?",
+    );
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of rows) {
+        const domain = domainKey(row.website);
+        if (domain && domain === domainKey(find.get(this.scope, row.id)?.website))
+          this.recordTargetCountry(row.id, row.country);
+      }
+      this.db.prepare('INSERT INTO lead_library_country_backfill VALUES(?)').run(this.scope);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  recordTargetCountry(id, value) {
+    this.assertOpen();
+    const country = countryCode(value);
+    if (!id || !country) return false;
+    return Boolean(
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO lead_library_target_countries(scope,country,record_id)
+          SELECT scope,?,record_id FROM lead_library_customers WHERE scope=? AND record_id=?`,
+        )
+        .run(country, this.scope, id).changes,
+    );
   }
 
   assertOpen() {
@@ -255,14 +328,13 @@ export class LeadLibrary {
   }
 
   snapshot(full = false) {
-    const column = full ? 'detail' : 'summary';
     return {
       leads: this.db
         .prepare(
-          `SELECT ${column} AS data FROM lead_library_customers WHERE scope=? ORDER BY position,record_id`,
+          `SELECT ${full ? detailColumns : 'summary AS data'} FROM lead_library_customers WHERE scope=? ORDER BY position,record_id`,
         )
         .all(this.scope)
-        .map((row) => JSON.parse(row.data)),
+        .map(full ? readDetail : (row) => JSON.parse(row.data)),
       ...this.metadata(),
     };
   }
@@ -305,11 +377,11 @@ export class LeadLibrary {
       let total = 0;
       for (const row of this.db
         .prepare(
-          `SELECT json_extract(summary,'$.grade') AS grade,lead_market(json_extract(summary,'$.market')) AS market,json_extract(summary,'$.regionLabel') AS region,lead_status(record_id,json_extract(summary,'$.status')) AS status,count(*) AS count ${base} GROUP BY grade,market,region,status`,
+          `SELECT json_extract(summary,'$.grade') AS grade,${customerCountrySql} AS market,json_extract(summary,'$.regionLabel') AS region,lead_status(record_id,json_extract(summary,'$.status')) AS status,count(*) AS count ${base} GROUP BY grade,market,region,status`,
         )
         .all(this.scope)) {
         grades[row.grade] = (grades[row.grade] || 0) + row.count;
-        markets.add(row.market);
+        markets.add(countryFor(row.market)?.zh || '待确定');
         regions.add(row.region);
         statuses.add(row.status);
         total += row.count;
@@ -327,7 +399,6 @@ export class LeadLibrary {
       args = [this.scope];
     for (const [key, condition] of Object.entries({
       q: 'lead_search(summary,?)',
-      market: "lead_market(json_extract(summary,'$.market'))=?",
       region: "json_extract(summary,'$.regionLabel')=?",
       grade: "json_extract(summary,'$.grade')=?",
       product: "lead_has_product(json_extract(summary,'$.product'),?)",
@@ -337,6 +408,18 @@ export class LeadLibrary {
       if (!value) continue;
       where.push(condition);
       args.push(key === 'q' ? value.toLowerCase() : value);
+    }
+    const market = filters.get('market');
+    if (market) {
+      where.push(`${customerCountrySql}=?`);
+      args.push(['待确定', '待核实'].includes(market) ? '' : countryCode(market) || market);
+    }
+    const target = filters.get('targetCountry');
+    if (target) {
+      where.push(
+        'record_id IN (SELECT record_id FROM lead_library_target_countries WHERE scope=? AND country=?)',
+      );
+      args.push(this.scope, countryCode(target));
     }
     const source = base + (where.length ? ' AND ' + where.join(' AND ') : '');
     const filteredTotal = where.length
@@ -349,10 +432,12 @@ export class LeadLibrary {
     );
     const rows = this.db
       .prepare(
-        `SELECT ${exportDetails ? 'detail' : 'summary'} AS data${prepareDossiers && !exportDetails ? ',detail' : ''} ${source} ORDER BY ${newest}${exportDetails ? '' : ' LIMIT 8 OFFSET ?'}`,
+        `SELECT ${exportDetails ? detailColumns : 'summary AS data'}${prepareDossiers && !exportDetails ? ',detail' : ''} ${source} ORDER BY ${newest}${exportDetails ? '' : ' LIMIT 8 OFFSET ?'}`,
       )
       .all(...args, ...(exportDetails ? [] : [(page - 1) * 8]));
-    const leads = rows.map(({ data }) => decorate(JSON.parse(data)));
+    const leads = rows.map((row) =>
+      decorate(exportDetails ? readDetail(row) : JSON.parse(row.data)),
+    );
     const facetRegions = filters.get('market')
       ? regionChoices(filters.get('market'), [])
       : this.facets.regions;
@@ -362,7 +447,7 @@ export class LeadLibrary {
       ...(prepareDossiers && !exportDetails
         ? {
             dossiers: prepareDossiers(rows.map((row) => JSON.parse(row.detail))).map((lead, i) => ({
-              lead: decorate(lead),
+              lead: decorate({ ...lead, customerCountry: leads[i].customerCountry }),
               version: leads[i].version,
             })),
           }
@@ -430,9 +515,9 @@ export class LeadLibrary {
     const selection = ids
       ? ` AND record_id IN (${ids.map(() => '?').join(',')})`
       : market
-        ? " AND lead_market(json_extract(summary,'$.market'))=?"
+        ? ` AND ${customerCountrySql}=?`
         : '';
-    const args = ids || (market ? [market] : []);
+    const args = ids || (market ? [countryCode(market)] : []);
     return this.db
       .prepare(
         `SELECT summary FROM lead_library_customers WHERE scope=? AND ${eligible}${selection}
@@ -446,13 +531,13 @@ export class LeadLibrary {
     this.assertOpen();
     const row = this.db
       .prepare(
-        'SELECT detail,version FROM lead_library_customers WHERE scope=? AND record_id=?' +
+        `SELECT ${detailColumns},version FROM lead_library_customers WHERE scope=? AND record_id=?` +
           (eligibleOnly ? ' AND ' + eligible : ''),
       )
       .get(this.scope, id);
     if (!row) throw fail(404, '客户不存在，请刷新客户库');
     return {
-      lead: JSON.parse(row.detail),
+      lead: readDetail(row),
       version: row.version,
       ...(withMetadata ? this.metadata() : {}),
     };
@@ -470,6 +555,9 @@ export class LeadLibrary {
         this.db.prepare('INSERT OR IGNORE INTO removed_customers VALUES(?,?)').run(this.scope, id);
         this.db
           .prepare('DELETE FROM lead_contact_directory WHERE scope=? AND record_id=?')
+          .run(this.scope, id);
+        this.db
+          .prepare('DELETE FROM lead_library_target_countries WHERE scope=? AND record_id=?')
           .run(this.scope, id);
         this.db
           .prepare('DELETE FROM customer_archive_sync WHERE scope=? AND record_id=?')
@@ -526,6 +614,7 @@ export class LeadLibrary {
     )
       throw fail(409, '客户已从客户库删除');
     const lead = { ...(prior ? JSON.parse(prior.detail) : {}), ...patch };
+    delete lead.customerCountry;
     validateLead(lead);
     const projection = summarizeLead(lead);
     if (prior?.version === projection.version && !mirror) return lead;

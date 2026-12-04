@@ -40,6 +40,7 @@ export interface Prospect {
   } | null;
   domain: string;
   market: string;
+  customerCountry?: string;
   type: string;
   product: string;
   match: string;
@@ -64,6 +65,7 @@ export interface Prospect {
   social?: { platform: string; url: string; quote: string; source_url: string }[];
   locationEvidence?: {
     name?: string;
+    country?: string;
     street?: string;
     city?: string;
     region?: string;
@@ -105,6 +107,7 @@ export type LeadSummary = Pick<
   | 'name'
   | 'domain'
   | 'market'
+  | 'customerCountry'
   | 'type'
   | 'product'
   | 'score'

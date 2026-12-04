@@ -9,6 +9,7 @@ export interface WorkflowInput {
   customer_type?: string;
   customer_profile?: string;
   country: string;
+  market_countries?: string[];
   region: string;
   product: string;
   acquisition_channel: 'web' | 'tavily_web';
@@ -172,6 +173,12 @@ export interface AcquisitionJob {
   researched: number;
   review?: number;
   researchUsage?: ResearchUsage;
+  countryResults?: {
+    country: string;
+    status: 'queued' | 'running' | 'completed' | 'failed' | 'unavailable' | 'stopped';
+    count: number;
+    error?: string;
+  }[];
   searchStats?: SearchMetric[];
   queryPlan?: DiscoveryQuery[];
   message: string;

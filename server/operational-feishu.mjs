@@ -20,6 +20,10 @@ function taskCountryLabel(value) {
   const country = countryFor(value);
   return country && country.name === value ? country.zh : value;
 }
+function taskMarketLabel(input) {
+  const countries = input.market_countries || [input.country];
+  return [...countries.map(taskCountryLabel), input.region].filter(Boolean).join(' / ');
+}
 const reasons = {
   target_reached: '达到新增目标',
   stopped: '任务已停止',
@@ -70,9 +74,8 @@ export function keywordRow(job) {
         .filter(Boolean),
     ),
   ];
-  const country = taskCountryLabel(job.input.country);
   return {
-    '国家/地区': [country, job.input.region].filter(Boolean).join(' / '),
+    '国家/地区': taskMarketLabel(job.input),
     关键词列表: queries.join('\n'),
     适用采集渠道: webSource(job) ? '通用网页搜索' : null,
     是否启用: '关闭',
@@ -87,7 +90,11 @@ export function keywordRow(job) {
 
 export function taskRow(job, keywordIds = []) {
   assert(job.id && job.input && Number.isFinite(Date.parse(job.createdAt)), '获客执行记录不完整');
-  const country = taskCountryLabel(job.input.country);
+  const countries = job.input.market_countries;
+  const scope =
+    countries?.length > 1
+      ? `${countries.length} 个国家或地区`
+      : taskCountryLabel(job.input.country);
   const product = job.input.product === 'window coverings' ? '窗饰' : job.input.product || '产品';
   const target = job.target ?? job.input.target_count;
   assert(Number.isSafeInteger(target) && target > 0, '获客新增目标无效');
@@ -111,10 +118,10 @@ export function taskRow(job, keywordIds = []) {
     `不匹配：${count(job.rejected) ?? '未记录'}；待核实：${count(job.pending) ?? '未记录'}；失败：${count(job.failed) ?? '未记录'}`,
   ].join('\n');
   return {
-    任务名称: `${country}${product}获客 · 目标${target}家`,
+    任务名称: `${scope}${product}获客 · 目标${target}家`,
     任务类型: webSource(job) ? '网页搜索与官网研究' : null,
     采集渠道: webSource(job) ? '通用网页搜索' : null,
-    '目标国家/区域': [country, job.input.region].filter(Boolean).join(' / '),
+    '目标国家/区域': taskMarketLabel(job.input),
     关联关键词组: keywordIds,
     片区: job.input.region || null,
     任务开始时间: Date.parse(job.createdAt),
