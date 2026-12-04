@@ -994,7 +994,7 @@ export class NativeAcquisition {
       pages = [],
       failures = new Set(),
       researchPages = new Map();
-    const regionPath = unified ? websiteRegionPath(initial.href) : undefined;
+    const regionPath = unified ? websiteRegionPath(initial.href, subjectFlow) : undefined;
     const siteEntrance = initial.origin + (regionPath || '') + '/';
     const queue = [
         ...new Set([
@@ -1023,13 +1023,14 @@ export class NativeAcquisition {
     const resolved = new Set();
     const matchedPages = new Set();
     const evidenceRegion = (url) => {
-      const region = regionPath && websiteRegionPath(url);
+      const region = regionPath && websiteRegionPath(url, subjectFlow);
       return !region || region === regionPath;
     };
     const enqueue = (url, content) => {
       const candidates = planWebsitePages(url, content, {
         includeProducts: unified,
         includeServiceDetails: subjectFlow,
+        includeLanguageRegion: subjectFlow,
         target,
         matchedPages,
         regionPath,

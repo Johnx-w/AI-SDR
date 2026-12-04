@@ -4808,7 +4808,8 @@ test('获客任务按官网证据收录两家，空壳与参展商待核实，�
     ]);
     const raw = svc.store.snapshotById(
       job.rows[0].collection_attempts.find(
-        ({ method, status, final_url }) => method === 'scrapling' && status === 'ok' && final_url === hillarys,
+        ({ method, status, final_url }) =>
+          method === 'scrapling' && status === 'ok' && final_url === hillarys,
       ).snapshot_id,
     );
     assert.match(raw.content, /Hunter Douglas UK Retail Limited/);
@@ -5799,7 +5800,9 @@ test('供应商档案发现后保留待核实，只有独立官网写入主库',
     if (url !== 'https://api.deepseek.com/responses') assert.fail('Unexpected external request');
     const request = JSON.parse(options.body);
     const payload = fixtureResearchInput(request);
-    const source = payload.pages?.[0].source_url || payload.company?.website;
+    const source =
+      payload.pages?.find(({ source_url }) => sites.has(source_url))?.source_url ||
+      payload.company?.website;
     requests.push(source);
     if (payload.sources)
       return fixtureResearchReply(request, {
@@ -5850,16 +5853,12 @@ test('供应商档案发现后保留待核实，只有独立官网写入主库',
           product_scope: 'all',
           query_mode: 'auto',
           target_count: 4,
+          research_budget: sites.size,
         }),
       });
       assert.equal(created.status, 202);
       const { id } = await created.json();
-      let job;
-      for (let n = 0; n < 100; n++) {
-        job = await (await fetch(jobs + '/' + id)).json();
-        if (job.status !== 'running') break;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
+      const job = await settledAcquisitionJob(base, id);
       assert.deepEqual(
         job.rows.map((row) => [row.source_url, row.result]),
         [

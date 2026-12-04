@@ -473,11 +473,14 @@ export function websiteOperatingPagePriority(url, matchedPages) {
   return /about/i.test(path) ? 1 : 0;
 }
 
-export function websiteRegionPath(url) {
+export function websiteRegionPath(url, includeLanguageRegion = false) {
   const path = websiteScope(url)?.path || '';
-  return path.match(
+  const region = path.match(
     /^\/(?:(?:americas|emea|apac)\/[a-z]{2}(?:-[a-z]{2})?|(?:us|uk|gb)\/[a-z]{2})(?=\/|$)/i,
   )?.[0];
+  if (region || !includeLanguageRegion) return region;
+  const locale = /^\/[a-z]{2}-([a-z]{2})(?=\/|$)/i.exec(path);
+  return locale && countryFor(locale[1]) ? locale[0] : undefined;
 }
 
 export function websitePagePriority(url, includeProducts = false, matchedPages, regionPath) {
@@ -508,7 +511,14 @@ export function websitePagePriority(url, includeProducts = false, matchedPages, 
 export function planWebsitePages(
   sourceUrl,
   content = '',
-  { includeProducts = false, includeServiceDetails = false, target, matchedPages, regionPath } = {},
+  {
+    includeProducts = false,
+    includeServiceDetails = false,
+    includeLanguageRegion = false,
+    target,
+    matchedPages,
+    regionPath,
+  } = {},
 ) {
   const base = websiteScope(sourceUrl);
   if (!base) return [];
@@ -523,7 +533,7 @@ export function planWebsitePages(
   for (const m of links) {
     const raw = m[1] || m[4];
     const next = websiteScope(raw, base.url);
-    const linkedRegion = regionPath && websiteRegionPath(next?.url);
+    const linkedRegion = regionPath && websiteRegionPath(next?.url, includeLanguageRegion);
     if (linkedRegion && linkedRegion !== regionPath) continue;
     const label = (m[2] || m[3] || '')
       .replace(/<[^>]*>/g, ' ')

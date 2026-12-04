@@ -39,7 +39,7 @@ function casesFor(code, country) {
       (kind === 'duplicate'
         ? '/products/roller-blinds/'
         : kind === 'direct'
-          ? '/author/roller-business/'
+          ? '/en-' + code + '/author/roller-business/'
           : '/');
     const directory = ['profile', 'wrong_subject'].includes(kind);
     const profile = `https://supplier-list.example.net/suppliers/profiles/${(code === 'us' ? 100 : 200) + index}`;
@@ -97,8 +97,10 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
       const fixture = websites.get(url.origin);
       if (!fixture) return { http_status: 404 };
       const { kind, line, identity } = fixture;
-      if (kind === 'blocked' || (kind === 'direct' && url.pathname.startsWith('/author/')))
+      if (kind === 'blocked' || (kind === 'direct' && url.pathname.includes('/author/')))
         return { http_status: 403 };
+      if (kind === 'direct' && url.pathname === '/')
+        return { html: '<p>Global wholesale portal. Find your local operator.</p>' };
       if (kind === 'supplement' && url.pathname === '/') return { html: `<p>${line}</p>` };
       if (kind === 'missing_proof')
         return {
@@ -269,8 +271,12 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
           const { evidence } = JSON.parse(proof.decision_input);
           assert.ok(evidence.length);
           const discovered = new URL(row.discovery_source_url || row.source_url);
-          if (discovered.pathname.startsWith('/author/'))
-            assert.ok(evidence.some((entry) => entry.source_url === discovered.origin + '/'));
+          if (discovered.pathname.includes('/author/'))
+            assert.ok(
+              evidence.some(
+                (entry) => entry.source_url === discovered.origin + '/en-' + code + '/',
+              ),
+            );
         }
         assert.equal(job.inserted, 15);
       }
