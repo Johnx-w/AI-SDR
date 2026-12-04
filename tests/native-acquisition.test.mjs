@@ -5032,13 +5032,11 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
       await delay(10);
     }
     assert.equal(job.admissionVersion, 'website-admission-v1');
+    const bySite = new Map(job.rows.map((row) => [row.source_url, row]));
+    assert.equal(job.rows.length, 3);
     assert.deepEqual(
-      job.rows.map(({ source_url, result }) => [source_url, result]),
-      [
-        [source, 'inserted'],
-        [studioSource, 'inserted'],
-        [theaterProfile, 'review'],
-      ],
+      [source, studioSource, theaterProfile].map((website) => bySite.get(website)?.result),
+      ['inserted', 'inserted', 'review'],
       JSON.stringify(
         job.rows.map(({ reason, collection_attempts }) => ({
           reason,
@@ -5050,7 +5048,9 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
         })),
       ),
     );
-    const [restrepoRow, studioRow, control] = job.rows;
+    const [restrepoRow, studioRow, control] = [source, studioSource, theaterProfile].map(
+      (website) => bySite.get(website),
+    );
     assert.deepEqual(
       restrepoRow.collection_attempts
         .filter(({ final_url, method }) => final_url === spotlight && method === 'node')
@@ -5071,7 +5071,17 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
         ({ method, reason }) => method === 'node' && reason !== 'contact_supplement',
       );
       const urls = new Set(nodePages.map(({ final_url }) => final_url));
-      assert.ok(urls.size <= 5 && urls.has(scenario.identityUrl) && urls.has(scenario.service));
+      assert.ok(
+        urls.size <= 5 && urls.has(scenario.identityUrl) && urls.has(scenario.service),
+        JSON.stringify(nodePages.map(({ final_url, reason }) => [final_url, reason])),
+      );
+      assert.ok(
+        new Set(
+          nodePages
+            .filter(({ reason }) => reason === 'initial_read')
+            .map(({ requested_url }) => requested_url),
+        ).size <= 3,
+      );
       assert.ok(!row.paid_requests?.some(({ kind }) => kind === 'web_search'));
       assert.ok(
         row.collection_attempts

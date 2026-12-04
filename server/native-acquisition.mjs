@@ -1201,6 +1201,14 @@ export class NativeAcquisition {
         blocked.add(attempt.requested_url);
         visited.add(attempt.requested_url);
       }
+      if (
+        evidencePlan &&
+        attempt.method === 'node' &&
+        ['failed', 'empty', 'timeout'].includes(attempt.status)
+      ) {
+        visited.add(attempt.requested_url);
+        failures.add(attempt.requested_url);
+      }
       if (attempt.extract_depth) attempted[attempt.extract_depth]?.add(attempt.requested_url);
     }
     for (const page of pinned.values()) {
@@ -1720,11 +1728,13 @@ export class NativeAcquisition {
       }
       return selected;
     };
-    if (evidencePlan)
-      await readEvidence('missing_page_body', initialBudget, 'initial_read', {
-        includeSeeds: true,
-      });
-    else await readPlanned();
+    if (evidencePlan) {
+      const remaining = initialBudget - visited.size;
+      if (remaining > 0)
+        await readEvidence('missing_page_body', remaining, 'initial_read', {
+          includeSeeds: true,
+        });
+    } else await readPlanned();
     if (!evidencePlan || !researchPages.size)
       await extractMissing(failures, 'initial_missing_body');
     check();
@@ -2955,6 +2965,15 @@ export class NativeAcquisition {
               this.store.save(op);
             },
             assessIdentity: resolveIdentity,
+            ...(orchestrated
+              ? {
+                  completedGaps: op.completed_subject_gaps,
+                  onSupplementComplete: (gap) => {
+                    (op.completed_subject_gaps ||= []).push(gap);
+                    this.store.save(op);
+                  },
+                }
+              : {}),
             beforeSupplement:
               orchestrated && !review && yieldForEvidence
                 ? () => {

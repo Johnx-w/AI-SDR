@@ -94,10 +94,19 @@ export function fieldsForGap(gap) {
 
 export async function researchSubjectEvidence(
   page,
-  { study, supplement, finish, onGaps, assessIdentity, beforeSupplement },
+  {
+    study,
+    supplement,
+    finish,
+    onGaps,
+    assessIdentity,
+    beforeSupplement,
+    completedGaps = [],
+    onSupplementComplete,
+  },
 ) {
   let evidence = await study(page);
-  const attempted = new Set();
+  const attempted = new Set(completedGaps);
   while (true) {
     const missing = subjectEvidenceGaps(evidence.parsed);
     const identity = await assessIdentity?.(page, evidence.parsed, missing);
@@ -115,6 +124,7 @@ export async function researchSubjectEvidence(
     attempted.add(gap);
     const oldPages = new Map(page.research_pages.map(({ source_url, text }) => [source_url, text]));
     const next = await supplement(gap, identity);
+    onSupplementComplete?.(gap);
     if (next.is_business_directory) return { directory: true };
     const changed = next.research_pages.filter(
       ({ source_url, text }) => oldPages.get(source_url) !== text,
