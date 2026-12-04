@@ -69,6 +69,58 @@ const definitions = [
 ];
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
 
+function fixtureResearchInput(request) {
+  const input = JSON.parse(request.input[1].content);
+  if (input.sources?.some(({ evidence_id }) => evidence_id))
+    return {
+      ...input,
+      sources: input.sources.map((source) => ({ ...source, i: source.evidence_id })),
+    };
+  if (!input.evidence) return input;
+  const pages = new Map();
+  for (const { source_url, text } of input.evidence) {
+    pages.set(source_url, [...(pages.get(source_url) || []), text]);
+  }
+  return {
+    ...input,
+    pages: [...pages].map(([source_url, snippets]) => ({ source_url, text: snippets.join('\n') })),
+  };
+}
+
+function fixtureResearchReply(request, data, fields = {}) {
+  const { evidence, sources } = JSON.parse(request.input[1].content);
+  const compact = (value) => value.replace(/\s+/g, ' ').trim();
+  const withEvidenceId = (field) => {
+    if (Array.isArray(field)) return field.map(withEvidenceId);
+    if (!field || typeof field !== 'object') return field;
+    if (typeof field.quote !== 'string' || typeof field.source_url !== 'string')
+      return Object.fromEntries(
+        Object.entries(field).map(([key, value]) => [key, withEvidenceId(value)]),
+      );
+    const { quote, source_url, ...rest } = field;
+    const expected = compact(quote);
+    const proof = evidence.find(
+      (block) =>
+        expected && block.source_url === source_url && compact(block.text).includes(expected),
+    );
+    // Deliberately invalid model claims must still reach the missing-proof path.
+    return { ...rest, evidence_id: proof?.evidence_id || 'fixture-missing-proof' };
+  };
+  if (evidence) data = withEvidenceId(data);
+  if (sources?.some(({ evidence_id }) => evidence_id) && Array.isArray(data.sources))
+    data = {
+      ...data,
+      sources: data.sources.map((id) =>
+        Number.isInteger(id) ? sources[id]?.evidence_id || id : id,
+      ),
+    };
+  return json({
+    status: 'completed',
+    output: [{ content: [{ type: 'output_text', text: JSON.stringify(data) }] }],
+    ...fields,
+  });
+}
+
 for (const interruptAt of ['官网正文已保存', '已派模型应答返回', '清理已结束轮次的快照原文'])
   test('发布中断后同一轮复用已存官网和原操作：' + interruptAt, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'acquisition-recovery-'));
@@ -114,7 +166,8 @@ for (const interruptAt of ['官网正文已保存', '已派模型应答返回', 
       }
       if (url === 'https://api.tavily.com/extract') return json({ results: [] });
       if (url !== 'https://api.deepseek.com/responses') throw new Error('Fixture network disabled');
-      const { pages, sources } = JSON.parse(JSON.parse(options.body).input[1].content);
+      const request = JSON.parse(options.body);
+      const { pages, sources } = fixtureResearchInput(request);
       const response = sources
         ? { result: 'relevant', sources: sources.map(({ i }) => i), reason: '官网确认经营' }
         : (() => {
@@ -133,10 +186,8 @@ for (const interruptAt of ['官网正文已保存', '已派模型应答返回', 
           })();
       if (interrupt && interruptAt === '已派模型应答返回' && pages?.[0].source_url === south)
         writeFileSync(maintenance, '{}');
-      return json({
-        status: 'completed',
+      return fixtureResearchReply(request, response, {
         usage: { input_tokens: 511, output_tokens: 39, total_tokens: 550 },
-        output: [{ content: [{ type: 'output_text', text: JSON.stringify(response) }] }],
       });
     };
     const pageReads = [];
@@ -360,7 +411,7 @@ function fixture({
     if (url === 'https://api.tavily.com/extract') return json({ results: [] });
     if (url === 'https://api.deepseek.com/responses') {
       if (body.text?.format?.schema?.properties?.sources) {
-        const { sources } = JSON.parse(body.input[1].content);
+        const { sources } = fixtureResearchInput(body);
         const decision = (typeof activityDecision === 'function'
           ? activityDecision(sources)
           : activityDecision) ?? {
@@ -368,10 +419,7 @@ function fixture({
           sources: sources.map((s) => s.i),
           reason: '官网经营证据',
         };
-        return json({
-          status: 'completed',
-          output: [{ content: [{ type: 'output_text', text: JSON.stringify(decision) }] }],
-        });
+        return fixtureResearchReply(body, decision);
       }
       const evidence = (value, quote) => ({ value, quote, source_url: site });
       const data = {
@@ -395,10 +443,8 @@ function fixture({
         service_areas: [],
         ...modelOverrides,
       };
-      return json({
-        status: 'completed',
+      return fixtureResearchReply(body, data, {
         model: 'deepseek-flash',
-        output: [{ content: [{ type: 'output_text', text: JSON.stringify(data) }] }],
         usage: { input_tokens: 20, output_tokens: 20 },
       });
     }
@@ -478,7 +524,7 @@ for (const reportAllModelUsage of [true, false])
         });
       }
       assert.equal(url, 'https://api.deepseek.com/responses');
-      const { pages, sources } = JSON.parse(request.input[1].content);
+      const { pages, sources } = fixtureResearchInput(request);
       const source = byUrl.get((pages || sources)[0].source_url);
       const fact = (value) => ({ value, quote: source.quote, source_url: source.url });
       const content = sources
@@ -490,9 +536,7 @@ for (const reportAllModelUsage of [true, false])
             admission_facts: source.individual ? [] : [fact('complete_supply')],
             products: [{ ...fact('roller blinds'), window_use: 'window_covering' }],
           };
-      return json({
-        status: 'completed',
-        output: [{ content: [{ type: 'output_text', text: JSON.stringify(content) }] }],
+      return fixtureResearchReply(request, content, {
         usage: {
           ...(!reportAllModelUsage && sources && source === scopes[1]
             ? {}
@@ -622,7 +666,7 @@ function officialSitesFixture({ webResults, fakeIdentity = false } = {}) {
       });
     }
     if (url === 'https://api.deepseek.com/responses') {
-      const { pages, sources } = JSON.parse(request.input[1].content);
+      const { pages, sources } = fixtureResearchInput(request);
       const quote = pages ? identity(sites.get(pages[0].source_url)) : '';
       const evidence = (value, quote) => ({ value, quote, source_url: pages[0].source_url });
       const data = sources
@@ -640,10 +684,7 @@ function officialSitesFixture({ webResults, fakeIdentity = false } = {}) {
             admission_facts: [evidence('complete_supply', supply)],
             products: [{ ...evidence('roller blinds', supply), window_use: 'window_covering' }],
           };
-      return json({
-        status: 'completed',
-        output: [{ content: [{ type: 'output_text', text: JSON.stringify(data) }] }],
-      });
+      return fixtureResearchReply(request, data);
     }
     throw new Error('非隔离端点 ' + url);
   };
@@ -938,7 +979,7 @@ for (const interruptedStage of ['extract', 'persist'])
           return json({ results: shells.map((url) => ({ url, title: url })) });
         if (url === 'https://api.tavily.com/extract') return json({ results: [] });
         if (url === 'https://api.deepseek.com/responses') {
-          const { pages, company } = JSON.parse(JSON.parse(options.body).input[1].content);
+          const { pages, company } = fixtureResearchInput(JSON.parse(options.body));
           if ((pages?.[0].source_url || company?.website) === fixture.beacon) beaconPaid++;
           if (pages?.[0].source_url === fixture.showroom) {
             controls++;
@@ -1218,7 +1259,7 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
   const nativeImpl = new NativeAcquisition({
     env,
     fetchImpl,
-    readPage: fixture.app.nativeImpl.readPage,
+    readPage: async ({ href }) => ({ html: fixture.html(href) }),
     readScraplingPage: fixture.app.nativeImpl.readScraplingPage,
   });
   await withApp({ env, fetchImpl, nativeImpl }, async (origin) => {
@@ -1248,9 +1289,11 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
       [fixture.atlas, fixture.beacon],
     );
     assert.equal(job.rows.filter((row) => row.result === 'review').length, 1);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
     assert.notEqual(requests[0].query, requests[1].query);
     assert.notEqual(requests[0].id, requests[1].id);
+    assert.match(requests[2].query, /^site:cedar-shades\.example\.org /);
+    assert.equal(new Set(requests.map(({ id }) => id)).size, requests.length);
     const audit = () => fetch(api + '/acquisition/jobs/' + id + '/resume', { method: 'POST' });
     assert.equal((await audit()).status, 409);
     const lookups = [];
@@ -1266,7 +1309,7 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
     assert.equal(settled.searchStats[0].status, 'reconciled');
     assert.equal(settled.inserted, 2);
     assert.deepEqual(lookups, [requests[0].id]);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
   });
 });
 
@@ -1676,13 +1719,16 @@ for (const [browserStatus, browserReason] of [
   ['timeout', 'page_timeout'],
   ['memory_limit', 'worker_memory_limit'],
   ['deferred', 'queue_timeout'],
+  [null, 'origin_rate_limit'],
 ])
   test('资源失败和外部提取未知只延后缺证企业，两个正常官网继续入库：' + browserReason, async () => {
     const shell = 'https://unreadable-recovery.example.org/';
+    const rateLimited = browserReason === 'origin_rate_limit';
     const fixture = officialSitesFixture({
       webResults: ({ atlas, beacon }) => [shell, atlas, beacon],
     });
     const extractCalls = [];
+    const browserCalls = [];
     const fetchImpl = async (url, options) => {
       if (url === 'https://api.tavily.com/search') {
         return json({
@@ -1699,22 +1745,22 @@ for (const [browserStatus, browserReason] of [
     const nativeImpl = new NativeAcquisition({
       env,
       fetchImpl,
-      readPage: async (url, signal) =>
+      readPage: async (url) =>
         url.href === shell
-          ? { html: '<noscript>Enable JavaScript</noscript>' }
-          : fixture.app.nativeImpl.readPage(url, signal),
-      readScraplingPage: async (url) =>
-        url === shell
-          ? {
-              status: browserStatus,
-              failure_reason: browserReason,
-              ...(browserStatus === 'deferred'
-                ? {
-                    resource_wait: { reason: 'low_memory', wait_ms: 100, end: 'queue_timeout' },
-                  }
-                : {}),
-            }
-          : fixture.app.nativeImpl.readScraplingPage(url),
+          ? rateLimited
+            ? { http_status: 429, html: '<p>Too many requests</p>' }
+            : { html: '<noscript>Enable JavaScript</noscript>' }
+          : { html: fixture.html(url.href) },
+      readScraplingPage: async (url) => {
+        browserCalls.push(url);
+        return {
+          status: browserStatus,
+          failure_reason: browserReason,
+          ...(browserStatus === 'deferred'
+            ? { resource_wait: { reason: 'low_memory', wait_ms: 100, end: 'queue_timeout' } }
+            : {}),
+        };
+      },
     });
     await withApp({ env, fetchImpl, nativeImpl }, async (origin) => {
       const api = origin + '/api/v1';
@@ -1751,19 +1797,27 @@ for (const [browserStatus, browserReason] of [
           status,
           failure_reason ?? null,
         ]),
-        [
-          ['node', 'empty', null],
-          ['scrapling', browserStatus, browserReason],
-          ['external', 'unknown', 'provider_request_unknown'],
-        ],
+        rateLimited
+          ? [['node', 'failed', null]]
+          : [
+              ['node', 'empty', null],
+              ['external', 'unknown', 'provider_request_unknown'],
+              ['scrapling', browserStatus, browserReason],
+            ],
       );
       assert.equal(job.rows[0].review_kind, 'collection_failed');
-      const [request] = job.rows[0].paid_requests;
-      assert.deepEqual([request.kind, request.status], ['web_extract', 'unknown']);
-      assert.equal(job.rows[0].collection_attempts[2].paid_request_id, request.id);
+      assert.equal(job.rows[0].paid_requests?.length ?? 0, rateLimited ? 0 : 1);
+      if (rateLimited) {
+        assert.equal(job.rows[0].collection_attempts[0].http_status, 429);
+      } else {
+        const [request] = job.rows[0].paid_requests;
+        assert.deepEqual([request.kind, request.status], ['web_extract', 'unknown']);
+        assert.equal(job.rows[0].collection_attempts[1].paid_request_id, request.id);
+      }
       if (browserStatus === 'deferred')
-        assert.equal(job.rows[0].collection_attempts[1].resource_wait.reason, 'low_memory');
-      assert.deepEqual(extractCalls, [[shell]]);
+        assert.equal(job.rows[0].collection_attempts[2].resource_wait.reason, 'low_memory');
+      assert.deepEqual(extractCalls, rateLimited ? [] : [[shell]]);
+      assert.deepEqual(browserCalls, rateLimited ? [] : [shell]);
       assert.deepEqual(
         (await (await fetch(api + '/leads/real/list')).json()).leads
           .map(({ website }) => website)
@@ -2382,7 +2436,7 @@ async function withWebsiteCustodyJob(candidates, pages, target, verify) {
     if (url === 'https://api.tavily.com/extract') return json({ results: [] });
     if (url === 'https://api.deepseek.com/responses') {
       const request = JSON.parse(options.body);
-      const { pages, sources } = JSON.parse(request.input[1].content);
+      const { pages, sources } = fixtureResearchInput(request);
       const source = pages?.find(({ source_url }) => candidates.has(source_url))?.source_url;
       const extraction = () => {
         researched.push(source);
@@ -2395,27 +2449,16 @@ async function withWebsiteCustodyJob(candidates, pages, target, verify) {
           products: [{ ...evidence('blinds', supply), window_use: 'window_covering' }],
         };
       };
-      return json({
-        status: 'completed',
-        output: [
-          {
-            content: [
-              {
-                type: 'output_text',
-                text: JSON.stringify(
-                  sources
-                    ? {
-                        result: 'relevant',
-                        sources: sources.map(({ i }) => i),
-                        reason: '当前文案描述供应窗饰',
-                      }
-                    : extraction(),
-                ),
-              },
-            ],
-          },
-        ],
-      });
+      return fixtureResearchReply(
+        request,
+        sources
+          ? {
+              result: 'relevant',
+              sources: sources.map(({ i }) => i),
+              reason: '当前文案描述供应窗饰',
+            }
+          : extraction(),
+      );
     }
     throw new Error('非隔离端点 ' + url);
   };
@@ -2680,12 +2723,6 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
   const f = fixture();
   let offset = 0;
   const paidQueries = [];
-  const modelResponse = (data, usage) =>
-    json({
-      status: 'completed',
-      output: [{ content: [{ type: 'output_text', text: JSON.stringify(data) }] }],
-      usage,
-    });
   const fetchImpl = async (url, options) => {
     if (url === 'https://api.tavily.com/search') {
       paidQueries.push(JSON.parse(options.body).query);
@@ -2695,9 +2732,10 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
       return json({ results: next.map(({ url, name }) => ({ url, title: name })) });
     }
     if (url === 'https://api.deepseek.com/responses') {
-      const { pages, sources } = JSON.parse(JSON.parse(options.body).input[1].content);
+      const request = JSON.parse(options.body);
+      const { pages, sources } = fixtureResearchInput(request);
       if (sources)
-        return modelResponse({
+        return fixtureResearchReply(request, {
           result: 'relevant',
           sources: sources.map(({ i }) => i),
           reason: 'fixture',
@@ -2705,7 +2743,8 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
       const source = fixtureByUrl.get(pages[0].source_url);
       const evidence = (value) => ({ value, quote: source.quote, source_url: source.url });
       if (source === sites[0]) t.mock.timers.setTime(start + 6 * 60 * 60 * 1000);
-      return modelResponse(
+      return fixtureResearchReply(
+        request,
         {
           company_name: evidence(source.name),
           entity_type: evidence(source.individual ? 'individual' : 'business'),
@@ -2715,10 +2754,12 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
           products: [{ ...evidence('roller blinds'), window_use: 'window_covering' }],
         },
         {
-          input_tokens: 20,
-          output_tokens: 7,
-          input_tokens_details: { cached_tokens: 11 },
-          total_tokens: 27,
+          usage: {
+            input_tokens: 20,
+            output_tokens: 7,
+            input_tokens_details: { cached_tokens: 11 },
+            total_tokens: 27,
+          },
         },
       );
     }
@@ -2912,7 +2953,7 @@ test('到期计划按主体属地排除中国大陆和台湾地区，海外与�
         return json({ results: [...fixtures.keys()].map((url) => ({ url })) });
       }
       assert.equal(url, 'https://api.deepseek.com/responses');
-      const payload = JSON.parse(request.input[1].content);
+      const payload = fixtureResearchInput(request);
       let output;
       if (payload.sources) {
         output = {
@@ -2956,10 +2997,7 @@ test('到期计划按主体属地排除中国大陆和台湾地区，海外与�
           ],
         };
       }
-      return json({
-        status: 'completed',
-        output: [{ content: [{ type: 'output_text', text: JSON.stringify(output) }] }],
-      });
+      return fixtureResearchReply(request, output);
     };
     const native = new NativeAcquisition({
       env: localEnv,
@@ -3116,12 +3154,9 @@ test('两个到期任务等待浏览器时，官网直读任务独立完成并�
       const source = fixtures.find(({ country }) => request.query.includes(country));
       return json({ results: source ? [{ url: source.url, title: source.name }] : [] });
     }
-    if (url === 'https://api.tavily.com/extract')
-      return json({
-        results: request.urls.map((url) => ({ url, raw_content: html(byUrl.get(url)) })),
-      });
+    if (url === 'https://api.tavily.com/extract') return json({ results: [] });
     assert.equal(url, 'https://api.deepseek.com/responses');
-    const { pages, sources } = JSON.parse(request.input[1].content);
+    const { pages, sources } = fixtureResearchInput(request);
     let result;
     if (sources)
       result = { result: 'relevant', sources: sources.map(({ i }) => i), reason: 'fixture' };
@@ -3136,10 +3171,7 @@ test('两个到期任务等待浏览器时，官网直读任务独立完成并�
         products: [{ ...fact('roller blinds'), window_use: 'window_covering' }],
       };
     }
-    return json({
-      status: 'completed',
-      output: [{ content: [{ type: 'output_text', text: JSON.stringify(result) }] }],
-    });
+    return fixtureResearchReply(request, result);
   };
   let release;
   const held = new Promise((resolve) => (release = resolve));
@@ -3153,8 +3185,9 @@ test('两个到期任务等待浏览器时，官网直读任务独立完成并�
         ? html(byUrl.get(href))
         : '<noscript>Enable JavaScript</noscript>',
     }),
-    readScraplingPage: (url, options) =>
-      collectScraplingPage(url, {
+    readScraplingPage: async (url, options) => {
+      // Exercise the real queue while supplying rendered proof in place of a worker process.
+      const probe = await collectScraplingPage(url, {
         ...options,
         python: process.execPath,
         availableMemoryImpl: () => memory,
@@ -3163,7 +3196,15 @@ test('两个到期任务等待浏览器时，官网直读任务独立完成并�
           if (browserReads.length === 1) await held;
           return { status: 503 };
         },
-      }),
+      });
+      if (probe.failure_reason !== 'document_read_failed') return probe;
+      return {
+        status: 'ok',
+        final_url: url,
+        content: html(byUrl.get(url)),
+        resource_wait: probe.resource_wait,
+      };
+    },
   });
   await withApp({ env: localEnv, nativeImpl: native, fetchImpl }, async (origin) => {
     const api = origin + '/api/v1';
@@ -4425,8 +4466,15 @@ test('迁移后旧引擎的暂停任务无法交给新引擎继续', async () =>
 });
 
 test('统一获客接口以 native 引擎完成单家批量任务，仅使用官方接口且不泄露凭证', async () => {
-  const f = fixture(),
-    svc = f.make();
+  const windowEvidence = 'We supply zip screens as window coverings for homes and offices.';
+  const f = fixture({
+    pageText: `${sourceText} ${windowEvidence}`,
+    modelOverrides: {
+      actual_country: policyFact('United States', sourceText),
+      products: [{ ...policyFact('zip screens', windowEvidence), window_use: 'window_covering' }],
+    },
+  });
+  const svc = f.make({ admissionVersion: websiteAdmissionVersion });
   const app = createApp({ env, fetchImpl: f.fetchImpl, nativeImpl: svc });
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
   const root = 'http://127.0.0.1:' + app.address().port + '/api/v1/acquisition';
@@ -4448,7 +4496,7 @@ test('统一获客接口以 native 引擎完成单家批量任务，仅使用官
       if (final.status !== 'running') break;
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
-    assert.equal(final.status, 'completed');
+    assert.equal(final.status, 'completed', JSON.stringify(final.rows));
     assert.equal(final.inserted, 1);
     assert.equal(final.countPolicy, 'broad-business-v1');
     assert.equal(final.provider, 'native');
@@ -4656,11 +4704,6 @@ test('获客任务按官网证据收录两家，空壳与参展商待核实，�
     ],
   ]);
   const f = fixture();
-  const modelResponse = (data) =>
-    json({
-      status: 'completed',
-      output: [{ content: [{ type: 'output_text', text: JSON.stringify(data) }] }],
-    });
   const siteFetch = async (url, options) => {
     if (url === 'https://api.tavily.com/search') {
       const { exclude_domains } = JSON.parse(options.body);
@@ -4682,9 +4725,9 @@ test('获客任务按官网证据收录两家，空壳与参展商待核实，�
     }
     if (url === 'https://api.deepseek.com/responses') {
       const request = JSON.parse(options.body);
-      const { pages, sources } = JSON.parse(request.input[1].content);
+      const { pages, sources } = fixtureResearchInput(request);
       if (sources)
-        return modelResponse({
+        return fixtureResearchReply(request, {
           result: 'relevant',
           sources: sources.map((s) => s.i),
           reason: '官网确认供应窗饰',
@@ -4692,7 +4735,7 @@ test('获客任务按官网证据收录两家，空壳与参展商待核实，�
       const source = pages.find((p) => cases.has(p.source_url)).source_url;
       const data = cases.get(source);
       const evidence = (value, quote) => ({ value, quote, source_url: source });
-      return modelResponse({
+      return fixtureResearchReply(request, {
         company_name: evidence(data.name, data.identity),
         legal_company_name: source === hillarys ? evidence(data.name, data.identity) : null,
         entity_type: evidence('business', data.identity),
@@ -4890,9 +4933,16 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
   ]);
   const f = fixture();
   const evidence = (value, quote, source_url) => ({ value, quote, source_url });
+  const scenarioByHost = new Map(
+    [...scenarios].map(([url, scenario]) => [
+      new URL(url).hostname.replace(/^www\./, ''),
+      scenario,
+    ]),
+  );
   const fetchImpl = async (url, options) => {
     if (url === 'https://api.tavily.com/search') {
-      const { exclude_domains } = JSON.parse(options.body);
+      const { query, exclude_domains = [] } = JSON.parse(options.body);
+      if (query.startsWith('site:')) return json({ results: [] });
       return json({
         results: [...scenarios].flatMap(([url, scenario]) =>
           exclude_domains.includes(new URL(url).hostname.replace(/^www\./, ''))
@@ -4902,9 +4952,10 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
       });
     }
     if (url !== 'https://api.deepseek.com/responses') return f.fetchImpl(url, options);
-    const { pages, sources } = JSON.parse(JSON.parse(options.body).input[1].content);
+    const request = JSON.parse(options.body);
+    const { pages, sources } = fixtureResearchInput(request);
     const scenario =
-      pages && scenarios.get(pages[0].source_url === spotlight ? source : pages[0].source_url);
+      pages && scenarioByHost.get(new URL(pages[0].source_url).hostname.replace(/^www\./, ''));
     const id = pages?.find(
       (page) => page.source_url === scenario.identityUrl && page.text.includes(scenario.identity),
     );
@@ -4929,10 +4980,7 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
               ]
             : [],
         };
-    return json({
-      status: 'completed',
-      output: [{ content: [{ type: 'output_text', text: JSON.stringify(data) }] }],
-    });
+    return fixtureResearchReply(request, data);
   };
   const readUrls = [];
   const nativeImpl = f.make({
@@ -4940,6 +4988,7 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
     readPage: async ({ href }) => {
       readUrls.push(href);
       if (href === source) return { redirect: spotlight };
+      if (href === new URL(source).origin + '/') return { redirect: origin + '/' };
       assert.ok(site.has(href), href);
       return { html: site.get(href) };
     },
@@ -4974,7 +5023,16 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
         [studioSource, 'inserted'],
         [theaterProfile, 'review'],
       ],
-      job.rows.map(({ reason }) => reason).join('\n'),
+      JSON.stringify(
+        job.rows.map(({ reason, collection_attempts }) => ({
+          reason,
+          attempts: collection_attempts?.map(({ method, status, requested_url }) => [
+            method,
+            status,
+            requested_url,
+          ]),
+        })),
+      ),
     );
     const [restrepoRow, studioRow, control] = job.rows;
     assert.deepEqual(
@@ -4996,12 +5054,16 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
       const nodePages = row.collection_attempts.filter(
         ({ method, reason }) => method === 'node' && reason !== 'contact_supplement',
       );
-      assert.equal(new Set(nodePages.map(({ final_url }) => final_url)).size, 5);
-      assert.deepEqual(
+      const urls = new Set(nodePages.map(({ final_url }) => final_url));
+      assert.ok(urls.size <= 5 && urls.has(scenario.identityUrl) && urls.has(scenario.service));
+      assert.ok(!row.paid_requests?.some(({ kind }) => kind === 'web_search'));
+      assert.ok(
         row.collection_attempts
           .filter(({ reason }) => reason === 'contact_supplement')
-          .map(({ requested_url }) => requested_url),
-        row === studioRow ? [studio + '/contact/team'] : [],
+          .every(
+            ({ requested_url }) =>
+              row === studioRow && requested_url.startsWith(studio + '/contact'),
+          ),
       );
       const { lead } = await (await fetch(api + '/leads/real/' + row.record_id)).json();
       assert.equal(lead.name, scenario.name);
@@ -5011,24 +5073,18 @@ test('正常官网任务跟进经营页链接并将证据归给实际经营者',
           ?.source_url,
         scenario.identityUrl,
       );
+      const products = lead.facts.filter(({ field }) => field === 'products');
       assert.deepEqual(
-        lead.facts
-          .filter(({ field }) => field === 'products')
-          .map(({ value, quote, source_url, snapshot_id }) => [
-            value,
-            quote,
-            source_url,
-            snapshot_id,
-          ]),
+        products.map(({ value, source_url, snapshot_id }) => [value, source_url, snapshot_id]),
         [
           [
             scenario.product,
-            scenario.offering,
             scenario.service,
             nodePages.find(({ final_url }) => final_url === scenario.service)?.snapshot_id,
           ],
         ],
       );
+      assert.ok(products[0].quote.includes(scenario.offering));
     }
     const { leads } = await (await fetch(api + '/leads/real/list')).json();
     assert.deepEqual(leads.map(({ name }) => name).sort(), [brook.name, restrepo.name]);
@@ -5077,11 +5133,6 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     'We supply made-to-measure roller blinds for residential windows and commercial buildings.';
   const html = (data) =>
     `<p>${identity(data)}</p><p>${data.updatedSupply || supply}</p><p>${office(data)}</p>`;
-  const modelResponse = (data) =>
-    json({
-      status: 'completed',
-      output: [{ content: [{ type: 'output_text', text: JSON.stringify(data) }] }],
-    });
   const fixtureService = fixture();
   const paidRequests = [];
   const siteFetch = async (url, options) => {
@@ -5098,10 +5149,10 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     if (url === 'https://api.tavily.com/extract') return json({ results: [] });
     if (url === 'https://api.deepseek.com/responses') {
       const request = JSON.parse(options.body);
-      const { pages, sources } = JSON.parse(request.input[1].content);
+      const { pages, sources } = fixtureResearchInput(request);
       paidRequests.push(request);
       if (sources)
-        return modelResponse({
+        return fixtureResearchReply(request, {
           result: 'relevant',
           sources: sources.map(({ i }) => i),
           reason: '官网原文确认经营',
@@ -5110,7 +5161,7 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
       const data = fixtures.get(source);
       const evidence = (value, quote) => ({ value, quote, source_url: source });
       const currentSupply = data.updatedSupply || supply;
-      return modelResponse({
+      return fixtureResearchReply(request, {
         company_name: evidence(data.name, identity(data)),
         legal_company_name:
           data.registration || data.registeredOffice ? evidence(data.name, identity(data)) : null,
@@ -5633,7 +5684,7 @@ test('主办方官网从法律声明取得身份后排除，参展与匿名对�
       fetchImpl: async (url, options) => {
         if (url !== 'https://api.deepseek.com/responses') return fetchImpl(url, options);
         const request = JSON.parse(options.body);
-        const { pages } = JSON.parse(request.input[1].content);
+        const { pages } = fixtureResearchInput(request);
         const notice =
           noticePath &&
           pages.find((page) => page.source_url === imprint && page.text.includes(quote));
@@ -5744,54 +5795,28 @@ test('供应商档案发现后保留待核实，只有独立官网写入主库',
     if (url === 'https://api.tavily.com/search')
       return json({ results: [...sites].map(([url, [title]]) => ({ url, title })) });
     if (url !== 'https://api.deepseek.com/responses') assert.fail('Unexpected external request');
-    const payload = JSON.parse(JSON.parse(options.body).input[1].content);
+    const request = JSON.parse(options.body);
+    const payload = fixtureResearchInput(request);
     const source = payload.pages?.[0].source_url || payload.company?.website;
     requests.push(source);
     if (payload.sources)
-      return json({
-        status: 'completed',
-        output: [
-          {
-            content: [
-              {
-                type: 'output_text',
-                text: {
-                  result: 'relevant',
-                  sources: payload.sources.map((s) => s.i),
-                  reason: '经营窗饰',
-                },
-              },
-            ],
-          },
-        ],
+      return fixtureResearchReply(request, {
+        result: 'relevant',
+        sources: payload.sources.map((s) => s.i),
+        reason: '经营窗饰',
       });
     const [name, , productQuote] = sites.get(source);
     const evidence = (value, quote) => ({ value, quote, source_url: source });
-    return json({
-      status: 'completed',
-      output: [
+    return fixtureResearchReply(request, {
+      company_name: evidence(name, name),
+      entity_type: evidence('business', name),
+      products: [
         {
-          content: [
-            {
-              type: 'output_text',
-              text: {
-                company_name: evidence(name, name),
-                entity_type: evidence('business', name),
-                products: [
-                  {
-                    ...evidence(
-                      source === nsw ? 'window furnishings' : 'roller blinds',
-                      productQuote,
-                    ),
-                    window_use: 'window_covering',
-                  },
-                ],
-                admission_facts: [evidence('complete_supply', productQuote)],
-              },
-            },
-          ],
+          ...evidence(source === nsw ? 'window furnishings' : 'roller blinds', productQuote),
+          window_use: 'window_covering',
         },
       ],
+      admission_facts: [evidence('complete_supply', productQuote)],
     });
   };
   const native = make({

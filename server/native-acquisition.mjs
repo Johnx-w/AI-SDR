@@ -74,6 +74,7 @@ import {
   planWebsitePages,
   combineWebsiteEvidence,
   mergeWebsiteSocial,
+  websiteOperatingPagePriority,
   websitePagePriority,
   websiteRegionPath,
   websiteScope,
@@ -1028,6 +1029,7 @@ export class NativeAcquisition {
     const enqueue = (url, content) => {
       const candidates = planWebsitePages(url, content, {
         includeProducts: unified,
+        includeServiceDetails: subjectFlow,
         target,
         matchedPages,
         regionPath,
@@ -1757,6 +1759,7 @@ export class NativeAcquisition {
           return /about|company|terms|legal|impressum|locations|showroom/.test(path) ? 2 : 0;
         if (reason === 'missing_market_evidence')
           return /contact|locations|showrooms|stores|terms/.test(path) ? 2 : 0;
+        if (subjectFlow) return websiteOperatingPagePriority(url, matchedPages);
         return /\/(?:news|blog|local)\//.test(path)
           ? -2
           : /manufactur|\/(?:cat|collections?|products?)\/|about|product-range/.test(path)
@@ -1776,7 +1779,10 @@ export class NativeAcquisition {
         await extractMissing(urls, 'targeted_search');
       };
       if (subjectFlow && !ownerHints) {
-        const linked = queue.filter((url) => !visited.has(url) && rank(url) > 0).slice(0, 2);
+        const linked = queue
+          .filter((url) => !visited.has(url) && rank(url) > 0)
+          .sort((a, b) => rank(b) - rank(a))
+          .slice(0, 2);
         if (linked.length) {
           await readSuggestions(linked);
           if (linked.some((url) => researchPages.has(url))) return linked;

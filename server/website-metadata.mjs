@@ -418,6 +418,8 @@ const aboutPage = /\/about(?:[-_]us)?(?:\.html?)?\/?$/i;
 const productDetail = /\/motorized-shad(?:es|ing)(?:\.html?)?\/?$/i;
 const productIndex =
   /\/(?:products?|collections?|shop|services?|blinds(?:-range)?|shutters|curtains|awnings)\/?$/i;
+const catalogDetailPath = /\/(?:products?|collections?)\/[^/]/i;
+const serviceDetailPath = /\/services?\/[^/]/i;
 const contactPath =
   /(?:^|[\s/_-])(?:contacts?(?:us|o)?|kontakt|contatti|contacto|showrooms?|locations?|stores?|branches|stockists?)(?=$|[\s/_.-])/i;
 
@@ -456,6 +458,21 @@ function productIndexPath(path) {
   return path.replace(/\/page\/\d+\/?$/i, '');
 }
 
+export function websiteOperatingPagePriority(url, matchedPages) {
+  const path = websiteScope(url)?.path || '';
+  if (/\/(?:news|blog|local)\//i.test(path)) return -2;
+  if (
+    matchedPages?.has(url) ||
+    productDetail.test(path) ||
+    productIndex.test(productIndexPath(path)) ||
+    catalogDetailPath.test(path) ||
+    serviceDetailPath.test(path) ||
+    /manufactur|\/cat\/|product-range/i.test(path)
+  )
+    return 2;
+  return /about/i.test(path) ? 1 : 0;
+}
+
 export function websiteRegionPath(url) {
   const path = websiteScope(url)?.path || '';
   return path.match(
@@ -491,7 +508,7 @@ export function websitePagePriority(url, includeProducts = false, matchedPages, 
 export function planWebsitePages(
   sourceUrl,
   content = '',
-  { includeProducts = false, target, matchedPages, regionPath } = {},
+  { includeProducts = false, includeServiceDetails = false, target, matchedPages, regionPath } = {},
 ) {
   const base = websiteScope(sourceUrl);
   if (!base) return [];
@@ -515,7 +532,8 @@ export function planWebsitePages(
     const matchedProduct =
       includeProducts &&
       next?.domain === base.domain &&
-      /\/(?:products?|collections?)\/[^/]/i.test(next.path) &&
+      (catalogDetailPath.test(next.path) ||
+        (includeServiceDetails && serviceDetailPath.test(next.path))) &&
       label.length <= 100 &&
       (target?.product_scope === 'specific'
         ? productsRelevant([label], target) === 'matched'
