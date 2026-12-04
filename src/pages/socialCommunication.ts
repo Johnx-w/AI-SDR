@@ -42,6 +42,9 @@ export type Inbox = {
   hasPhoneEcho?: boolean;
   mode?: 'draft' | 'auto';
   instruction?: string | null;
+  materialIds?: string[] | null;
+  handoffText?: string;
+  pilotAllowed?: boolean;
   version?: number;
   conversationCount?: number;
 };
@@ -60,6 +63,7 @@ export type WhatsAppThread = {
   canSend: boolean;
   issue: string;
   uncertainId: number | null;
+  handoffReason: string;
   draft: {
     state: 'queued' | 'scheduled' | 'ready' | 'review';
     body: string;

@@ -25,6 +25,86 @@ const executablePath = [
 const canRun = Boolean(executablePath && existsSync('dist/index.html'));
 
 test(
+  '桌面及手机从社媒沟通设置号码素材、试聊并在原对话人工接管',
+  { skip: !canRun, timeout: 45000 },
+  async (t) => {
+    const f = await startWhatsAppFixture({ authGateway: true });
+    t.after(f.close);
+    const browser = await chromium.launch({ executablePath });
+    t.after(() => browser.close());
+    const north = await f.connectMeta();
+    const south = await f.connectMeta(unboundPhone);
+    const linked = await f.api('whatsapp/baileys', { body: { name: '备用账号' } });
+    await f.completeLink(linked.id);
+    await f.saveFaq(faqId(1), '09:00 至 17:00。');
+    await f.saveFaq(faqId(2), '10:00 至 18:00。');
+    const project = await f.addProject('客服', '', [faqId(1)]);
+    await f.saveNumber(north.id, { projectId: project.id, instruction: '北美客服' });
+    await f.saveNumber(south.id, { projectId: project.id });
+    await f.saveNumber(linked.id, { projectId: project.id, materialIds: [] });
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 900 },
+      httpCredentials: { username: 'owner', password: users.owner },
+    });
+    await page.goto(f.origin);
+    await page.getByRole('link', { name: '社媒沟通', exact: true }).click();
+    await page.getByRole('button', { name: '渠道设置' }).click();
+    const settings = page.getByRole('region', { name: '渠道设置' });
+    const edit = settings.getByRole('button', { name: '编辑 接待备用号' });
+    await edit.click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('引用素材', { exact: true }).selectOption('number');
+    const choices = dialog
+      .getByRole('group', { name: '此号码的素材' })
+      .getByLabel('选择 ' + hours, { exact: true });
+    await choices.first().waitFor();
+    for (const choice of await choices.all()) await choice.setChecked(!(await choice.isChecked()));
+    await dialog.getByLabel('回复语气', { exact: true }).selectOption('number');
+    await dialog.getByLabel('号码回复语气').fill('英国客服');
+    await dialog.getByLabel('转人工提示（可选）').fill('我帮您核实，稍后由同事继续回复。');
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    async function preview(account, question, expected) {
+      await settings.getByRole('button', { name: '试聊 ' + account, exact: true }).click();
+      await dialog.getByLabel('客户问题').fill(question);
+      await dialog.getByRole('button', { name: '生成试聊回复' }).click();
+      await dialog.getByText(expected, { exact: true }).waitFor();
+      const bounds = await dialog.boundingBox();
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width);
+      await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    }
+    await preview('北美销售', hours, '北美客服 09:00 至 17:00。');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await preview('接待备用号', hours, '英国客服 10:00 至 18:00。');
+    await preview('备用账号', hours, '当前号码没有足够的已选素材，请核对引用素材');
+    assert.equal(f.sent.length, 0);
+
+    f.designatePilot(south.id);
+    await f.saveNumber(south.id, { mode: 'auto' });
+    await f.metaEvent(south.id, 'browser-unknown', '火星气压是多少？');
+    await eventually(() => f.sent.length === 1, '测试通道收到接管提示');
+    await page.getByRole('button', { name: /^全部会话/ }).click();
+    await page
+      .getByRole('region', { name: '会话列表' })
+      .getByRole('button', { name: /同一客户/ })
+      .click();
+    const conversation = page.getByRole('region', { name: '会话内容' });
+    await conversation.getByText('已转人工，自动回复已暂停', { exact: true }).waitFor();
+    await conversation.getByText('火星气压是多少？', { exact: true }).waitFor();
+    await conversation.getByText('我帮您核实，稍后由同事继续回复。', { exact: true }).waitFor();
+    await conversation.getByLabel('回复内容').fill('我已经接手，会继续为您处理。');
+    await conversation.getByRole('button', { name: '发送回复', exact: true }).click();
+    await conversation.getByRole('button', { name: '恢复自动回复' }).click();
+    await conversation
+      .getByText('已转人工，自动回复已暂停', { exact: true })
+      .waitFor({ state: 'hidden' });
+    assert.equal(f.sent.length, 2);
+    assert.equal(f.sent[1].body, '我已经接手，会继续为您处理。');
+  },
+);
+
+test(
   '从社媒沟通进入，两种接入设置、素材、回复和跨设备协作走正式界面',
   { skip: !canRun, timeout: 45000 },
   async (t) => {
@@ -184,8 +264,8 @@ test(
     dialog = desktop.getByRole('dialog');
     await dialog.getByLabel('所属项目').selectOption({ label: '共同项目' });
     assert.equal(await dialog.getByLabel('AI 回复方式').inputValue(), 'draft');
-    await dialog.getByLabel('提示词来源').selectOption('number');
-    await dialog.getByLabel('号码提示词').fill('先打招呼');
+    await dialog.getByLabel('回复语气', { exact: true }).selectOption('number');
+    await dialog.getByLabel('号码回复语气').fill('先打招呼');
     await dialog.getByRole('button', { name: '保存', exact: true }).click();
     await settings.getByText(/Baileys 扫码 · 共同项目/).waitFor();
 

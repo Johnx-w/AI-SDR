@@ -48,6 +48,11 @@ const recoveryMs = 120000;
 const draftMaxAge = 180000;
 const clientKey = (v) => typeof v === 'string' && /^[\w-]{8,100}$/.test(v);
 const array = (v) => (Array.isArray(v) ? v : []);
+const handoffNotice = (number, question) =>
+  number.handoff_text ||
+  (/\p{Script=Han}/u.test(question)
+    ? '我帮您确认一下，稍后由同事继续回复您。'
+    : 'Let me check that for you. Someone from our team will follow up here.');
 export const metaAvailable = (env) =>
   graphId(env.SOCIAL_WHATSAPP_APP_ID) &&
   Boolean(env.SOCIAL_WHATSAPP_APP_SECRET) &&
@@ -73,7 +78,7 @@ export class WhatsAppInbox {
     loadBaileys,
   }) {
     Object.assign(this, { env, knowledge, getDraftModel, isMaintaining, now, pollMs, autoDelayMs });
-    this.store = new WhatsAppStore(env.OUTREACH_DB_PATH || ':memory:');
+    this.store = new WhatsAppStore(env.OUTREACH_DB_PATH || ':memory:', env);
     this.db = this.store.db;
     this.meta = whatsappApi(env, fetchImpl);
     this.credentials = whatsappCredentials(env.WHATSAPP_CREDENTIAL_KEY);
@@ -159,6 +164,52 @@ export class WhatsAppInbox {
     const session = randomUUID();
     this.verifications.set(session, { asset, owner: user.name, expires: this.now() + 600000 });
     return { session };
+  }
+
+  async agentEligibility(id) {
+    const number = this.store.number(id);
+    if (!number?.display) throw whatsappError(404, '号码不存在');
+    if (number.transport !== 'meta' || number.disconnected || !metaAvailable(this.env))
+      return { eligible: null, reason: '请先通过 Meta Cloud API 连接号码，再检查资格。' };
+    let token;
+    try {
+      token = this.credentials.open(number.secret, 'meta:' + id);
+    } catch {
+      throw whatsappError(409, '号码凭据无法读取，请重新授权');
+    }
+    return this.meta.agentEligibility(id, token);
+  }
+
+  async preview(id, user, input) {
+    const question = text(input?.question, 4000, true);
+    const read = () => {
+      const number = this.store.number(id);
+      if (!number?.display || !this.store.permitted(number.project, user))
+        throw whatsappError(404, '号码不存在或无权访问');
+      const project = this.store.project(number.project);
+      if (!project) throw whatsappError(409, '请在渠道设置为号码绑定项目');
+      return { number, project };
+    };
+    const { number, project } = read();
+    const messages = [{ body: question, type: 'text' }];
+    const context = this.replyContext(number, project, messages);
+    const result = await prepareWhatsAppReply(
+      this.getDraftModel(),
+      context.evidence,
+      context.writing,
+      false,
+    );
+    const current = read();
+    if (this.replyContext(current.number, current.project, messages).stamp !== context.stamp)
+      throw whatsappError(409, '号码或引用素材已更新，请重新试聊');
+    if (!result.reason) return { outcome: 'reply', body: result.body, sources: result.sources };
+    const unavailable = result.unavailable;
+    return {
+      outcome: unavailable ? 'unavailable' : 'handoff',
+      body: unavailable ? '' : handoffNotice(number, question),
+      reason: result.reason,
+      sources: result.sources,
+    };
   }
 
   verification(id, user) {
@@ -445,7 +496,13 @@ export class WhatsAppInbox {
         Number(changed),
       );
     if (imported) imported.add(thread);
-    else this.store.refresh(thread, now, !outgoing, live && !outgoing && !changed);
+    else
+      this.store.refresh(
+        thread,
+        now,
+        !outgoing,
+        live && !outgoing && !changed && phone === this.store.pilotNumber,
+      );
   }
 
   receipt(phone, provider, status, client) {
@@ -484,6 +541,19 @@ export class WhatsAppInbox {
     });
   }
 
+  resumeThread(id, user) {
+    return this.store.atomic(() => {
+      const row = this.store.authorizedThread(id, user);
+      if (!row.handoff_reason) return { resumed: true };
+      if (row.pending_id || this.store.uncertain(id))
+        throw whatsappError(409, '请先处理客户消息并确认回复结果');
+      this.db
+        .prepare("UPDATE wa_threads SET handoff_reason='',version=version+1 WHERE id=?")
+        .run(id);
+      return { resumed: true };
+    });
+  }
+
   retryDraft(id, user) {
     return this.store.atomic(() => {
       const row = this.store.authorizedThread(id, user);
@@ -494,7 +564,12 @@ export class WhatsAppInbox {
         throw whatsappError(409, '没有需要起草的来信');
       const previous = this.store.draft(id);
       if (previous?.state === 'queued') return { status: 'queued' };
-      this.db.prepare(`UPDATE wa_threads SET version=version+1,status='open' WHERE id=?`).run(id);
+      this.db
+        .prepare(
+          `UPDATE wa_threads SET version=version+1,
+        status=CASE WHEN handoff_reason<>'' THEN 'review' ELSE 'open' END WHERE id=?`,
+        )
+        .run(id);
       this.store.enqueue(
         this.store.thread(id),
         this.store.message(row.pending_id),
@@ -579,6 +654,7 @@ export class WhatsAppInbox {
       this.sendable(thread, number);
       if (thread.pending_id !== expected)
         throw whatsappError(409, '有新消息或已经有人回复，请核对会话记录');
+      let handoff = '';
       if (automatic) {
         const draft = this.store.draft(id);
         if (
@@ -589,6 +665,7 @@ export class WhatsAppInbox {
           draft.basis !== this.basis(thread, number)?.stamp
         )
           throw whatsappError(409, '发送前复核未通过，请人工确认');
+        handoff = draft.reason;
       }
       const target = this.store.message(expected)?.provider ?? null;
       let provider = null;
@@ -629,8 +706,12 @@ export class WhatsAppInbox {
           this.now(),
           user.name,
           target,
-          automatic ? 'ai' : 'page',
+          handoff ? 'handoff' : automatic ? 'ai' : 'page',
         );
+      if (handoff)
+        this.db
+          .prepare("UPDATE wa_threads SET handoff_reason=?,status='review' WHERE id=?")
+          .run(handoff, id);
       this.store.refresh(id, this.now());
       return { id: Number(record.lastInsertRowid), phone: number.id, status: 'sending' };
     });
@@ -688,24 +769,39 @@ export class WhatsAppInbox {
     if (number.disconnected) return;
     const project = this.store.project(number.project);
     if (!project || !thread.pending_id) return;
-    const messages = this.store.unanswered(thread.id).reverse();
-    const evidence = replyEvidence(this.knowledge(), project, messages, this.now());
+    return this.replyContext(number, project, this.store.unanswered(thread.id).reverse());
+  }
+
+  replyContext(number, project, messages) {
+    const materials = number.material_ids ?? project.material_ids;
+    const evidence = replyEvidence(this.knowledge(), materials, messages, this.now());
     const writing = number.instruction ?? project.instruction;
     return {
       evidence,
       writing,
-      stamp: JSON.stringify([project.id, project.material_ids, writing, evidence.fingerprint]),
+      stamp: JSON.stringify([
+        project.id,
+        materials,
+        writing,
+        number.handoff_text,
+        evidence.fingerprint,
+      ]),
     };
   }
 
+  mayAutoReply(thread, number, job) {
+    return (
+      job.allow_auto &&
+      number.id === this.store.pilotNumber &&
+      number.mode === 'auto' &&
+      job.received >= number.auto_since &&
+      thread.status === 'open' &&
+      !thread.handoff_reason
+    );
+  }
+
   automaticIssue(thread, number, job) {
-    if (
-      !job.allow_auto ||
-      number.mode !== 'auto' ||
-      job.received < number.auto_since ||
-      thread.status !== 'open'
-    )
-      return '本条回复留作草稿';
+    if (!this.mayAutoReply(thread, number, job)) return '本条回复留作草稿';
     const now = this.now();
     if (
       now - job.received > draftMaxAge ||
@@ -738,7 +834,7 @@ export class WhatsAppInbox {
     return '';
   }
 
-  updateDraft(job, state, output, basis = '') {
+  updateDraft(job, state, output, basis = '', handoff = '') {
     return this.store.atomic(() => {
       const result = this.db
         .prepare(
@@ -761,9 +857,10 @@ export class WhatsAppInbox {
         this.db
           .prepare(
             `UPDATE wa_threads SET version=version+1,
+        handoff_reason=CASE WHEN ?<>'' THEN ? ELSE handoff_reason END,
         status=CASE WHEN status IN ('open','review') THEN ? ELSE status END WHERE id=?`,
           )
-          .run(state === 'review' ? 'review' : 'open', job.thread);
+          .run(handoff, handoff, state === 'review' || handoff ? 'review' : 'open', job.thread);
     });
   }
 
@@ -796,7 +893,7 @@ export class WhatsAppInbox {
             this.getDraftModel(),
             snapshot.evidence,
             snapshot.writing,
-            Boolean(job.allow_auto && number.mode === 'auto' && job.received >= number.auto_since),
+            Boolean(this.mayAutoReply(thread, number, job)),
           );
     const current = this.store.thread(job.thread),
       account = this.store.number(number.id);
@@ -819,20 +916,18 @@ export class WhatsAppInbox {
       });
       return;
     }
-    const auto =
-      output.automatic &&
-      active.allow_auto &&
-      account.mode === 'auto' &&
-      active.received >= account.auto_since &&
-      current.status === 'open';
-    if (auto) {
+    const handoff = output.reason;
+    if ((output.automatic || handoff) && this.mayAutoReply(current, account, active)) {
       const reason = this.automaticIssue(current, account, active);
       if (reason) {
-        this.updateDraft(job, 'review', { ...output, reason });
+        this.updateDraft(job, 'review', { ...output, reason }, '', handoff);
         return;
       }
       if (job.state === 'queued') {
-        this.updateDraft(job, 'scheduled', output, snapshot.stamp);
+        const next = handoff
+          ? { ...output, body: handoffNotice(account, snapshot.evidence.question) }
+          : output;
+        this.updateDraft(job, 'scheduled', next, snapshot.stamp);
         return;
       }
       let result;
@@ -850,8 +945,25 @@ export class WhatsAppInbox {
       } catch (error) {
         result = { status: 'failed', reason: error.status ? error.message : '自动回复提交失败' };
       }
-      if (['accepted', 'sent', 'delivered', 'read'].includes(result.status)) return;
-      this.updateDraft(job, 'review', { ...output, reason: result.reason || '自动发送结果待确认' });
+      if (['accepted', 'sent', 'delivered', 'read'].includes(result.status)) {
+        if (handoff) this.updateDraft(job, 'review', { ...output, body: '' });
+        return;
+      }
+      this.updateDraft(
+        job,
+        'review',
+        {
+          ...output,
+          body: handoff ? '' : output.body,
+          reason: result.reason || '自动发送结果待确认',
+        },
+        '',
+        handoff,
+      );
+      return;
+    }
+    if (current.handoff_reason && !output.reason) {
+      this.updateDraft(job, 'review', output);
       return;
     }
     this.updateDraft(job, output.reason ? 'review' : 'ready', output);

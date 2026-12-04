@@ -15,6 +15,112 @@ import {
   social,
 } from './helpers/whatsapp-fixture.mjs';
 
+test('号码试聊隔离素材，资格查询只读，试点接管暂停同一对话直到人工处理', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const north = await f.connectMeta();
+  const south = await f.connectMeta(unboundPhone);
+  const linked = await f.api('whatsapp/baileys', { body: { name: '备用' } });
+  await f.completeLink(linked.id);
+  const a = faqId(1),
+    b = faqId(2),
+    shared = faqId(3),
+    price = faqId(4);
+  await f.saveFaq(a, '温哥华时间 09:00 至 17:00。');
+  await f.saveFaq(b, '伦敦时间 10:00 至 18:00。');
+  await f.saveFaq(shared, '我们提供安装说明。', 0, '安装说明');
+  await f.saveFaq(price, '公开标价为 120 英镑。', 0, '产品价格');
+  const project = await f.addProject('客户服务', '项目语气', [a, shared]);
+  await f.saveNumber(north.id, {
+    projectId: project.id,
+    materialIds: [a, shared],
+    instruction: '北美语气',
+  });
+  await f.saveNumber(south.id, {
+    projectId: project.id,
+    materialIds: [b, shared, price],
+    instruction: '英国语气',
+    handoffText: '我先查清楚，请同事接着回复您。',
+  });
+  await f.saveNumber(linked.id, { projectId: project.id, materialIds: [] });
+  const preview = (id, question = hours, user = 'helper') =>
+    f.api('inboxes/' + id + '/preview', { user, body: { question } });
+  assert.equal((await preview(north.id)).body, '北美语气 温哥华时间 09:00 至 17:00。');
+  assert.equal((await preview(south.id)).body, '英国语气 伦敦时间 10:00 至 18:00。');
+  assert.equal((await preview(north.id, '安装说明')).body, '北美语气 我们提供安装说明。');
+  assert.equal((await preview(south.id, '安装说明')).body, '英国语气 我们提供安装说明。');
+  assert.equal((await preview(south.id, '产品价格')).body, '英国语气 公开标价为 120 英镑。');
+  assert.equal((await preview(north.id, '产品价格')).outcome, 'handoff');
+  assert.equal((await preview(linked.id)).outcome, 'handoff');
+  assert.equal(
+    (await preview(south.id, '火星气压是多少？')).body,
+    '我先查清楚，请同事接着回复您。',
+  );
+  assert.deepEqual(await f.threads(), []);
+  assert.equal(f.sent.length, 0);
+  assert.equal(
+    (
+      await f.request(social + 'inboxes/' + north.id + '/preview', {
+        user: 'outside',
+        body: { question: hours },
+      })
+    ).status,
+    404,
+  );
+  await assert.rejects(f.saveNumber(south.id, { mode: 'auto' }), /尚未指定/);
+
+  const qualificationPath = 'inboxes/' + north.id + '/agent-eligibility';
+  assert.deepEqual(await f.api(qualificationPath), {
+    eligible: false,
+    reason: '测试号码地区暂未开放',
+  });
+  assert.deepEqual(await f.api('inboxes/' + south.id + '/agent-eligibility'), {
+    eligible: true,
+    reason: '',
+  });
+  assert.equal((await f.request(social + qualificationPath, { user: 'helper' })).status, 403);
+
+  f.designatePilot(south.id);
+  await f.saveNumber(south.id, { mode: 'auto' });
+  await assert.rejects(f.saveNumber(north.id, { mode: 'auto' }), /尚未指定/);
+  await f.metaEvent(south.id, 'faq-unsupported', '火星气压是多少？');
+  const [thread] = await f.threads('scope=' + south.id);
+  await eventually(async () => (await f.detail(thread.id)).whatsapp.draft?.state === 'scheduled');
+  f.advance(1000);
+  await eventually(async () => Boolean((await f.detail(thread.id)).whatsapp.handoffReason));
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].body, '我先查清楚，请同事接着回复您。');
+  assert.equal(f.sent[0].phone, south.id);
+  assert.ok((await f.detail(thread.id)).whatsapp.pendingId, '通知客户后，原问题仍需要人工处理');
+  await assert.rejects(f.api('threads/' + thread.id + '/resume', { body: {} }), /先处理客户消息/);
+
+  await f.metaEvent(south.id, 'faq-unsupported', '火星气压是多少？');
+  f.advance(1000);
+  await f.metaEvent(south.id, 'paused-follow-up', hours);
+  await f.metaEvent(north.id, 'other-inbox', hours);
+  await eventually(async () => (await f.detail(thread.id)).whatsapp.draft?.state === 'review');
+  assert.equal((await f.threads('scope=' + south.id))[0].status, 'review');
+  assert.equal(f.sent.length, 1);
+  const pending = (await f.detail(thread.id)).whatsapp.pendingId;
+  await f.api('threads/' + thread.id + '/reply', {
+    user: 'helper',
+    body: {
+      clientId: 'faq-human-reply',
+      message: '我是客服，英国服务时间为 10:00 至 18:00。',
+      replyTo: pending,
+    },
+  });
+  assert.ok((await f.detail(thread.id)).whatsapp.handoffReason, '人工回复后仍保持暂停');
+  await f.api('threads/' + thread.id + '/resume', { user: 'helper', body: {} });
+  f.advance(1000);
+  await f.metaEvent(south.id, 'resumed-follow-up', hours);
+  await eventually(async () => (await f.detail(thread.id)).whatsapp.draft?.state === 'scheduled');
+  f.advance(1000);
+  await eventually(() => f.sent.length === 3);
+  assert.equal(f.sent[2].body, '英国语气 伦敦时间 10:00 至 18:00。');
+  assert.ok(f.sent.every((entry) => entry.phone === south.id));
+});
+
 test('扫码后同步手机通讯录，补到的姓名能更新已有会话且按来源优先', async (t) => {
   const f = await startWhatsAppFixture();
   t.after(f.close);
@@ -126,7 +232,9 @@ test('历史消息和联系人按号码归属，侧栏汇总独立于筛选且�
   const unbound = await f.connectMeta(unboundPhone);
   const linked = await f.api('whatsapp/baileys', { body: { name: '售后' } });
   await f.completeLink(linked.id);
-  const project = await f.addProject('售后项目', '', []);
+  await f.saveFaq(faqId(1), '工作日 09:00–17:00。');
+  const project = await f.addProject('售后项目', '', [faqId(1)]);
+  f.designatePilot(linked.id);
   await f.saveNumber(linked.id, { projectId: project.id, mode: 'auto' });
   await f.saveNumber(meta.id, { projectId: project.id });
   const { socket, syncFullHistory } = f.sockets[0];
@@ -360,8 +468,8 @@ test('待发任务区分优惠、特例和同步延迟，手机先回或关闭�
   await f.completeLink(linked.id);
   await f.saveFaq(faqId(1), '09:00–17:00 北美。');
   const project = await f.addProject('北美项目', '热情简洁', [faqId(1)]);
+  f.designatePilot(meta.id);
   await f.saveNumber(meta.id, { projectId: project.id, mode: 'auto' });
-  await f.saveNumber(linked.id, { projectId: project.id, mode: 'auto' });
   const threadId = async (id) => (await f.threads('scope=' + id))[0]?.id;
   const review = async (id, reason) =>
     eventually(async () => {
@@ -383,15 +491,26 @@ test('待发任务区分优惠、特例和同步延迟，手机先回或关闭�
   assert.ok(f.modelCalls.some((c) => c.reply === f.sent[0].body && !('writing' in c)));
   f.advance(2000);
   await f.metaEvent(meta.id, 'm-mixed', hours + '是什么？顺便有折扣吗？');
-  await review(meta.id, '优惠');
+  await eventually(
+    async () => (await f.detail(await threadId(meta.id))).whatsapp.draft?.state === 'scheduled',
+  );
   assert.equal(f.sent.length, 1);
   f.advance(2000);
+  await eventually(() => f.sent.length === 2, '发送转人工提示');
+  await review(meta.id, '优惠');
+  assert.equal(f.sent.length, 2);
+  f.advance(2000);
   await f.metaEvent(meta.id, 'm-close-mixed', '手机处理折扣', { outgoing: true });
+  await f.api('threads/' + (await threadId(meta.id)) + '/resume', { body: {} });
   f.advance(2000);
   await f.metaEvent(meta.id, 'm-special', '可以给我加急定制吗？');
-  await review(meta.id, '特殊');
+  await eventually(
+    async () => (await f.detail(await threadId(meta.id))).whatsapp.draft?.state === 'scheduled',
+  );
   f.advance(2000);
   await f.metaEvent(meta.id, 'm-close', '手机处理商务请求', { outgoing: true });
+  f.designatePilot(linked.id);
+  await f.saveNumber(linked.id, { projectId: project.id, mode: 'auto' });
   f.advance(2000);
   f.linkedEvent('b-safe', hours + '？');
   const linkedThread = await threadId(linked.id);
@@ -401,7 +520,7 @@ test('待发任务区分优惠、特例和同步延迟，手机先回或关闭�
   f.linkedEvent('b-echo', '手机已处理', { outgoing: true, time: f.now() + 1100 });
   await eventually(async () => (await f.detail(linkedThread)).whatsapp.draft === null);
   f.advance(2500);
-  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent.length, 2);
   f.linkedEvent('b-off', hours + '？');
   await eventually(
     async () => (await f.detail(linkedThread)).whatsapp.draft?.state === 'scheduled',
@@ -409,7 +528,7 @@ test('待发任务区分优惠、特例和同步延迟，手机先回或关闭�
   await f.saveNumber(linked.id, { mode: 'draft' });
   f.advance(2000);
   assert.equal((await f.detail(linkedThread)).whatsapp.draft.state, 'ready');
-  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent.length, 2);
   const expected = (await f.detail(linkedThread)).whatsapp.pendingId;
   const cmd = { message: '从扫码号码回复', replyTo: expected, clientId: 'baileys-reply-once' };
   assert.ok(
@@ -424,13 +543,14 @@ test('待发任务区分优惠、特例和同步延迟，手机先回或关闭�
   );
   assert.equal(f.sent.at(-1).phone, linkedNumber);
   assert.deepEqual(f.mobile.at(-1), { phone: linkedNumber, customer, body: cmd.message });
+  f.designatePilot(meta.id);
   f.advance(2000);
   await f.metaEvent(meta.id, 'm-delayed', hours, { time: f.now() - 22000 });
   // The provider time is earlier than the last reply; insert a later but still delayed message.
   f.advance(30000);
   await f.metaEvent(meta.id, 'm-delayed-new', hours, { time: f.now() - 16000 });
   await review(meta.id, '同步延迟');
-  assert.equal(f.sent.length, 2);
+  assert.equal(f.sent.length, 3);
 });
 
 test('发送失败可恢复，未知结果以回执或人工核对解除，重试不会再发送', async (t) => {
@@ -513,6 +633,7 @@ test('素材冲突和待发期间资料变化转待人工确认，自动回复�
   const number = await f.connectMeta(unboundPhone);
   await f.saveFaq(faqId(1), '周一至周五，09:00–17:00。');
   const project = await f.addProject('资料变动检查', '', [faqId(1)]);
+  f.designatePilot(number.id);
   await f.saveNumber(number.id, { projectId: project.id, mode: 'auto' });
   await f.metaEvent(number.id, 'before-material-update', hours);
   const [thread] = await f.threads();
@@ -541,6 +662,7 @@ test('断开两种收件箱后停止收发并保留会话，重新连接原收�
   await f.completeLink(linked.id);
   await f.saveFaq(faqId(1), '周一 09:00–17:00');
   const project = await f.addProject('售后', '', [faqId(1)]);
+  f.designatePilot(linked.id);
   await f.saveNumber(linked.id, { projectId: project.id, mode: 'auto' });
   await f.metaEvent(meta.id, 'meta-before-unlink', hours);
   f.linkedEvent('baileys-before-unlink', hours);
