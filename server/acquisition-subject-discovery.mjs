@@ -48,15 +48,16 @@ export function selectSubjectCandidates(
       text: [result?.content, result?.raw_content].filter(Boolean).join(' '),
     });
     const claimed = profileWebsite(result);
-    const profile = source.profileUrl || (source.url && claimed?.profile);
+    const profileHint = claimed?.profile || source.profileUrl;
     const name = candidateName(claimed?.name || titleParts(title)[0]);
     const claimedSite =
       claimed?.site &&
-      profile &&
-      domainKey(claimed.site.href) !== domainKey(profile.href) &&
+      profileHint &&
+      domainKey(claimed.site.href) !== domainKey(profileHint.href) &&
       retainWebsite(claimed.site.href)
         ? claimed.site
         : null;
+    const profile = source.profileUrl || ((source.url || claimedSite) && claimed?.profile);
     const url = claimedSite || profile || source.url;
     if (!url) {
       filtered.push({ url: result?.url || '', reason: source.reason });

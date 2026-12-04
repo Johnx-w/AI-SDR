@@ -70,6 +70,21 @@ test('a profile-looking URL cannot reopen a source blocked by discovery policy',
   assert.deepEqual(result.filtered_sources, [{ url: address, reason: '第三方平台或目录' }]);
 });
 
+test('a strict external website claim preserves the listing without treating it as the website', () => {
+  const result = selectSubjectCandidates([{ url: profile, title: 'Coast Window Company' }], {
+    classifySource: () => ({ url: null, reason: '第三方平台或目录' }),
+    profileWebsite: () => ({
+      profile: new URL(profile),
+      name: 'Coast Window Company',
+      site: new URL(claim),
+    }),
+  });
+  assert.equal(result.candidates[0].source_url, claim);
+  assert.equal(result.candidates[0].discovery_profile_url, profile);
+  assert.equal(result.candidates[0].discovery_profile_name, 'Coast Window Company');
+  assert.equal(result.candidates[0].third_party_profile_url, undefined);
+});
+
 test('resolve independent website candidates across both operating markets', async () => {
   const key = 'Company Directory';
   const queryCount = [];

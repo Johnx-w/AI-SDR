@@ -34,7 +34,13 @@ function casesFor(code, country) {
     const group = Math.floor(index / 10);
     const subject = `${code.toUpperCase()} Roller Business ${kind === 'duplicate' ? group * 10 : index}`;
     const site = `https://${code}-window-works-${kind === 'duplicate' ? group * 10 : index}.example.org`;
-    const website = site + (kind === 'duplicate' ? '/products/roller-blinds/' : '/');
+    const website =
+      site +
+      (kind === 'duplicate'
+        ? '/products/roller-blinds/'
+        : kind === 'direct'
+          ? '/author/roller-business/'
+          : '/');
     const directory = ['profile', 'wrong_subject'].includes(kind);
     const profile = `https://supplier-list.example.net/suppliers/profiles/${(code === 'us' ? 100 : 200) + index}`;
     const identity = `${subject} is a locally owned business based in ${kind === 'excluded_country' ? 'China' : country}.`;
@@ -91,7 +97,8 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
       const fixture = websites.get(url.origin);
       if (!fixture) return { http_status: 404 };
       const { kind, line, identity } = fixture;
-      if (kind === 'blocked') return { http_status: 403 };
+      if (kind === 'blocked' || (kind === 'direct' && url.pathname.startsWith('/author/')))
+        return { http_status: 403 };
       if (kind === 'supplement' && url.pathname === '/') return { html: `<p>${line}</p>` };
       if (kind === 'missing_proof')
         return {
@@ -237,6 +244,15 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
               .map((x) => [x.source_url, x.result, x.reason]),
           ),
         );
+        const byDiscovery = new Map(
+          job.rows.map((row) => [row.discovery_source_url || row.source_url, row]),
+        );
+        assert.equal(byDiscovery.size, 50);
+        for (const fixture of casesFor(code, market)) {
+          const row = byDiscovery.get(fixture.source);
+          assert.equal(row?.result, fixture.expected, `${fixture.kind} ${fixture.source}`);
+          if (fixture.kind === 'profile') assert.equal(row.source_url, fixture.website);
+        }
         const expectedNames = casesFor(code, market)
           .filter((x) => x.expected === 'inserted')
           .map((x) => x.subject)
@@ -248,7 +264,13 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
         for (const row of job.rows.filter((x) => x.result === 'inserted')) {
           const operation = native.store.get(row.operation_id);
           assert.equal(operation.state, 'completed');
-          assert.ok(operation.proof_research[0]?.model_output);
+          const proof = operation.proof_research[0];
+          assert.ok(proof.model_output);
+          const { evidence } = JSON.parse(proof.decision_input);
+          assert.ok(evidence.length);
+          const discovered = new URL(row.discovery_source_url || row.source_url);
+          if (discovered.pathname.startsWith('/author/'))
+            assert.ok(evidence.some((entry) => entry.source_url === discovered.origin + '/'));
         }
         assert.equal(job.inserted, 15);
       }
@@ -258,6 +280,8 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
   assert.equal(calls.supplement, 10);
   assert.ok(calls.activity >= 30);
   assert.ok(
-    calls.extracts.every((url) => fixtures.every((x) => url !== x.website || x.kind !== 'blocked')),
+    calls.extracts.every((url) =>
+      fixtures.every((x) => url !== x.website || !['blocked', 'direct'].includes(x.kind)),
+    ),
   );
 });

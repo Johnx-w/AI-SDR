@@ -205,7 +205,7 @@ test('官网品牌图片优先于图标，排除合作方图片与不安全地�
   );
   assert.equal(marks.at(-1).kind, 'website_icon');
 });
-test('公网地址检查拒绝本地、内网、链路本地及IPv6保留地址', () => {
+test('公网地址检查按网段边界拒绝内网、文档、保留和 IPv6 非公网地址', () => {
   for (const ip of [
     '127.0.0.1',
     '10.1.2.3',
@@ -213,6 +213,13 @@ test('公网地址检查拒绝本地、内网、链路本地及IPv6保留地址'
     '192.168.0.1',
     '169.254.169.254',
     '100.64.0.1',
+    '192.0.0.10',
+    '192.0.2.22',
+    '192.88.99.1',
+    '198.19.255.255',
+    '198.51.100.1',
+    '203.0.113.255',
+    '224.0.0.1',
     '::1',
     '::ffff:127.0.0.1',
     'fc00::1',
@@ -220,8 +227,38 @@ test('公网地址检查拒绝本地、内网、链路本地及IPv6保留地址'
     '2001:db8::1',
   ])
     assert.equal(publicAddress(ip), false, ip);
-  assert.equal(publicAddress('8.8.8.8'), true);
-  assert.equal(publicAddress('2606:4700::1111'), true);
+  for (const ip of ['8.8.8.8', '192.0.78.24', '198.51.99.1', '203.0.114.1', '2606:4700::1111'])
+    assert.equal(publicAddress(ip), true, ip);
+});
+test('官网连接固定到已校验的公网地址，混有非公网答案的 DNS 不发起连接', async () => {
+  const url = new URL('https://shadeco.com/');
+  const signal = AbortSignal.timeout(200);
+  const publicAnswers = [
+    { address: '192.0.78.24', family: 4 },
+    { address: '192.0.78.25', family: 4 },
+  ];
+  for (const answers of [publicAnswers, [...publicAnswers, { address: '192.0.2.1', family: 4 }]]) {
+    let requests = 0;
+    const rejection = new Error('validated test transport');
+    const publicOnly = answers === publicAnswers;
+    await assert.rejects(
+      readPublicHtml(url, signal, {
+        lookupImpl: async () => answers,
+        proxyImpl: async () => undefined,
+        requestImpl: (target, options) => {
+          requests++;
+          assert.equal(target.hostname, url.hostname);
+          options.lookup(url.hostname, { all: true }, (error, addresses) => {
+            assert.ifError(error);
+            assert.deepEqual(addresses, publicAnswers.slice(0, 1));
+          });
+          throw rejection;
+        },
+      }),
+      publicOnly ? rejection : { code: 'WEBSITE_NOT_PUBLIC' },
+    );
+    assert.equal(requests, Number(publicOnly));
+  }
 });
 test('真实官网读取仅跟随同域HTTPS跳转，提供官网图标和公开缓存降级', async () => {
   const calls = [];

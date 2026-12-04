@@ -993,8 +993,14 @@ export class NativeAcquisition {
       pages = [],
       failures = new Set(),
       researchPages = new Map();
+    const regionPath = unified ? websiteRegionPath(initial.href) : undefined;
+    const siteEntrance = initial.origin + (regionPath || '') + '/';
     const queue = [
-        ...new Set([initial.href, ...(domainKey(evidenceUrl) === domain ? [evidenceUrl] : [])]),
+        ...new Set([
+          ...(subjectFlow ? [siteEntrance] : []),
+          initial.href,
+          ...(domainKey(evidenceUrl) === domain ? [evidenceUrl] : []),
+        ]),
       ],
       planned = new Set(queue),
       visited = new Set();
@@ -1015,7 +1021,6 @@ export class NativeAcquisition {
         (archiveEnabled && isRecentWebsiteArchive(attempt.archive?.captured_at, now)));
     const resolved = new Set();
     const matchedPages = new Set();
-    const regionPath = unified ? websiteRegionPath(initial.href) : undefined;
     const evidenceRegion = (url) => {
       const region = regionPath && websiteRegionPath(url);
       return !region || region === regionPath;
@@ -1406,6 +1411,11 @@ export class NativeAcquisition {
         }
       }
     };
+    const rateLimited = (url) =>
+      subjectFlow &&
+      collection_attempts.some(
+        (attempt) => attempt.requested_url === url && attempt.http_status === 429,
+      );
     const recoverBrowser = async (original, reason) => {
       check();
       if (
@@ -1414,6 +1424,7 @@ export class NativeAcquisition {
         blocked.has(original) ||
         browserVisited.has(original) ||
         diskDeferred.has(original) ||
+        rateLimited(original) ||
         !this.store.canPersistPageBodies()
       )
         return false;
@@ -1605,20 +1616,14 @@ export class NativeAcquisition {
           }
         }
     };
+    const canExtract = (url) =>
+      !blocked.has(url) &&
+      !diskDeferred.has(url) &&
+      !rateLimited(url) &&
+      (!subjectFlow || (!attempted.advanced.has(url) && !attempted.basic.has(url)));
     const extractMissing = async (urls, reason) => {
       if (!subjectFlow || this.providers.web.provider !== 'tavily') return;
-      const missing = [...urls]
-        .filter(
-          (url) =>
-            failures.has(url) &&
-            !blocked.has(url) &&
-            !diskDeferred.has(url) &&
-            !attempted.advanced.has(url) &&
-            !collection_attempts.some(
-              (attempt) => attempt.requested_url === url && attempt.http_status === 429,
-            ),
-        )
-        .slice(0, 2);
+      const missing = [...urls].filter((url) => failures.has(url) && canExtract(url)).slice(0, 2);
       if (missing.length) await extractSelected(missing, 'advanced', reason);
     };
     await readPlanned();
@@ -1724,9 +1729,7 @@ export class NativeAcquisition {
         }
       }
       if (preferAdvanced) break;
-      const recoverable = [...failures].filter(
-        (url) => !blocked.has(url) && !diskDeferred.has(url),
-      );
+      const recoverable = [...failures].filter(canExtract);
       const depth = (
         !unified && this.providers.web.provider !== 'deepseek' ? ['basic', 'advanced'] : ['basic']
       ).find((level) => recoverable.some((url) => !attempted[level].has(url)));
