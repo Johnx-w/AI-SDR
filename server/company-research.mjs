@@ -141,6 +141,62 @@ export function readResearchJson(response) {
   return JSON.parse(String(choice.message?.content || '').replace(/^```(?:json)?\s*|```\s*$/g, ''));
 }
 
+function terminalSlashVariant(source) {
+  const url = typeof source === 'string' && URL.parse(source);
+  if (
+    !url ||
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.pathname === '/' ||
+    url.pathname.endsWith('//')
+  )
+    return null;
+  const suffix = source.search(/[?#]/);
+  const boundary = suffix < 0 ? source.length : suffix;
+  const path = source.slice(0, boundary);
+  return (path.endsWith('/') ? path.slice(0, -1) : path + '/') + source.slice(boundary);
+}
+
+function inlineLinkQuote(text, quote) {
+  const links = [];
+  let visible = '',
+    offset = 0;
+  // Match against literal anchor labels. Link targets cannot supply quote text.
+  for (const link of text.matchAll(
+    /(?<![!\\])\[([^\[\]\\\r\n]+)\]\((?:https?:\/\/|\/(?!\/))[^()\s<>]*\)/g,
+  )) {
+    visible += text.slice(offset, link.index);
+    const start = visible.length;
+    visible += link[1];
+    links.push({ start, end: visible.length, extra: link[0].length - link[1].length });
+    offset = link.index + link[0].length;
+  }
+  if (!links.length) return null;
+  visible += text.slice(offset);
+  const originalBoundary = (index) => {
+    let extra = 0;
+    for (const link of links) {
+      if (index <= link.start) break;
+      if (index < link.end) return null;
+      extra += link.extra;
+    }
+    return index + extra;
+  };
+  const pattern = quote
+    .trim()
+    .split(/\s+/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('\\s+');
+  for (const match of visible.matchAll(new RegExp(pattern, 'gu'))) {
+    const start = originalBoundary(match.index);
+    const end = originalBoundary(match.index + match[0].length);
+    if (start !== null && end !== null && end - start > match[0].length)
+      return text.slice(start, end);
+  }
+  return null;
+}
+
 export function parseCompanyResearch(
   response,
   page,
@@ -218,9 +274,10 @@ export function parseCompanyResearch(
     }
     raw.facts = facts;
   }
-  const pages = researchEvidencePages(
-    page.research_pages || [{ source_url: page.source_url, text: page.page_text }],
-  );
+  const researchPages = page.research_pages || [
+    { source_url: page.source_url, text: page.page_text },
+  ];
+  const pages = researchEvidencePages(researchPages);
   const compact = (s) => String(s).replace(/\s+/g, ' ').trim();
   if (suppliedFacts.length)
     raw.facts = [...(Array.isArray(raw.facts) ? raw.facts : []), ...suppliedFacts];
@@ -232,7 +289,12 @@ export function parseCompanyResearch(
       f.quote.includes(RESEARCH_GAP)
     )
       return [];
-    const candidates = pages.filter((p) => p.source_url === f.source_url);
+    let candidates = pages.filter((p) => p.source_url === f.source_url);
+    if (!candidates.length && !researchPages.some((p) => p.source_url === f.source_url)) {
+      const alternate = terminalSlashVariant(f.source_url);
+      if (alternate && researchPages.filter((p) => p.source_url === alternate).length === 1)
+        candidates = pages.filter((p) => p.source_url === alternate);
+    }
     for (const p of candidates) {
       let quote = p.text.includes(f.quote) ? f.quote : null;
       const locate = (s) => {
@@ -241,6 +303,7 @@ export function parseCompanyResearch(
         return p.text.match(new RegExp(pattern, 'u'))?.[0];
       };
       if (!quote) quote = locate(f.quote);
+      if (!quote) quote = inlineLinkQuote(p.text, f.quote);
       if (!quote && f.field === 'company_name') {
         const homeLink = /^#{1,6}\s+\[([^\]]+)\]\(\/+\)$/.exec(f.quote.trim());
         if (homeLink?.[1].includes(f.value))
@@ -287,7 +350,7 @@ export function parseCompanyResearch(
         )
           return [];
         const origin = page.evidence_by_url
-          ?.get(f.source_url)
+          ?.get(p.source_url)
           ?.origins.find((evidence) => evidence.text.includes(quote));
         const provenance = origin
           ? { snapshot_id: origin.snapshotId, quote_offset: origin.text.indexOf(quote) }
@@ -299,12 +362,13 @@ export function parseCompanyResearch(
           return [
             {
               ...f,
+              source_url: p.source_url,
               quote,
               ...provenance,
               window_use: f.window_use === 'other' ? 'other' : 'unknown',
             },
           ];
-        return [{ ...f, quote, ...provenance }];
+        return [{ ...f, source_url: p.source_url, quote, ...provenance }];
       }
     }
     return [];
