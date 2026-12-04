@@ -592,8 +592,11 @@ test('待发任务区分优惠、特例和同步延迟，手机先回或关闭�
   await eventually(
     async () => (await f.detail(await threadId(meta.id))).whatsapp.draft?.state === 'scheduled',
   );
-  f.advance(2000);
-  await f.metaEvent(meta.id, 'm-close', '手机处理商务请求', { outgoing: true });
+  await f.metaEvent(meta.id, 'm-close', '手机处理商务请求', {
+    outgoing: true,
+    time: f.now() + 1100,
+  });
+  assert.equal((await f.detail(await threadId(meta.id))).whatsapp.draft, null);
   f.designatePilot(linked.id);
   await f.saveNumber(linked.id, { projectId: project.id, mode: 'auto' });
   f.advance(2000);
