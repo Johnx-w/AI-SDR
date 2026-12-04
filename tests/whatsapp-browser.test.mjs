@@ -77,7 +77,7 @@ test(
     await preview('北美销售', hours, '北美客服 09:00 至 17:00。');
     await page.setViewportSize({ width: 390, height: 844 });
     await preview('接待备用号', hours, '英国客服 10:00 至 18:00。');
-    await preview('备用账号', hours, '当前号码没有足够的已选素材，请核对引用素材');
+    await preview('备用账号', hours, '所选 FAQ 和素材未提供足够信息，无法起草回复');
     assert.equal(f.sent.length, 0);
 
     f.designatePilot(south.id);
@@ -93,6 +93,12 @@ test(
     await conversation.getByText('已转人工，自动回复已暂停', { exact: true }).waitFor();
     await conversation.getByText('火星气压是多少？', { exact: true }).waitFor();
     await conversation.getByText('我帮您核实，稍后由同事继续回复。', { exact: true }).waitFor();
+    await conversation.getByRole('button', { name: 'AI 起草', exact: true }).click();
+    await conversation
+      .getByText('所选 FAQ 和素材未提供足够信息，无法起草回复', { exact: true })
+      .waitFor();
+    assert.equal(await conversation.getByLabel('回复内容').inputValue(), '');
+    assert.equal(await conversation.getByText(/起草依据/).count(), 0);
     await conversation.getByLabel('回复内容').fill('我已经接手，会继续为您处理。');
     await conversation.getByRole('button', { name: '发送回复', exact: true }).click();
     await conversation.getByRole('button', { name: '恢复自动回复' }).click();
@@ -328,10 +334,12 @@ test(
     await list.getByRole('button', { name: /已核对的客户.*手机售后/ }).waitFor();
     await thread.getByRole('heading', { name: '已核对的客户' }).waitFor();
     await list.getByRole('button', { name: /北美销售/ }).click();
-    await thread.getByRole('button', { name: 'AI 起草', exact: true }).waitFor();
-    await thread.getByRole('button', { name: '使用草稿' }).click();
+    await thread.getByRole('button', { name: 'AI 起草', exact: true }).click();
     const composer = thread.getByRole('textbox', { name: '回复内容' });
-    assert.match(await composer.inputValue(), /简洁 周一至周五/);
+    await eventually(async () => /简洁 周一至周五/.test(await composer.inputValue()));
+    await thread.getByText('起草依据（1）').click();
+    await thread.getByText(hours + ' · FAQ', { exact: true }).waitFor();
+    assert.equal(await thread.getByRole('button', { name: '使用草稿' }).count(), 0);
     if (process.env.WHATSAPP_CHECK_IMAGES)
       await desktop.screenshot({ path: join(process.env.WHATSAPP_CHECK_IMAGES, 'desktop.png') });
     await composer.fill('人工修改后从北美号回复');
@@ -360,14 +368,19 @@ test(
     await mobileContact.getByRole('button', { name: '保存备注名' }).click();
     await mobileContact.getByRole('button', { name: '返回对话' }).click();
     await mobileThread.getByRole('heading', { name: '手机通讯录联系人' }).waitFor();
-    await mobileThread.getByRole('button', { name: 'AI 起草', exact: true }).waitFor();
+    await mobileThread.getByRole('button', { name: 'AI 起草', exact: true }).click();
     const mobileIdentity = mobileThread.locator('.social-thread-whatsapp-account');
     assert.match(await mobileIdentity.innerText(), /\+86\d+ · 共同项目/);
     assert.equal(
       await mobileIdentity.evaluate((element) => getComputedStyle(element).whiteSpace),
       'normal',
     );
-    await mobileThread.getByText('先打招呼 周一至周五 09:00 至 17:00。', { exact: true }).waitFor();
+    await eventually(
+      async () =>
+        (await mobileThread.getByLabel('回复内容').inputValue()) ===
+        '先打招呼 周一至周五 09:00 至 17:00。',
+    );
+    await mobileThread.getByText('起草依据（1）').waitFor();
     if (process.env.WHATSAPP_CHECK_IMAGES)
       await mobile.screenshot({ path: join(process.env.WHATSAPP_CHECK_IMAGES, 'mobile.png') });
     f.advance(2000);

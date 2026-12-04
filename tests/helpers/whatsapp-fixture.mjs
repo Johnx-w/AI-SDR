@@ -189,21 +189,22 @@ export async function startWhatsAppFixture({ autoDelayMs = 500, authGateway = fa
       const data = JSON.parse(request.messages[1].content);
       modelCalls.push(data);
       if (hold && data.customer.includes(hold.match)) await hold.promise;
+      const topics = data.customer.split('以及');
+      const matches = topics.map((topic) => data.materials.find((row) => topic.includes(row.file)));
+      const responseFacts =
+        topics.length > 1 ? [...new Set(matches.filter(Boolean))] : data.materials.slice(0, 1);
       const answer =
         data.writing !== undefined
           ? {
               reply:
                 (data.writing ? data.writing + ' ' : '') +
-                (data.materials[0]?.value ?? '请人工确认'),
-              citations: data.materials.length
-                ? [{ index: 1, quote: data.materials[0].value }]
-                : [],
+                (responseFacts.map((row) => row.value).join(' ') || '请人工确认'),
+              citations: responseFacts.map((row) => ({ index: row.index, quote: row.value })),
             }
           : {
               verdict: data.materials.some((row) => row.value.includes('冲突样本'))
                 ? 'conflict'
-                : data.customer.includes('无资料') ||
-                    !data.materials.some((row) => row.file && data.customer.includes(row.file))
+                : data.customer.includes('无资料') || matches.some((row) => !row)
                   ? 'missing'
                   : 'routine',
             };

@@ -66,11 +66,13 @@ export type WhatsAppThread = {
   handoffReason: string;
   draft: {
     state: 'queued' | 'scheduled' | 'ready' | 'review';
+    revision: number;
     body: string;
     reason: string;
-    sources: { file?: string; ref?: string }[];
+    sources: WhatsAppDraftSource[];
   } | null;
 };
+export type WhatsAppDraftSource = { file?: string; ref?: string };
 
 export type Message = {
   kind: 'incoming' | 'reply' | 'note';

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -98,7 +99,7 @@ test('号码试聊隔离素材，资格查询只读，试点接管暂停同一�
   f.advance(1000);
   await f.metaEvent(south.id, 'paused-follow-up', hours);
   await f.metaEvent(north.id, 'other-inbox', hours);
-  await eventually(async () => (await f.detail(thread.id)).whatsapp.draft?.state === 'review');
+  await eventually(async () => (await f.detail(thread.id)).whatsapp.draft?.state === 'ready');
   assert.equal((await f.threads('scope=' + south.id))[0].status, 'review');
   assert.equal(f.sent.length, 1);
   const pending = (await f.detail(thread.id)).whatsapp.pendingId;
@@ -119,6 +120,90 @@ test('号码试聊隔离素材，资格查询只读，试点接管暂停同一�
   await eventually(() => f.sent.length === 3);
   assert.equal(f.sent[2].body, '英国语气 伦敦时间 10:00 至 18:00。');
   assert.ok(f.sent.every((entry) => entry.phone === south.id));
+});
+
+test('AI 起草优先使用匹配 FAQ，资料可补齐其余问题，缺依据只返回原因', async (t) => {
+  const f = await startWhatsAppFixture();
+  t.after(f.close);
+  const a = await f.connectMeta();
+  const b = await f.connectMeta(unboundPhone);
+  const answer = '北美工作日 09:00–17:00。';
+  await f.saveFaq(faqId(1), answer);
+  const file = '轨道规格.txt';
+  const passage = 'R72 轨道宽度 72 毫米。';
+  const root = f.backend + '/api/v1/materials';
+  const read = async (response) => {
+    const value = await response.json();
+    assert.ok(response.ok, JSON.stringify(value));
+    return value;
+  };
+  const upload = await read(
+    await fetch(root + '?name=' + encodeURIComponent(file), {
+      method: 'POST',
+      headers: { 'Idempotency-Key': randomUUID() },
+      body: passage,
+    }),
+  );
+  const saved = await fetch(root + '/' + upload.id).then(read);
+  const edit = (body) =>
+    fetch(root + '/' + upload.id, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then(read);
+  const noted = await edit({
+    version: saved.product.version,
+    sourceFacts: [{ documentId: upload.documentId, text: passage, location: '第 1 段' }],
+  });
+  await edit({ version: noted.version, status: 'approved', approvedBy: '测试审核' });
+  const project = await f.addProject('资料优先级', '', []);
+  await f.saveNumber(a.id, { projectId: project.id, materialIds: [faqId(1), upload.id] });
+  await f.saveNumber(b.id, { projectId: project.id, materialIds: [upload.id] });
+
+  const preview = (number, question) =>
+    f.api('inboxes/' + number + '/preview', { body: { question } });
+  let start = f.modelCalls.length;
+  assert.deepEqual(await preview(a.id, hours), {
+    outcome: 'reply',
+    body: answer,
+    sources: [{ file: hours, ref: 'FAQ' }],
+  });
+  assert.deepEqual(
+    f.modelCalls
+      .slice(start)
+      .filter((c) => 'writing' in c)
+      .map((c) => c.materials.map((m) => m.file)),
+    [[hours]],
+  );
+  assert.deepEqual(await preview(b.id, file + '的宽度是多少？'), {
+    outcome: 'reply',
+    body: passage,
+    sources: [{ file, ref: '第 1 段' }],
+  });
+  start = f.modelCalls.length;
+  const mixed = await preview(a.id, hours + '以及' + file + '的宽度是多少？');
+  assert.equal(mixed.body, answer + ' ' + passage);
+  assert.deepEqual(
+    f.modelCalls
+      .slice(start)
+      .filter((c) => 'writing' in c)
+      .map((c) => c.materials.map((m) => m.file)),
+    [[hours], [hours, file]],
+  );
+
+  await f.metaEvent(a.id, 'off-topic-draft', '火星气压是多少？');
+  const [thread] = await f.threads();
+  const job = await f.api('threads/' + thread.id + '/draft', { body: {} });
+  assert.ok(job.target && job.revision);
+  let draft;
+  await eventually(async () => {
+    draft = (await f.detail(thread.id)).whatsapp.draft;
+    return draft?.revision === job.revision && draft.state === 'review';
+  });
+  assert.equal(draft.body, '');
+  assert.deepEqual(draft.sources, []);
+  assert.match(draft.reason, /无法起草回复/);
+  assert.deepEqual(f.sent, []);
 });
 
 test('扫码后同步手机通讯录，补到的姓名能更新已有会话且按来源优先', async (t) => {

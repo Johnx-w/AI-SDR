@@ -494,9 +494,10 @@ export class WhatsAppStore {
         draft: draft
           ? {
               state: draft.state,
-              body: draft.body,
+              revision: draft.revision,
+              body: draft.state === 'ready' ? draft.body : '',
               reason: draft.reason,
-              sources: JSON.parse(draft.sources),
+              sources: draft.state === 'ready' ? JSON.parse(draft.sources) : [],
             }
           : null,
       },

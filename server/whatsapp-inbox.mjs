@@ -563,20 +563,17 @@ export class WhatsAppInbox {
       if (!row.pending_id || row.status === 'resolved')
         throw whatsappError(409, '没有需要起草的来信');
       const previous = this.store.draft(id);
-      if (previous?.state === 'queued') return { status: 'queued' };
+      if (previous?.state === 'queued' && !previous.allow_auto)
+        return { status: 'queued', revision: previous.revision, target: previous.target };
       this.db
         .prepare(
           `UPDATE wa_threads SET version=version+1,
         status=CASE WHEN handoff_reason<>'' THEN 'review' ELSE 'open' END WHERE id=?`,
         )
         .run(id);
-      this.store.enqueue(
-        this.store.thread(id),
-        this.store.message(row.pending_id),
-        this.now(),
-        false,
-      );
-      return { status: 'queued' };
+      const current = this.store.thread(id);
+      this.store.enqueue(current, this.store.message(row.pending_id), this.now(), false);
+      return { status: 'queued', revision: current.version, target: row.pending_id };
     });
   }
 
@@ -858,7 +855,8 @@ export class WhatsAppInbox {
           .prepare(
             `UPDATE wa_threads SET version=version+1,
         handoff_reason=CASE WHEN ?<>'' THEN ? ELSE handoff_reason END,
-        status=CASE WHEN status IN ('open','review') THEN ? ELSE status END WHERE id=?`,
+        status=CASE WHEN handoff_reason<>'' AND status='review' THEN 'review'
+          WHEN status IN ('open','review') THEN ? ELSE status END WHERE id=?`,
           )
           .run(handoff, handoff, state === 'review' || handoff ? 'review' : 'open', job.thread);
     });
@@ -960,10 +958,6 @@ export class WhatsAppInbox {
         '',
         handoff,
       );
-      return;
-    }
-    if (current.handoff_reason && !output.reason) {
-      this.updateDraft(job, 'review', output);
       return;
     }
     this.updateDraft(job, output.reason ? 'review' : 'ready', output);
