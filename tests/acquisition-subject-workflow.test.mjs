@@ -136,9 +136,7 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
           }
           if (max_results !== 20) return { results: [] };
           const selected = fixtures.filter((x) => x.site.includes('https://' + country + '-'));
-          // Complete every control before the final qualifying company meets the target.
-          const ordered = [...selected.filter((x) => x.index !== 45), selected[45]];
-          const rows = ordered.slice(cursor, cursor + 20);
+          const rows = selected.slice(cursor, cursor + 20);
           cursor += 20;
           return {
             results: rows.map((x) => ({ url: x.source, title: x.title })),
@@ -214,7 +212,8 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
             country: market,
             product_scope: 'all',
             query_mode: 'auto',
-            target_count: 15,
+            target_count: 16,
+            research_budget: 50,
             auto_first_touch: false,
           }),
         });
@@ -228,10 +227,19 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
         }
         assert.equal(job.workflowVersion, subjectEvidenceWorkflow);
         assert.notEqual(job.status, 'running');
+        const byDiscovery = new Map(
+          job.rows.map((row) => [row.discovery_source_url || row.source_url, row]),
+        );
+        const mismatches = casesFor(code, market).flatMap((fixture) => {
+          const row = byDiscovery.get(fixture.source);
+          return row?.result === fixture.expected
+            ? []
+            : [[fixture.source, fixture.expected, row?.result, row?.reason]];
+        });
         assert.equal(
           job.rows.length,
           50,
-          JSON.stringify({ market, status: job.status, reason: job.reason }),
+          JSON.stringify({ market, status: job.status, reason: job.reason, mismatches }),
         );
         const actual = job.rows.map((x) => x.result).sort();
         const expected = casesFor(code, market)
@@ -245,9 +253,6 @@ test('100 fixed cases exercise discovery, evidence, review and archive through t
               .filter((x) => x.result !== 'inserted')
               .map((x) => [x.source_url, x.result, x.reason]),
           ),
-        );
-        const byDiscovery = new Map(
-          job.rows.map((row) => [row.discovery_source_url || row.source_url, row]),
         );
         assert.equal(byDiscovery.size, 50);
         for (const fixture of casesFor(code, market)) {

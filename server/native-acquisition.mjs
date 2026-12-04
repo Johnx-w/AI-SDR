@@ -2018,7 +2018,11 @@ export class NativeAcquisition {
         new Error(
           collection_attempts.some((a) => a.failure_reason === 'human_verification')
             ? '官网要求人机验证，等待人工打开验证网页'
-            : '官网页面均未取得有效正文，采集未完成，未调用模型或写入',
+            : evidencePlan &&
+                !evidencePlan.canProbeAuthority(initial.href) &&
+                collection_attempts.some((a) => [401, 403].includes(a.http_status))
+              ? '官网多个入口明确拒绝访问，已结束实时探查；尚无可核对的留存正文'
+              : '官网页面均未取得有效正文，采集未完成，未调用模型或写入',
         ),
         {
           web_usage: op?.web_usage || webUsage.snapshot(),
@@ -2542,11 +2546,12 @@ export class NativeAcquisition {
         else attempts[index] = attempt;
         this.store.save(op);
       };
+      const readDirect = this.operationDirectReader(op);
       const page = await this.collect(item.source_url, {
         target: researchTarget,
         subjectFlow,
         orchestrated,
-        readDirect: this.operationDirectReader(op),
+        readDirect,
         unified,
         check,
         signal,
@@ -2584,8 +2589,13 @@ export class NativeAcquisition {
                     checked.add(href);
                     let response;
                     try {
-                      response = await this.readPage(new URL(href), AbortSignal.timeout(6000));
-                    } catch {
+                      const deadline = AbortSignal.timeout(6000);
+                      const remaining = signal ? AbortSignal.any([signal, deadline]) : deadline;
+                      response = readDirect
+                        ? await readDirect(new URL(href), remaining)
+                        : await this.readPage(new URL(href), remaining);
+                    } catch (error) {
+                      if (orchestrated && recoverySignal(error)) throw error;
                       continue;
                     }
                     check();
@@ -2653,7 +2663,7 @@ export class NativeAcquisition {
                       {
                         target: researchTarget,
                         orchestrated,
-                        readDirect: this.operationDirectReader(op),
+                        readDirect,
                         unified,
                         check,
                         signal,

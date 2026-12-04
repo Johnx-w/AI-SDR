@@ -55,6 +55,7 @@ async function run(
   {
     scheduled = false,
     target = 2,
+    researchBudget,
     keywordSites = sites,
     product = 'roller blinds',
     pageset = sites,
@@ -189,6 +190,7 @@ async function run(
         product,
         query_mode: 'auto',
         target_count: target,
+        ...(researchBudget !== undefined ? { research_budget: researchBudget } : {}),
         auto_first_touch: false,
       };
       const post = async (path, body, key = 'directory-isolation') => {
@@ -255,7 +257,11 @@ async function run(
 
 for (const [country, id] of markets.slice(0, 2))
   test(country + ' 仅使用本国获准名录，独立官网核实后写入并读回', async (t) => {
-    const { job, leads, details, queries } = await run(t, country);
+    const { job, leads, details, queries } = await run(t, country, sources, {
+      target: 3,
+      researchBudget: 3,
+    });
+    assert.equal(job.rows.length, 3);
     assert.equal(job.inserted, 2);
     assert.deepEqual(
       queries.filter((query) => !query.startsWith('site:')),
