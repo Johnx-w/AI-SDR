@@ -1,3 +1,5 @@
+import { sendStoredFile } from './file-response.mjs';
+import { mediaRecord, documentPreview } from './whatsapp-media.mjs';
 import { metaAvailable, whatsappConfigured } from './whatsapp-inbox.mjs';
 import { validSignature, sameSecret, whatsappError } from './whatsapp-api.mjs';
 import { threadStatuses, workspaceUser, text } from './whatsapp-store.mjs';
@@ -145,6 +147,48 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     const id = store.saveProject(input);
     return reply({ project: store.projects(user, true).find((p) => p.id === id) });
   }
+  const media = /^threads\/(\d+)\/media\/(\d+)(?:\/(retry|preview))?$/.exec(path);
+  if (media) {
+    const thread = integer(media[1]),
+      message = integer(media[2]);
+    const file = mediaRecord(store, user, thread, message);
+    if (method === 'POST' && media[3] === 'retry') {
+      await body();
+      const current = mediaRecord(store, user, thread, message);
+      if (store.number(current.phone).disconnected)
+        throw whatsappError(422, '请先重新连接收件号码');
+      store.db
+        .prepare("UPDATE wa_media SET state='pending' WHERE message=? AND state='failed'")
+        .run(message);
+      return reply({ ok: true });
+    }
+    if (file.state !== 'ready') throw whatsappError(404, '附件暂不可用');
+    const read = (offset, length) =>
+      store.db
+        .prepare('SELECT substr(content,?,?) bytes FROM wa_media WHERE message=?')
+        .get(offset, length, message).bytes;
+    if (method === 'POST' && media[3] === 'preview') {
+      const preview = await documentPreview(
+        file.mime,
+        Buffer.from(read(1, file.size)),
+        integer(query.get('page') ?? '1'),
+      );
+      mediaRecord(store, user, thread, message);
+      return reply(preview);
+    }
+    if (method === 'GET' && !media[3]) {
+      const inline = /^(?:image\/|audio\/|video\/|application\/pdf$|text\/)/.test(file.mime);
+      const contentType = file.mime.startsWith('text/') ? 'text/plain; charset=utf-8' : file.mime;
+      return sendStoredFile(
+        request,
+        response,
+        { ...file, contentType },
+        !inline || query.get('download') === '1',
+        read,
+      );
+    }
+    throw whatsappError(405, '不支持此附件操作');
+  }
   const thread =
     /^threads\/(\d+)(?:\/(reply|note|status|draft|reconcile|history|contact-name))?$/.exec(path);
   if (thread) {
@@ -177,7 +221,14 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
       if (action === 'status') return reply(inbox.setStatus(id, user, input?.status));
       if (action === 'draft') return reply(inbox.retryDraft(id, user));
       if (action === 'reconcile') return reply(inbox.clearUncertain(id, user, input));
-      if (action === 'history') return reply(await inbox.syncThreadHistory(id, user));
+      if (action === 'history')
+        return reply(
+          await inbox.syncThreadHistory(
+            id,
+            user,
+            input?.attachment === undefined ? undefined : integer(input.attachment),
+          ),
+        );
       if (action === 'contact-name') return reply(store.setContactAlias(id, user, input?.name));
     }
   }

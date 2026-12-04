@@ -83,6 +83,12 @@ export class WhatsAppStore {
       CREATE INDEX IF NOT EXISTS wa_messages_kind ON wa_messages(thread,kind,time DESC,id DESC);
       CREATE INDEX IF NOT EXISTS wa_messages_uncertain ON wa_messages(thread,id)
         WHERE status IN ('sending','unknown');
+      CREATE TABLE IF NOT EXISTS wa_media(
+        message INTEGER PRIMARY KEY REFERENCES wa_messages(id) ON DELETE CASCADE,
+        mime TEXT NOT NULL, name TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL,
+        content BLOB
+      );
+      CREATE INDEX IF NOT EXISTS wa_media_pending ON wa_media(message) WHERE state='pending';
       CREATE TABLE IF NOT EXISTS wa_drafts(
         thread INTEGER PRIMARY KEY REFERENCES wa_threads(id), target INTEGER NOT NULL,
         revision INTEGER NOT NULL, received INTEGER NOT NULL, due INTEGER NOT NULL,
@@ -427,8 +433,9 @@ export class WhatsAppStore {
       uncertain = this.uncertain(row.id);
     const messages = this.db
       .prepare(
-        `SELECT kind,body,time,author,status,edited FROM wa_messages
-      WHERE thread=? ORDER BY time DESC,id DESC LIMIT ? OFFSET ?`,
+        `SELECT m.id,m.type,m.kind,m.body,m.time,m.author,m.status,m.edited,a.mime,a.name,a.state,length(a.content) size
+      FROM wa_messages m LEFT JOIN wa_media a ON a.message=m.id AND m.edited<>2
+      WHERE m.thread=? ORDER BY m.time DESC,m.id DESC LIMIT ? OFFSET ?`,
       )
       .all(row.id, threadSize + 1, (page - 1) * threadSize);
     const issue =
@@ -445,6 +452,15 @@ export class WhatsAppStore {
         .reverse()
         .map((m) => ({
           ...display(m),
+          ...(!m.state &&
+            !m.edited &&
+            ['image', 'audio', 'video', 'document', 'sticker'].includes(m.type) && {
+              text: m.body.replace(/ · 请在手机查看$/u, ''),
+              media: { id: m.id, mime: '', name: '', size: null, state: 'missing' },
+            }),
+          ...(m.state && {
+            media: { id: m.id, mime: m.mime, name: m.name, state: m.state, size: m.size },
+          }),
           ...(m.edited === 1 && { text: m.body + '（已编辑）' }),
         })),
       more: messages.length > threadSize,

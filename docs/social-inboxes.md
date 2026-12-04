@@ -16,11 +16,21 @@
 
 Meta 通过管理接口核对号码和 WABA 归属、Cloud API 状态以及 `is_on_biz_app`，随后订阅已验证的 WABA。共存开通由有资格的 Solution Partner 或 Tech Provider 使用 Embedded Signup 完成。开通会解除已关联设备，受支持的设备可以重新关联。普通 WhatsApp 同号保留手机 App 可试用 Baileys，官方共存流程适用于 Business App。参考 [Meta 共存接入](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users)、[手机消息事件](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes)和 [WhatsApp App 切换说明](https://faq.whatsapp.com/663543925287107)。
 
-接入范围为一对一对话。媒体消息显示类别和可用说明，原件在手机查看。Baileys 建立连接时读取 WhatsApp 下发的通讯录资料，并接收后续联系人和历史事件。已接入号码可在现有对话中选择「同步更早消息」。页面仅导入 WhatsApp 提供的记录，导入的来信可手动起草。Meta 网页内自由文本依据最近一次通过 API 收到的客户消息计算 24 小时窗口，窗口结束后提示到手机处理。Meta 历史导入和模板发送属于后续范围。[Meta 服务消息](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages)
+接入范围为一对一对话。Baileys 建立连接时读取 WhatsApp 下发的通讯录资料，并接收后续联系人和历史事件。已接入号码可在现有对话中选择「同步更早消息」。页面仅导入 WhatsApp 提供的记录，导入的来信可手动起草。Meta 网页内自由文本依据最近一次通过 API 收到的客户消息计算 24 小时窗口，窗口结束后提示到手机处理。Meta 历史导入和模板发送属于后续范围。[Meta 服务消息](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages)
 
 会话优先显示工作台备注名，其次显示 WhatsApp 提供的通讯录姓名、企业名或公开昵称。缺少姓名资料时显示号码或联系人标识。可在「联系人详情 → 设置备注名」为当前收件号码的这段会话保存名称。备注名会显示在列表和会话标题，项目成员可搜索并编辑。留空保存后恢复默认显示。同一联系人在不同收件号码下的备注名各自保存。
 
 二维码用于等待扫码。WhatsApp 确认号码并建立连接后，收件箱才出现在列表。可在扫码窗口取消尚未完成的连接。管理员可从「渠道设置 → 现有收件箱」断开已接入的号码。系统保留收件箱、项目设置和历史会话，清理本地连接凭据，暂停该号的收发并切回草稿模式。Baileys 在线时会向 WhatsApp 解除关联设备，远端结果无法确认时提示到手机核对。Meta 按号码停用，同一 WABA 下其他号码可继续接收事件。重新扫码或重新授权从原收件箱恢复。
+
+### 号码状态与附件
+
+「收件号码已断开」适用于该收件箱下的全部会话。管理员从「渠道设置 → 现有收件箱」选择原号码的「重新连接」，扫码号在手机 WhatsApp 的「已关联设备」扫码。未绑定项目影响成员协作与 AI 起草，单独绑定项目不会恢复连接。
+
+在「社媒沟通 → WhatsApp」打开一对一会话，点图片或贴纸查看大图，使用播放控件查看视频、收听语音。PDF 可逐页预览，TXT 与 CSV 可查看文本，DOCX、XLSX、PPTX 通过服务器上的 Docling 预览文字和表格（最多 20 万字符，不保留完整排版和插图）。可下载原件。浏览器不支持的编码、其他文件格式或预览失败时使用下载入口。
+
+接收 Baileys 来信、关联设备出站消息和历史记录，以及 Meta 来信和共存回传时，有可用下载资料的普通媒体在后台逐件下载，视频上限 80 MiB，其他文件 50 MiB。一次性消息不保存附件。获取失败可在已连接的号码上点「重新获取」。旧记录如仅有类别和说明，在扫码号码已连接、同一会话还有后续平台消息时，可点「尝试同步原件」请求该消息附近的历史。只有 WhatsApp 再次下发原件资料且文件仍可下载时才能补回。无法补回的原件请在手机核对。
+
+附件与会话一同保存在 OUTREACH_DB_PATH 指定的 SQLite 数据库，备份大小随原件增加。待取回的媒体定位信息加密保存，成功后清除。每次读取、预览和下载都按当前项目权限检查会话及消息归属，网页读取原件不调用 WhatsApp。断开后仍可查看已保存附件，收到撤回事件后删除相应附件。会话分页只返回附件元数据，原件按需读取，音视频支持分段请求。
 
 ### 实号盘点（2026-12-03）
 
@@ -63,4 +73,4 @@ Baileys 的运行设计参考 GoodJob `whatsapp-plugin/src/server/providers` 的
 
 ## 验收
 
-运行 `npm run build`，然后执行 `node --test tests/social-communication.test.mjs tests/whatsapp-inbox.test.mjs tests/whatsapp-browser.test.mjs`。浏览器验收使用实际应用前端和 API，测试夹具在独立 SQLite 和本机 Basic Auth 网关运行。测试身份为 `owner / owner-test`、`helper / helper-test`、`outside / outside-test`，素材由测试写入，扫码、WebSocket、Meta Webhook、平台手机记录和模型均使用替身。故障用例包含过时回调、手机先回和发送响应超时。测试素材、账号与替身位于 `tests/`。
+运行 `npm run build`，然后执行 `node --test tests/social-communication.test.mjs tests/whatsapp-inbox.test.mjs tests/whatsapp-browser.test.mjs`。浏览器验收使用实际应用前端和 API，测试夹具在独立 SQLite 和本机 Basic Auth 网关运行。测试身份为 `owner / owner-test`、`helper / helper-test`、`outside / outside-test`，素材由测试写入，扫码、WebSocket、Meta Webhook、平台手机记录和模型均使用替身。故障用例包含过时回调、手机先回和发送响应超时。附件验收使用 tests/fixtures 中的 material-spec.webp、material-spec-demo.mp4 和 quote-table.pdf，核对两段附件会话与纯文字对照。收件箱测试模拟旧消息重放和首次下载缺少原件，补齐后重试，核对未重复入库、断开后读取、撤回失效与跨会话拒绝。测试素材、账号与替身位于 `tests/`。

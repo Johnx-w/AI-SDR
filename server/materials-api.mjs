@@ -1,3 +1,4 @@
+import { sendStoredFile } from './file-response.mjs';
 import { listFaq, changeFaq } from './material-faq.mjs';
 import { listReplyFiles } from './reply-files.mjs';
 import { regionImage } from './parameter-extraction.mjs';
@@ -362,38 +363,18 @@ export async function handleMaterials({
       .get(docId, id);
     if (!meta) throw fail(404, '原件不存在');
     const file = JSON.parse(meta.metadata);
-    const disposition = q.download === '1' ? 'attachment' : 'inline';
-    const headers = {
-      'Content-Type': file.contentType,
-      'Accept-Ranges': 'bytes',
-      'Content-Disposition': disposition + "; filename*=UTF-8''" + encodeURIComponent(file.name),
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'private, no-store',
-      'Content-Security-Policy': "sandbox; default-src 'none'",
-    };
-    const range = request.headers.range;
-    let start = 0,
-      end = file.size - 1;
-    if (range) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (match && match[1]) {
-        start = Number(match[1]);
-        if (match[2]) end = Math.min(end, Number(match[2]));
-      } else if (match?.[2]) start = Math.max(0, file.size - Number(match[2]));
-      if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(start) || start > end) {
-        response.writeHead(416, { ...headers, 'Content-Range': 'bytes */' + file.size });
-        return response.end();
-      }
-      headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + file.size;
-    }
-    const length = end - start + 1;
-    const { bytes } = knowledge.db
-      .prepare(
-        'SELECT substr(content,?,?) bytes FROM product_documents WHERE id=? AND product_id=?',
-      )
-      .get(start + 1, length, docId, id);
-    response.writeHead(range ? 206 : 200, { ...headers, 'Content-Length': length });
-    return response.end(Buffer.from(bytes));
+    return sendStoredFile(
+      request,
+      response,
+      file,
+      q.download === '1',
+      (offset, length) =>
+        knowledge.db
+          .prepare(
+            'SELECT substr(content,?,?) bytes FROM product_documents WHERE id=? AND product_id=?',
+          )
+          .get(offset, length, docId, id).bytes,
+    );
   }
   throw fail(404, '素材接口不存在');
 }

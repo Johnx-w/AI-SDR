@@ -1,5 +1,11 @@
 # 沟通中心与产品资料开发交接
 
+## 2026-12-04 WhatsApp 附件与断开提示（本地，未部署）
+
+从「社媒沟通 → WhatsApp」打开会话，按[号码状态与附件](../social-inboxes.md#号码状态与附件)验收。云端只读核对时，5 段会话共用 1 个已断开的扫码收件箱。未操作实号。开发基线为 37c765a。运行 npm run build，使用 tests/helpers/whatsapp-fixture.mjs 的独立数据库和模拟渠道，Edge 在 1104 × 713 和 390 × 844 两种布局下通过大图、MP4、PDF 翻页与下载、纯文字对照和重新连接入口。补充预览使用 material-spec.webp、material-spec-demo.mp4、合成 OGG、quote-table.pdf、quote-table.docx、quote-table.xlsx 和 model-parameters.pptx，核对音视频播放、报价型号 QF-019 和尺寸 152 mm。验收账号及故障复现见[社媒验收](../social-inboxes.md#验收)。
+
+本机 1,260 段会话中按项目读取 630 段，21 页中位 1.79 ms，最慢 2.89 ms。断开模拟号码后读取含 85 条消息、每条 1 MiB 附件的会话，三页各 11 次，首屏首次 2.36 ms，后续中位 1.15 ms，首屏 7,054 字节。读取单个 1 MiB 原件首次 22.31 ms，后续中位 4.67 ms。真实扫码及 Meta 下载、旧图能否重新下发和云端新版界面均待验证。
+
 ## 2026-12-03 WhatsApp 多账号收件箱（本地）
 
 从「社媒沟通 → 渠道设置 → WhatsApp」接入号码，从同页的「WhatsApp 项目」配置成员、引用素材和项目默认提示词。号码独立覆盖提示词和 AI 回复方式。Baileys 扫码和 Meta Cloud API 使用同一套账号隔离、人工确认及发送前复核逻辑。接入前置条件和实号盘点见[社媒沟通](../social-inboxes.md)。

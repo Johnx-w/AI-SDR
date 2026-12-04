@@ -1,6 +1,7 @@
 import { connectionRequest } from '../services/socialConnections';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { WhatsAppAttachment } from './WhatsAppAttachment';
 import { WhatsAppProjectEditor } from './WhatsAppProjectEditor';
 import {
   ArrowLeft,
@@ -1827,7 +1828,11 @@ export default function SocialCommunicationPrototype() {
                         </div>
                       )}
                     {selected.messages.map((message, index) => (
-                      <div className="social-message" data-kind={message.kind} key={index}>
+                      <div
+                        className="social-message"
+                        data-kind={message.kind}
+                        key={message.media ? 'media-' + message.media.id : index}
+                      >
                         {message.kind === 'incoming' && <Avatar conversation={selected} />}
                         <div>
                           <div className="social-bubble">
@@ -1836,7 +1841,18 @@ export default function SocialCommunicationPrototype() {
                                 <LockKeyhole size={13} /> 私密备注
                               </strong>
                             )}
-                            {message.text}
+                            {message.media && (
+                              <WhatsAppAttachment
+                                thread={selected.id}
+                                media={message.media}
+                                connected={activeInbox.status === 'connected'}
+                                linked={activeInbox.transport === 'baileys'}
+                                onRetry={() => setRevision((n) => n + 1)}
+                              />
+                            )}
+                            {message.media?.state === 'ready'
+                              ? message.text.replace(/^(图片|视频|文件|语音|贴纸)( · |$)/u, '')
+                              : message.text}
                           </div>
                           <small>
                             {message.author && message.author + ' · '}
@@ -1958,22 +1974,41 @@ export default function SocialCommunicationPrototype() {
                             )}
                           </div>
                         )}
-                        {activeInbox.projectId === null && (
-                          <p>
+                        {activeInbox.projectId === null &&
+                          activeInbox.status !== 'disconnected' && (
+                            <p>
+                              {canManage ? (
+                                <button
+                                  type="button"
+                                  className="social-button"
+                                  onClick={() => setParams({ view: 'settings' })}
+                                >
+                                  到渠道设置绑定项目
+                                </button>
+                              ) : (
+                                '此号码尚未绑定项目'
+                              )}
+                            </p>
+                          )}
+                        {activeInbox.status === 'disconnected' ? (
+                          <p role="status">
+                            WhatsApp 收件号码 {activeInbox.account}{' '}
+                            已断开，该号码下的所有会话已暂停收发。
                             {canManage ? (
                               <button
                                 type="button"
                                 className="social-button"
                                 onClick={() => setParams({ view: 'settings' })}
                               >
-                                到渠道设置绑定项目
+                                前往渠道设置重新连接
                               </button>
                             ) : (
-                              '此号码尚未绑定项目'
+                              '请联系管理员重新连接。'
                             )}
                           </p>
+                        ) : (
+                          whatsapp?.issue && <p role="status">{whatsapp.issue}</p>
                         )}
-                        {whatsapp?.issue && <p role="status">{whatsapp.issue}</p>}
                         {draft?.text &&
                           !draft.note &&
                           whatsapp &&

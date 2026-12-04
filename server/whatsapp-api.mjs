@@ -64,6 +64,18 @@ export function whatsappApi(env, fetchImpl) {
   }
 
   return {
+    async media(phone, token, id) {
+      const info = await call(id, token, { query: { phone_number_id: phone } });
+      const url = new URL(info.url);
+      if (url.origin !== 'https://lookaside.fbsbx.com') throw whatsappError(502, '媒体地址无效');
+      const response = await fetchImpl(url, {
+        headers: { Authorization: 'Bearer ' + token },
+        redirect: 'error',
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!response.ok || !response.body) throw whatsappError(502, '附件下载失败');
+      return response.body;
+    },
     async verify(waba, phone, token) {
       const debug = await call(
         'debug_token',
@@ -171,11 +183,21 @@ export function whatsappEvent(value, raw, outgoing) {
   const time = eventTime(raw.timestamp);
   if (!time) return;
   return {
+    ...(graphId(field?.id) &&
+      !field.view_once &&
+      !raw.view_once && {
+        media: {
+          mime: field.mime_type,
+          name: field.filename,
+          source: { id: field.id },
+          hash: field.sha256,
+        },
+      }),
     provider: raw.id,
     customer,
     bsuid,
     name,
-    type,
+    type: field?.view_once || raw.view_once ? 'view_once' : type,
     time,
     target: messageId(target) ? target : null,
     body,

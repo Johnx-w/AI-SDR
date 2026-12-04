@@ -587,6 +587,74 @@
 .social-message[data-kind='note'] {
   justify-content: flex-end;
 }
+.social-attachment {
+  display: grid;
+  gap: 7px;
+  justify-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 6px;
+}
+.social-attachment :is(img, video, audio, .social-photo) {
+  display: block;
+  max-width: 100%;
+  border-radius: 8px;
+}
+.social-attachment :is(.social-photo, video, audio) {
+  width: min(300px, 60vw);
+}
+.social-attachment :is(.social-photo img, video) {
+  width: 100%;
+  height: clamp(140px, 28vh, 260px);
+  object-fit: contain;
+  background: #171923;
+}
+.social-attachment .social-photo img {
+  background: var(--social-tint);
+}
+.social-attachment .social-photo {
+  border: 0;
+  padding: 0;
+  cursor: zoom-in;
+}
+.social-file-links,
+.social-attachment a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.social-file-links {
+  color: var(--social-muted);
+}
+.social-attachment a {
+  color: var(--social-accent);
+  white-space: nowrap;
+}
+.social-attachment .social-file-dialog {
+  width: min(960px, calc(100vw - 24px));
+  white-space: normal;
+}
+.social-file-dialog header b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.social-file-dialog > img {
+  max-height: calc(100dvh - 180px);
+  margin: auto;
+  object-fit: contain;
+}
+.social-file-dialog pre,
+.social-file-dialog > p {
+  padding: 16px;
+  overflow: auto;
+  max-height: 65dvh;
+}
+.social-file-dialog pre {
+  white-space: pre-wrap;
+}
 .social-bubble {
   padding: 10px 12px;
   border: 1px solid #e8eaf2;
