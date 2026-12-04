@@ -292,7 +292,27 @@ export class LeadLibrary {
     return this.snapshot();
   }
 
-  page(filters, decorate, { exportDetails = false, prepareDossiers } = {}) {
+  selection(filters) {
+    const where = [];
+    const args = [this.scope];
+    for (const [key, condition] of Object.entries({
+      q: 'lead_search(summary,?)',
+      market: "lead_market(json_extract(summary,'$.market'))=?",
+      region: "json_extract(summary,'$.regionLabel')=?",
+      grade: "json_extract(summary,'$.grade')=?",
+      product: "lead_has_product(json_extract(summary,'$.product'),?)",
+      status: "lead_status(record_id,json_extract(summary,'$.status'))=?",
+    })) {
+      const value = filters.get(key);
+      if (!value) continue;
+      where.push(condition);
+      args.push(key === 'q' ? value.toLowerCase() : value);
+    }
+    const base = `FROM lead_library_customers WHERE scope=? AND ${eligible}`;
+    return { source: base + (where.length ? ' AND ' + where.join(' AND ') : ''), args };
+  }
+
+  page(filters, decorate, { prepareDossiers } = {}) {
     this.assertOpen();
     const revision = this.meta?.revision || 0;
     const base = `FROM lead_library_customers WHERE scope=? AND ${eligible}`;
@@ -323,25 +343,11 @@ export class LeadLibrary {
       };
       this.facetRevision = revision;
     }
-    const where = [],
-      args = [this.scope];
-    for (const [key, condition] of Object.entries({
-      q: 'lead_search(summary,?)',
-      market: "lead_market(json_extract(summary,'$.market'))=?",
-      region: "json_extract(summary,'$.regionLabel')=?",
-      grade: "json_extract(summary,'$.grade')=?",
-      product: "lead_has_product(json_extract(summary,'$.product'),?)",
-      status: "lead_status(record_id,json_extract(summary,'$.status'))=?",
-    })) {
-      const value = filters.get(key);
-      if (!value) continue;
-      where.push(condition);
-      args.push(key === 'q' ? value.toLowerCase() : value);
-    }
-    const source = base + (where.length ? ' AND ' + where.join(' AND ') : '');
-    const filteredTotal = where.length
-      ? this.db.prepare(`SELECT count(*) AS total ${source}`).get(...args).total
-      : this.facets.total;
+    const { source, args } = this.selection(filters);
+    const filteredTotal =
+      args.length > 1
+        ? this.db.prepare(`SELECT count(*) AS total ${source}`).get(...args).total
+        : this.facets.total;
     const requested = Number(filters.get('page'));
     const page = Math.min(
       Math.max(1, Math.ceil(filteredTotal / 8)),
@@ -349,9 +355,9 @@ export class LeadLibrary {
     );
     const rows = this.db
       .prepare(
-        `SELECT ${exportDetails ? 'detail' : 'summary'} AS data${prepareDossiers && !exportDetails ? ',detail' : ''} ${source} ORDER BY ${newest}${exportDetails ? '' : ' LIMIT 8 OFFSET ?'}`,
+        `SELECT summary AS data${prepareDossiers ? ',detail' : ''} ${source} ORDER BY ${newest} LIMIT 8 OFFSET ?`,
       )
-      .all(...args, ...(exportDetails ? [] : [(page - 1) * 8]));
+      .all(...args, (page - 1) * 8);
     const leads = rows.map(({ data }) => decorate(JSON.parse(data)));
     const facetRegions = filters.get('market')
       ? regionChoices(filters.get('market'), [])
@@ -359,7 +365,7 @@ export class LeadLibrary {
     return {
       ...this.metadata(),
       leads,
-      ...(prepareDossiers && !exportDetails
+      ...(prepareDossiers
         ? {
             dossiers: prepareDossiers(rows.map((row) => JSON.parse(row.detail))).map((lead, i) => ({
               lead: decorate(lead),
@@ -426,20 +432,33 @@ export class LeadLibrary {
     return this.localDetail(id);
   }
 
-  contactExportRecords({ market, ids, limit }) {
-    const selection = ids
-      ? ` AND record_id IN (${ids.map(() => '?').join(',')})`
-      : market
-        ? " AND lead_market(json_extract(summary,'$.market'))=?"
-        : '';
-    const args = ids || (market ? [market] : []);
+  exportIds(filters, decorate, ids) {
+    this.assertOpen();
+    const previous = this.pageDecorator;
+    this.pageDecorator = decorate;
+    try {
+      const { source, args } = this.selection(filters);
+      return this.db
+        .prepare(
+          `SELECT record_id AS id ${source}${ids ? ' AND record_id IN (SELECT value FROM json_each(?))' : ''}
+          ORDER BY ${newest}`,
+        )
+        .all(...args, ...(ids ? [JSON.stringify(ids)] : []))
+        .map(({ id }) => id);
+    } finally {
+      this.pageDecorator = previous;
+    }
+  }
+
+  exportRows(ids, summaryOnly) {
     return this.db
       .prepare(
-        `SELECT summary FROM lead_library_customers WHERE scope=? AND ${eligible}${selection}
-        ORDER BY ${newest} LIMIT ?`,
+        `SELECT ${summaryOnly ? 'summary' : 'detail'} AS data FROM json_each(?) wanted
+        CROSS JOIN lead_library_customers c WHERE c.scope=? AND c.record_id=wanted.value AND ${eligible}
+        ORDER BY wanted.key`,
       )
-      .all(this.scope, ...args, limit)
-      .map(({ summary }) => JSON.parse(summary));
+      .all(JSON.stringify(ids), this.scope)
+      .map(({ data }) => JSON.parse(data));
   }
 
   localDetail(id, { withMetadata = true, eligibleOnly = false } = {}) {

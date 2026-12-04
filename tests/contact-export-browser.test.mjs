@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { openContactFixture } from './helpers/contact-directory.mjs';
+import { openExportFixture } from './helpers/customer-exports.mjs';
 
 const previewUrl = process.env.CONTACT_EXPORT_PREVIEW_URL;
 const executablePath = [
@@ -14,111 +16,149 @@ const executablePath = [
 ].find((path) => path && existsSync(path));
 
 test(
-  '导出国家列表在弹窗内展开、翻转和滚动，数量字段按屏宽排布',
+  '桌面和手机从客户库导出 CSV、逐批下载 AI 文件并在重新打开后恢复失败批次',
   {
-    skip: !previewUrl || !executablePath,
-    timeout: 45_000,
+    skip: (!process.env.CONTACT_EXPORT_BROWSER && !previewUrl) || !executablePath,
+    timeout: 60_000,
   },
   async (t) => {
+    const fixture = await openExportFixture(t);
+    const { base } = await fixture.start();
     const browser = await chromium.launch({ executablePath });
     t.after(() => browser.close());
-
-    const page = await browser.newPage({ viewport: { width: 1440, height: 820 } });
+    const page = await browser.newPage({ viewport: { width: 1150, height: 713 } });
     page.setDefaultTimeout(8000);
-    await page.goto(new URL('/', previewUrl).href);
+    await page.goto(base);
     await page.locator('a[href="/leads"]:visible').first().click();
     const heading = page.locator('.heading-actions');
     const trigger = heading.getByRole('button', { name: '导出客户', exact: true });
-    const refill = heading.getByRole('button', { name: '回填联系人', exact: true });
-    async function openExport() {
+    const close = () => page.getByRole('button', { name: '关闭弹窗' }).click();
+    async function open(label) {
       await trigger.click();
-      await heading.getByRole('button', { name: '导出给 AI', exact: true }).click();
+      await heading.getByRole('button', { name: label, exact: true }).click();
     }
     await trigger.click();
     await heading.getByRole('button', { name: '导出客户 CSV' }).waitFor();
     await trigger.press('Escape');
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
-    assert.doesNotMatch(await page.locator('.library-toolbar').innerText(), /导出给 AI|回填联系人/);
-    for (const dimension of ['width', 'height']) {
-      assert.equal(
-        (await trigger.boundingBox())[dimension],
-        (await refill.boundingBox())[dimension],
-      );
-    }
-    await openExport();
-    const dialog = page.getByRole('dialog', { name: '导出给 AI 查找联系人' });
-    const country = dialog.getByRole('combobox', { name: '导出国家' });
-    const number = dialog.getByRole('spinbutton', { name: '最多导出家数' });
-    const listbox = dialog.getByRole('listbox');
+    await page.getByRole('checkbox', { name: '选择 Coral Shades' }).first().check();
+    await page.getByRole('button', { name: '下一页' }).click();
+    await page.getByRole('checkbox', { name: '选择 Shades 8', exact: true }).check();
 
-    async function menuBounds(direction) {
-      await page.waitForFunction(
-        (side) => {
-          const menu = document.querySelector('.geo__menu');
-          const bounds = menu?.closest('.directory-transfer')?.getBoundingClientRect();
-          const control = document
-            .querySelector('.directory-export-fields .geo__control')
-            ?.getBoundingClientRect();
-          const list = menu?.getBoundingClientRect();
-          return (
-            bounds &&
-            control &&
-            list &&
-            list.height > 0 &&
-            list.top >= bounds.top - 1 &&
-            list.bottom <= bounds.bottom + 1 &&
-            (side === 'down' ? list.top >= control.bottom : list.bottom <= control.top)
-          );
-        },
-        direction,
-        { timeout: 6000 },
-      );
+    await open('导出客户 CSV');
+    const csv = page.getByRole('dialog', { name: '导出客户 CSV' });
+    const range = csv.getByRole('combobox', { name: '导出范围' });
+    assert.equal(await range.inputValue(), 'selected');
+    assert.deepEqual(await range.locator('option').allTextContents(), [
+      '已勾选客户 · 2 家',
+      '当前筛选结果（含其他分页） · 122 家',
+      '全部客户 · 122 家',
+    ]);
+    await csv.getByRole('button', { name: '开始导出' }).click();
+    const history = page.getByRole('dialog', { name: '导出记录' });
+    async function download(label) {
+      const [file] = await Promise.all([
+        page.waitForEvent('download'),
+        history.getByRole('link', { name: label, exact: true }).click(),
+      ]);
+      return readFile(await file.path(), 'utf8');
     }
+    const csvText = await download('下载 CSV');
+    assert.equal(csvText.split('\r\n').length, 3);
+    assert.match(csvText, /shades-0\.example\.net/);
+    assert.match(csvText, /shades-8\.example\.net/);
+    await close();
 
-    assert.ok(Math.abs((await dialog.boundingBox()).width - 720) < 1);
-    assert.ok(Math.abs((await number.boundingBox()).width - 120) < 1);
-    assert.ok(Math.abs((await dialog.boundingBox()).height - 584) < 1);
-    assert.equal(
-      await dialog.locator('form').evaluate((form) => getComputedStyle(form).borderTopWidth),
-      '0px',
+    await open('导出给 AI');
+    const ai = page.getByRole('dialog', { name: '导出给 AI 查找联系人' });
+    const aiRange = ai.getByRole('combobox', { name: '导出范围' });
+    assert.equal(await aiRange.inputValue(), 'selected');
+    await ai.getByRole('button', { name: '开始导出' }).click();
+    assert.deepEqual(
+      JSON.parse(await download('下载第 1 批')).customers.map(({ customer_id }) => customer_id),
+      ['export-0', 'export-8'],
     );
-    await dialog.getByRole('button', { name: '复制查找指令' }).waitFor();
-    for (const title of ['查看查找指令', '返回字段说明', '返回文件示例']) {
-      const summary = dialog.getByText(title, { exact: true });
-      await summary.click();
-      assert.equal(await summary.evaluate((el) => el.parentElement.open), true);
-      await summary.click();
-    }
-    await dialog.locator('.directory-transfer').evaluate((el) => {
-      el.scrollTop = 0;
-    });
-    await country.click();
-    await menuBounds('down');
-    await country.press('End');
-    assert.ok(await listbox.evaluate((list) => list.scrollTop > 0));
-    assert.equal(await country.evaluate((input) => document.activeElement === input), true);
+    await close();
 
-    await page.setViewportSize({ width: 1000, height: 290 });
-    await menuBounds('up');
-    await country.fill('Australia');
-    await dialog.getByRole('option', { name: /Australia/ }).click();
-    assert.match(await dialog.locator('.geo__single-value').innerText(), /Australia/);
-    await dialog.getByRole('button', { name: '关闭弹窗' }).click();
+    const query = page.getByRole('textbox', { name: '搜索公司或域名' });
+    await query.fill('Shades 10');
+    await page.getByText('共 11 条线索', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '下一页' }).click();
+    await page.getByRole('checkbox', { name: '选择 Shades 107', exact: true }).waitFor();
+    await open('导出客户 CSV');
+    await range.selectOption('filtered');
+    await csv.getByRole('button', { name: '开始导出' }).click();
+    const filtered = await download('下载 CSV');
+    assert.deepEqual(
+      filtered
+        .split('\r\n')
+        .slice(1)
+        .map((row) => Number(/https:\/\/shades-(\d+)\.example\.net\//.exec(row)?.[1])),
+      [10, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109],
+    );
+    await close();
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await openExport();
-    await country.click();
-    await menuBounds('down');
-    const countryBox = await dialog.locator('.geo__control').boundingBox();
-    const numberBox = await number.boundingBox();
-    assert.ok(numberBox.y >= countryBox.y + countryBox.height);
-    assert.ok(Math.abs(countryBox.width - numberBox.width) < 1);
-    await dialog.getByRole('button', { name: '关闭弹窗' }).click();
+    await query.fill('nothing-in-fixture');
+    await page.getByText('共 0 条线索', { exact: true }).waitFor();
+    await open('导出给 AI');
+    await aiRange.selectOption('filtered');
+    await ai.getByText('没有可导出的客户').waitFor();
+    assert.equal(await ai.getByRole('button', { name: '开始导出' }).isDisabled(), true);
+    await aiRange.selectOption('all');
+    assert.equal(await ai.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth + 1), true);
+    fixture.changeDirectory('export-101', true);
+    await ai.getByRole('button', { name: '开始导出' }).click();
+    await history.waitFor();
+    await close();
+    await page.reload();
+    await open('导出记录');
+    await history
+      .locator('li')
+      .filter({ hasText: 'AI 联系人查找' })
+      .filter({ hasText: '全部客户' })
+      .getByRole('button', { name: '查看详情' })
+      .click();
+    const first = JSON.parse(await download('下载第 1 批'));
+    assert.equal(first.customers.length, 100);
+    await history.getByRole('button', { name: '重试第 2 批' }).waitFor();
+    fixture.changeDirectory('export-101', false);
+    await history.getByRole('button', { name: '重试第 2 批' }).click();
+    const second = JSON.parse(await download('下载第 2 批'));
+    assert.deepEqual(
+      [...first.customers, ...second.customers].map(({ customer_id }) => customer_id),
+      fixture.records.map(({ record_id }) => record_id),
+    );
+    await history.getByRole('button', { name: '复制查找指令' }).waitFor();
+    await history.getByText('查看查找指令', { exact: true }).click();
+    assert.match(await history.getByRole('textbox', { name: '查找指令' }).inputValue(), /LinkedIn/);
+    assert.equal(
+      await history.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth + 1),
+      true,
+    );
+    await close();
 
-    await page.setViewportSize({ width: 1440, height: 820 });
-    await page.getByRole('button', { name: '回填联系人', exact: true }).click();
-    const importDialog = page.getByRole('dialog', { name: '预览并回填联系人' });
-    assert.ok((await importDialog.boundingBox()).width > 720);
+    await query.fill('Shades 11');
+    await page.getByText('共 11 条线索', { exact: true }).waitFor();
+    await open('导出给 AI');
+    assert.equal(await aiRange.inputValue(), 'filtered');
+    await ai.getByRole('button', { name: '开始导出' }).click();
+    assert.deepEqual(
+      JSON.parse(await download('下载第 1 批')).customers.map(({ customer_id }) => customer_id),
+      [11, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119].map((id) => 'export-' + id),
+    );
+    await close();
+    await open('导出客户 CSV');
+    await range.selectOption('all');
+    await csv.getByRole('button', { name: '开始导出' }).click();
+    assert.equal((await download('下载 CSV')).split('\r\n').length, 123);
+    await close();
+
+    await heading.getByRole('button', { name: '回填联系人', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: '预览并回填联系人' })
+      .getByLabel('上传 AI 返回的 JSON')
+      .waitFor();
   },
 );
 

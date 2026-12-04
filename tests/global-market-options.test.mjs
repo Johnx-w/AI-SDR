@@ -88,7 +88,7 @@ test('国家、双语州名及待核实在分页和导出时使用相同筛选',
     );
     assert.equal(page.filteredTotal, 10);
     assert.equal(page.leads.length, 2);
-    assert.equal(library.page(query, (x) => x, { exportDetails: true }).leads.length, 10);
+    assert.equal(library.exportIds(query, (x) => x).length, 10);
     assert.ok(
       page.facets.regions.indexOf('阿拉巴马州.Alabama') <
         page.facets.regions.indexOf('加利福尼亚州.California'),
@@ -132,7 +132,10 @@ test('旧州名缓存重新归类后可按新译名筛选及导出，同时可�
     const query = new URLSearchParams({ market: '美国', region: '阿拉巴马州.Alabama' });
     const page = library.page(query, (x) => x);
     assert.equal(page.filteredTotal, 1);
-    assert.equal(library.page(query, (x) => x, { exportDetails: true }).leads.length, 1);
+    assert.deepEqual(
+      library.exportIds(query, (x) => x),
+      ['old-alabama'],
+    );
     assert.match(page.facets.regionKeywords['阿拉巴马州.Alabama'], /亚拉巴马州/);
   } finally {
     library.close();

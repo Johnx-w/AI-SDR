@@ -81,9 +81,13 @@ test('网页分页与直达档案只读 SQLite；快照过期也不拉飞书', a
     assert.equal(second.filteredTotal, 10);
     assert.equal(second.leads.length, 2);
     assert.equal(first.facets.grades.B, 19);
-    const exported = await get('?page=2&q=Buyer%201');
-    assert.equal(exported.leads.length, 10);
-    assert.ok(exported.leads.every((lead) => lead.fields && lead.name.startsWith('Buyer 1')));
+    const exported = await fetch(new URL('exports', server.base), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: 'csv', selection: 'filtered', filters: 'page=2&q=Buyer%201' }),
+    });
+    assert.equal(exported.status, 202);
+    assert.equal((await exported.json()).total, 10);
     assert.equal((await get('/rec_18?local=1')).lead.name, 'Buyer 18');
     assert.equal(reads, 0);
   } finally {
@@ -147,7 +151,7 @@ test('飞书新增、修改、删除记录和断网均不改变项目客户', as
       for (const [path, method] of [
         ['/refresh', 'POST'],
         ['/list', 'GET'],
-        ['?page=1', 'GET'],
+        ['', 'GET'],
       ]) {
         const res = await fetch(server.base + path, { method });
         assert.equal(res.status, 200);
@@ -401,7 +405,7 @@ test('空数据库启动、查看及手动推送均不导入飞书独有客户',
     for (const [path, method] of [
       ['/list', 'GET'],
       ['/refresh', 'POST'],
-      ['?page=1', 'GET'],
+      ['', 'GET'],
     ]) {
       const result = await fetch(server.base + path, { method });
       assert.equal(result.status, 200);

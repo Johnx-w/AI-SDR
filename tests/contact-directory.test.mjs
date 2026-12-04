@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   newFacilitator,
   openContactFixture,
@@ -24,15 +25,30 @@ async function setup(t) {
     assert.equal(res.status, status, JSON.stringify(payload).slice(0, 1200));
     return payload;
   };
+  const exportCustomers = async (selection) => {
+    const job = await call('exports', {
+      method: 'POST',
+      data: { format: 'ai', ...selection },
+      status: 202,
+    });
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const current = await call('exports/' + job.id);
+      if (current.status === 'ready') return call('exports/' + job.id + '/download/1');
+      assert.equal(current.status, 'queued', JSON.stringify(current));
+      await delay(10);
+    }
+    assert.fail('导出未完成');
+  };
   return {
     call,
+    exportCustomers,
     reads: fixture.reads,
     post: (path, data, status) => call(path, { method: 'POST', data, status }),
   };
 }
 
 test('官网复核、筛选导出和确认回填区分具名采购、对口部门与通用渠道', async (t) => {
-  const { call, reads, post } = await setup(t);
+  const { call, reads, post, exportCustomers } = await setup(t);
   const [named, department, general] = await Promise.all(
     ['named', 'department', 'general'].map((id) => post(directory(id) + '/review')),
   );
@@ -63,9 +79,10 @@ test('官网复核、筛选导出和确认回填区分具名采购、对口部�
       reads.indexOf('https://harbour.example.net/contact'),
   );
 
-  const small = await post(batch('export'), { market: '澳大利亚', limit: 1 });
-  assert.equal(small.customers.length, 1);
-  const filtered = await post(batch('export'), { market: '澳大利亚', limit: 10 });
+  const filtered = await exportCustomers({
+    selection: 'filtered',
+    filters: new URLSearchParams({ market: '澳大利亚' }).toString(),
+  });
   assert.deepEqual(filtered.customers.map(({ customer_id }) => customer_id).sort(), [
     'department',
     'named',
@@ -75,10 +92,9 @@ test('官网复核、筛选导出和确认回填区分具名采购、对口部�
       ({ products, company_website }) => products === 'Roller Blinds(卷帘)' && company_website,
     ),
   );
-  const selected = await post(batch('export'), {
-    market: '澳大利亚',
+  const selected = await exportCustomers({
+    selection: 'selected',
     ids: ['named', 'general'],
-    limit: 2,
   });
   assert.deepEqual(selected.customers.map(({ customer_id }) => customer_id).sort(), [
     'general',
@@ -229,7 +245,7 @@ test('人工数据、批内争议、证据不足及过期预览分别处理，�
 });
 
 test('手动 WhatsApp 与电话可共用号码，链接规范化后独立保存，人工核实不等于满足 AI 导出标准', async (t) => {
-  const { call, post } = await setup(t);
+  const { call, exportCustomers } = await setup(t);
   const owner = { kind: 'person', name: 'Morgan Lee', role: 'unknown', title: 'Buyer' };
   const put = (value, status = 200) =>
     call(directory('named'), {
@@ -256,7 +272,7 @@ test('手动 WhatsApp 与电话可共用号码，链接规范化后独立保存�
     ['phone:+61412345678', 'whatsapp:+61412345678'],
   );
   assert.ok(owners[0].channels.every((channel) => channel.confirmed));
-  const exported = await post(batch('export'), { ids: ['named'], limit: 1 });
+  const exported = await exportCustomers({ selection: 'selected', ids: ['named'] });
   assert.equal(exported.customers[0].verified_contacts.length, 0);
   assert.doesNotMatch(JSON.stringify(exported.return_schema), /whatsapp/);
 });

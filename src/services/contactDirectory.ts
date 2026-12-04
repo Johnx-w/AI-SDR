@@ -71,7 +71,6 @@ export type ContactPreview = {
   confirmed_at?: string;
 };
 export type PendingBatch = { token: string; created_at: string; entries: ContactChange[] };
-export type ContactExport = { customers: { customer_id: string; company_name: string }[] };
 
 async function request<T>(path: string, method = 'GET', input?: unknown): Promise<T> {
   const response = await fetch('/api/v1/leads/' + path, {
@@ -95,8 +94,6 @@ export const contactDirectory = {
   review: (id: string) => request<Directory>(directoryPath(id) + '/review', 'POST'),
   save: (id: string, revision: number, owner: ContactOwner) =>
     request<Directory>(directoryPath(id), 'PUT', { revision, owner, confirmed: true }),
-  export: (filters: { market?: string; ids?: string[]; limit: number }) =>
-    request<ContactExport>('contact-directory/export', 'POST', filters),
   preview: (file: unknown) =>
     request<ContactPreview>('contact-directory/preview', 'POST', { file }),
   confirm: (file: unknown, token: string) =>

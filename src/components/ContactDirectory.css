@@ -122,7 +122,6 @@
   display: flex;
   flex-direction: column;
   max-width: 720px;
-  height: 584px;
   max-height: 90dvh;
   overflow: hidden;
 }
@@ -138,13 +137,11 @@
   padding: 0;
   gap: 20px;
 }
-.directory-transfer--export label,
-.directory-export-country {
+.directory-transfer--export label {
   display: grid;
   gap: 8px;
 }
-.directory-transfer--export select:not([class]),
-.directory-export-fields input[type='number'] {
+.directory-transfer--export select:not([class]) {
   min-height: 38px;
   padding-inline: 10px;
 }
@@ -169,15 +166,24 @@
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.directory-export-fields {
-  grid-template-columns: minmax(0, 1fr) 120px;
-  row-gap: 18px;
+.customer-export-files {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
 }
-.directory-export-country .location-select .geo__control {
-  min-height: 38px;
+.customer-export-files li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--color-border);
 }
-.directory-export-fields .geo__menu {
-  min-width: 0;
+.customer-export-files p {
+  margin: 4px 0;
 }
 .directory-changes {
   max-height: 380px;
@@ -249,9 +255,6 @@
   font-size: 13px;
 }
 @media (max-width: 620px) {
-  .modal.wide[open]:has(> .directory-transfer--export) {
-    height: 664px;
-  }
   .directory-export-actions .btn {
     padding-inline: 10px;
   }

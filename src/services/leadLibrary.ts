@@ -507,17 +507,6 @@ export class LeadLibraryClient {
     this.detailRequests.delete(id);
     this.emit();
   }
-  async exportDetails(key = ''): Promise<Prospect[]> {
-    const scope = this.snapshot?.scope;
-    const epoch = this.epoch;
-    const data = await this.request<LeadList & { leads: Prospect[] }>(
-      '/api/v1/leads/real' + (key ? '?' + key : ''),
-    );
-    if (epoch !== this.epoch || (scope && data.scope !== scope))
-      throw new Error('客户连接已变更，请刷新列表后重新导出');
-    if (!Array.isArray(data.leads)) throw new Error('客户导出数据不完整，请重试');
-    return data.leads;
-  }
 }
 
 export const leadLibrary = new LeadLibraryClient();
