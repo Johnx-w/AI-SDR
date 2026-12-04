@@ -2892,7 +2892,14 @@ export class NativeAcquisition {
       const resolveIdentity =
         orchestrated && scopedIdentity && this.feishu.probeAcquisitionIdentity
           ? (current, parsed, missing) => {
-              if (parsed.eligibility?.status !== 'eligible' || !parsed.company_identity?.name)
+              if (
+                parsed.eligibility?.status !== 'eligible' ||
+                !parsed.company_identity?.name ||
+                isExcludedAcquisitionLocation(parsed.actual_country) ||
+                [parsed.country_match, parsed.customer_type_match, parsed.profile_match].includes(
+                  'not_matched',
+                )
+              )
                 return undefined;
               const acquisition = applyOperatorStatements(
                 this.subjectAcquisitionIdentity(op, current, item, parsed),
@@ -2921,7 +2928,13 @@ export class NativeAcquisition {
               )
                 return { outcome: { archiveMatch: { record_id: match.record_id }, acquisition } };
               if (match.status === 'ambiguous')
-                return { gap: 'missing_archive_identity', comparators: match.comparators };
+                return {
+                  gap: 'missing_archive_identity',
+                  comparators: match.comparators,
+                  ...(!review
+                    ? { unresolved: { archiveMatch: { conflict: match.conflict }, acquisition } }
+                    : {}),
+                };
             }
           : undefined;
       const evidence = subjectFlow
@@ -2960,6 +2973,8 @@ export class NativeAcquisition {
         this.store.save(op);
         const stopped = this.stopForAcquisitionLocation(op);
         if (stopped) return stopped;
+        if (evidence.archiveMatch.conflict)
+          return await this.finishAcquisitionMatch(op, evidence.archiveMatch);
         const match = this.feishu.probeAcquisitionIdentity(op.acquisition);
         if (match.status === 'same' && match.record_id === evidence.archiveMatch.record_id)
           return await this.finishAcquisitionMatch(op, evidence.archiveMatch);

@@ -88,6 +88,27 @@ test('只采用同站可追溯的第一方自述，供应商与归档回退资�
   assert.deepEqual(statements('The website is not operated by ' + declaration, site + 'about'), []);
 });
 
+test('法人角色描述按当事方身份核对，文档中的 ACN 和标点差异不构成新的法人', () => {
+  const [proof] = statements(declaration.replace('270)', '270 ACN 900 000 270)'));
+  const input = {
+    source_url: site,
+    name: brand,
+    website_name: brand,
+    operator_statements: [proof],
+  };
+  const accepted = applyOperatorStatements({ ...input, legal_name: declaration });
+  assert.equal(accepted.name, legal);
+  assert.equal(accepted.operator_conflict, undefined);
+  assert.equal(accepted.registration.key, 'au-abn:12900000270');
+  for (const legal_name of [
+    declaration.replace('Coastal Family Trust', 'Another Family Trust'),
+    declaration.replace('12 900 000 270', '48 900 000 291'),
+    declaration.replace(legal, 'Separate Operator Pty Ltd'),
+  ]) {
+    assert.equal(applyOperatorStatements({ ...input, legal_name }).operator_conflict, true);
+  }
+});
+
 test('同域已存法人通过官网明确商号关联归并，软匹配与不同法人声明保留待核实', async (t) => {
   const { archive, library, seed } = archiveFixture(t);
   seed('evidence-operator', legal, site + 'products');

@@ -114,6 +114,21 @@ function scopedRegistration(registration, legalName, sourceUrl) {
   return key === 'au-abn:' + operatorAbn(attached) ? registration : null;
 }
 
+function operatorDeclaration(trade) {
+  const tradePattern = trade.split(/\s+/).map(escapeRegex).join('\\s+');
+  return new RegExp(
+    String.raw`(?<operator>[\p{L}\p{N}][\p{L}\p{N} &.'’,-]{1,118}?\s+` +
+      legalSuffix.source +
+      String.raw`)(?:\s*(?<operatorIds>\((?:ABN|ACN|Australian Business Number)\b[^()\r\n]{1,99}\)))?` +
+      String.raw`(?:\s+(?<capacity>as trustee for (?:the )?(?<beneficiary>[\p{L}\p{N}][\p{L}\p{N} &.'’,-]{1,119}?))` +
+      String.raw`(?:\s*\((?:ABN|ACN|Australian Business Number)\b[^()\r\n]{1,99}\))?)?` +
+      String.raw`\s+(?:trading as|doing business as|d\.?\s*b\.?\s*a\.?|t/a)\s+(?<trade>` +
+      tradePattern +
+      String.raw`)(?![\p{L}\p{N}])`,
+    'iu',
+  );
+}
+
 // The relation, role and ID must come from one contiguous, attributable statement.
 // A trust may have its own ABN in that same statement; only IDs attached to the company qualify.
 export function verifiedOperatorStatements(page, identity, sourceUrl = page?.source_url) {
@@ -127,17 +142,7 @@ export function verifiedOperatorStatements(page, identity, sourceUrl = page?.sou
   if (trade.length < 2 || trade.length > 200) return [];
   const domain = domainKey(sourceUrl);
   const tradePattern = trade.split(/\s+/).map(escapeRegex).join('\\s+');
-  const declaration = new RegExp(
-    String.raw`(?<operator>[\p{L}\p{N}][\p{L}\p{N} &.'’,-]{1,118}?\s+` +
-      legalSuffix.source +
-      String.raw`)(?:\s*(?<operatorIds>\((?:ABN|ACN|Australian Business Number)\b[^()\r\n]{1,99}\)))?` +
-      String.raw`(?:\s+(?<capacity>as trustee for (?:the )?(?<beneficiary>[\p{L}\p{N}][\p{L}\p{N} &.'’,-]{1,119}?))` +
-      String.raw`(?:\s*\((?:ABN|ACN|Australian Business Number)\b[^()\r\n]{1,99}\))?)?` +
-      String.raw`\s+(?:trading as|doing business as|d\.?\s*b\.?\s*a\.?|t/a)\s+(?<trade>` +
-      tradePattern +
-      String.raw`)(?![\p{L}\p{N}])`,
-    'iu',
-  );
+  const declaration = operatorDeclaration(trade);
   const definition = new RegExp(
     String.raw`(?:^|[.!?)]\s+)[*_'"]*` + tradePattern + String.raw`[*_'"]*\s+means\s+`,
     'iu',
@@ -216,13 +221,24 @@ export function applyOperatorStatements(acquisition) {
   }
   const [chosen] = statements;
   const legal = exactPartyName(acquisition.legal_name);
-  if (
-    legal &&
-    legal !== exactPartyName(chosen.legal_name) &&
-    !statements.some((statement) =>
-      literalParty(statement.evidence.quote).includes(literalParty(acquisition.legal_name)),
+  const descriptiveName = (statement) => {
+    const value = acquisition.legal_name || '';
+    const description = operatorDeclaration(statement.trading_name).exec(value);
+    if (
+      !description ||
+      description.index !== 0 ||
+      !/^[.\s]*$/.test(value.slice(description[0].length))
     )
-  )
+      return false;
+    const { operator, beneficiary, operatorIds } = description.groups;
+    const number = operatorAbn(operatorIds);
+    return (
+      exactPartyName(operator) === exactPartyName(statement.legal_name) &&
+      exactPartyName(beneficiary) === exactPartyName(statement.capacity?.beneficiary) &&
+      (!number || !statement.registration || statement.registration.key === 'au-abn:' + number)
+    );
+  };
+  if (legal && legal !== exactPartyName(chosen.legal_name) && !statements.some(descriptiveName))
     return { ...acquisition, operator_conflict: true };
   const registrations = new Map(
     statements

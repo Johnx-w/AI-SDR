@@ -107,6 +107,8 @@ export async function researchSubjectEvidence(
     }
     if (identity?.gap) missing.unshift(identity.gap);
     onGaps(missing);
+    if (identity?.unresolved && attempted.has(identity.gap))
+      return { ...evidence, ...identity.unresolved };
     const gap = missing.find((field) => !attempted.has(field));
     if (!gap || attempted.size >= 2) break;
     beforeSupplement?.(gap);
