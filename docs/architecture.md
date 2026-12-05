@@ -23,7 +23,7 @@
 
 四品类提示词由共享 Markdown 与品类配置生成。逐邮箱接待复用客户历史和原线程发送能力，使用当前模型连接生成回复，在 SQLite 登记每封来信的处理状态、草稿引用和投递结果。
 
-获客任务、跟进任务、沟通中心、素材库和 API 连接共用二级导航。滚动页面时，桌面栏目的标题和选项贴在视窗顶端，视窗较矮时可以在栏内纵向滚动。窄屏的横向栏目条同样吸顶，可左右滚动。构建后运行 `node scripts/verify-section-navigation.mjs` 复测。
+获客任务、邮件中心、单据平台、素材库和 API 连接共用二级导航。滚动页面时，桌面栏目的标题和选项贴在视窗顶端，视窗较矮时可以在栏内纵向滚动。窄屏的横向栏目条同样吸顶，可左右滚动。构建后运行 `node scripts/verify-section-navigation.mjs` 复测。
 
 ## 现有接口
 
@@ -90,7 +90,7 @@ T1/T3 与独立 T4 目标分别同步，共享同一份去重日志，避免多�
 
 后台收信每轮按邮箱构建客户邮件地址映射，不逐会话重读客户档案或导入历史发送；重复消息通过账号与原始邮件编号核对，仍拒绝冲突归属。逐会话处理之间让出事件循环，使前台读取不必等待整批同步结束。自动追信检查按首封 Message-ID 使用索引定位会话，再按原邮箱核对归属。
 
-待追信检查每处理 16 条让出事件循环，并在读取下一条前核对维护状态。运营总览复用客户开发状态计算，汇总消息只读客户编号和时间。跟进任务的队列角标在一次聚合中计算。生产 HTML 根据当前路径提前请求对应页面模块和样式，直接打开时使用该模块首次渲染或接管 HTML。收件箱从地址读取已有搜索条件时立即请求，用户输入新关键词时保留防抖。
+待追信检查每处理 16 条让出事件循环，并在读取下一条前核对维护状态。运营总览复用客户开发状态，按已保存的本地事实读取当前待办和期间结果。单据项逐请求使用工作区网关验证的身份，按同一角色下的单据筛选计算；总览的所有下钻沿用对应明细的筛选。跟进任务的队列角标在一次聚合中计算。生产 HTML 根据当前路径提前请求对应页面模块和样式，直接打开时使用该模块首次渲染或接管 HTML。收件箱从地址读取已有搜索条件时立即请求，用户输入新关键词时保留防抖。
 
 后台追信投影按工作区、客户和外部消息编号定位原信与结果，不加载邮件历史。已投影且动作未变更时跳过重复投影。动作变更或结果邮件还未入库时，继续沿用现有重试流程。
 
@@ -177,7 +177,7 @@ Node.js 后端仅监听 127.0.0.1，API 保留本机来源及跨站请求限制�
 
 ### 公网受控入口
 
-公网入口使用 `https://47.76.84.114:8443/`。Nginx 配置源为 `scripts/shadeflow-public.nginx.conf`，在 8443 为**所有路径**（包括 `/api/`、首页和静态资源）验证浏览器原生用户名／密码，再代理到回环地址 14311；转发时清除 Basic `Authorization`，不把入口密码交给应用，失败认证响应延迟一秒。密码文件 `/etc/nginx/shadeflow.htpasswd` 只存哈希，不入仓库；入口用户名 `root` 仅是网页认证账号，与系统 root 无关。在已配置 `ai-sdr` SSH 别名的 Windows 本机运行 `scripts/set-public-password.ps1`，交互输入两次 6–72 位密码即可创建或更换哈希，不在命令行或仓库传递明文。单一共享账号不提供逐人权限或审计。
+公网入口使用 `https://47.76.84.114:8443/`。Nginx 配置源为 `scripts/shadeflow-public.nginx.conf`。首页、静态资源和业务 API 经浏览器原生用户名／密码验证后代理到回环地址 14311。转发时清除 Basic `Authorization`，失败认证响应延迟一秒。邮件回流的打开图片和点击跳转、WhatsApp Webhook 各用一个精确的公开路径，由应用验证签名。单据平台和总览使用代理传入的可信工作区身份校验单据权限。密码文件 `/etc/nginx/shadeflow.htpasswd` 只存哈希，入口用户名 `root` 属于网页认证。在已配置 `ai-sdr` SSH 别名的 Windows 本机运行 `scripts/set-public-password.ps1`，交互输入两次 6–72 位密码即可创建或更换哈希。
 
 80 端口只提供 `/.well-known/acme-challenge/` 的证书验证文件，其余请求返回 404；443 保留给自动 CD 的专用 SSH，22 仍只允许管理 IP，14311 不对公网开放。应用环境文件配置精确的 `PUBLIC_ORIGIN=https://47.76.84.114:8443`，只允许这个 HTTPS 来源调用 API，原有跨站阻断仍生效。此入口与本机 SSH 隧道互不依赖，启用状态以服务器实际监听和安全组为准。
 
@@ -185,7 +185,7 @@ Node.js 后端仅监听 127.0.0.1，API 保留本机来源及跨站请求限制�
 
 仓库的网关模板另支持向素材新建和换版接口直接提交最多 80 MiB 的单个原始请求，仅原件响应允许同源嵌入。应用仍按文件类型执行上限。安装模板时通过 `nginx -t` 并重载，用 `nginx -T` 核对生效路由。
 
-公网 IP 证书由 Certbot 5.4+ 通过 HTTP-01 申请，使用约六天有效的 shortlived 证书；自动续期成功后必须重载 Nginx。核对 `certbot renew --dry-run`、证书到期时间、续期定时器及站点证书链。验收时从公网确认未认证的首页和 API 均为 401，正确密码可读取页面与 API，浏览器同源写请求不因 Origin 被拒绝，且公网无法直连 14311。依据：[Let's Encrypt IP 证书说明](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)、[HTTP-01 验证端口](https://letsencrypt.org/docs/challenge-types/)、[Nginx HTTP Basic Auth](https://nginx.org/en/docs/http/ngx_http_auth_basic_module.html)。
+公网 IP 证书由 Certbot 5.4+ 通过 HTTP-01 申请，使用约六天有效的 shortlived 证书。自动续期成功后必须重载 Nginx。核对 `certbot renew --dry-run`、证书到期时间、续期定时器及站点证书链。验收时从公网确认未认证的首页和业务 API 返回 401。分别用有效及无效签名检查公开回流路径，用正确账号核对页面与同源业务操作，并确认公网无法直连 14311。依据：[Let's Encrypt IP 证书说明](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)、[HTTP-01 验证端口](https://letsencrypt.org/docs/challenge-types/)、[Nginx HTTP Basic Auth](https://nginx.org/en/docs/http/ngx_http_auth_basic_module.html)。
 
 ## 标准交付流程（Codex执行入口）
 

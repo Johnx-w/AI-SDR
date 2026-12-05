@@ -8,6 +8,26 @@ tests/cloud-source-preview.test.mjs export-ignore
 # WhatsApp 本机验收替身和测试凭据不随应用发布。
 tests/helpers/whatsapp-fixture.mjs export-ignore
 tests/whatsapp-*.test.mjs export-ignore
+# 邮件回流与单据平台的隔离验收样本、凭据和启动脚本。
+scripts/preview-issue-146.mjs export-ignore
+scripts/preview-tracking-local.mjs export-ignore
+tests/helpers/preview-tracking-fixture.mjs export-ignore
+tests/helpers/trade-layout-fixture.mjs export-ignore
+tests/trade-pdf-preview.test.mjs export-ignore
+tests/preview-tracking-integration.test.mjs export-ignore
+docs/preview-tracking-local-acceptance.md export-ignore
+docs/issue-146-local-acceptance.md export-ignore
+tests/helpers/issue-146-preview.mjs export-ignore
+tests/helpers/mail-return-fixture.mjs export-ignore
+tests/helpers/trade-document-fixture.mjs export-ignore
+tests/helpers/trade-intake-fixtures.mjs export-ignore
+tests/issue-146-integration.test.mjs export-ignore
+tests/mail-reception.test.mjs export-ignore
+tests/mail-return-flow.test.mjs export-ignore
+tests/mail-tracking-settings.test.mjs export-ignore
+tests/operations-overview.test.mjs export-ignore
+tests/outreach-service.test.mjs export-ignore
+tests/trade-document*.test.mjs export-ignore
 # 客户画像本地验收数据和浏览器验收脚本不随应用发布。
 scripts/acceptance-customer-profile.mjs export-ignore
 scripts/verify-customer-profile-browser.mjs export-ignore

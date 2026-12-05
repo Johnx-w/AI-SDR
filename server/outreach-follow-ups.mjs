@@ -693,18 +693,20 @@ export class OutreachFollowUps {
     });
     if (!pending) return;
     try {
+      const payload = {
+        to: item.to,
+        subject: pending.subject,
+        text: pending.bodyText,
+        html: pending.bodyHtml,
+        messageId: pending.messageId,
+        inReplyTo: pending.inReplyTo,
+        references: pending.references,
+        expectedAccount: mailbox.email,
+      };
+      if (s.mailReturnFlow.settings?.loading) await s.mailReturnFlow.settings.ready;
       const result = await s.mailboxes.send(
         mailbox.id,
-        {
-          to: item.to,
-          subject: pending.subject,
-          text: pending.bodyText,
-          html: pending.bodyHtml,
-          messageId: pending.messageId,
-          inReplyTo: pending.inReplyTo,
-          references: pending.references,
-          expectedAccount: mailbox.email,
-        },
+        s.mailReturnFlow.outbound('followup', pending.id, mailbox.id, payload),
         {
           beforeSend: () => {
             const current = this.get(item.id),

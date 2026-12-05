@@ -99,5 +99,5 @@ app.on('error', (error) => {
   process.exitCode = 1;
 });
 app.listen(port, '127.0.0.1', () =>
-  console.log('本机邮件工作区 http://127.0.0.1:' + port + '/business?view=replies'),
+  console.log('本机邮件工作区 http://127.0.0.1:' + port + '/inbox?tab=followups&view=replies'),
 );

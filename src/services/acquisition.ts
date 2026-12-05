@@ -191,10 +191,19 @@ export const acquisitionApi = {
     if (!Array.isArray(data?.jobs)) throw new Error('服务返回的列表格式不正确，请重试');
     return data;
   },
-  executionRecords: async (pages: ExecutionRecordPages, job: string, signal: AbortSignal) => {
+  executionRecords: async (
+    pages: ExecutionRecordPages,
+    job: string,
+    signal: AbortSignal,
+    range?: { from: string; to: string },
+  ) => {
     const params = new URLSearchParams({ view: 'records' });
     for (const [group, page] of Object.entries(pages)) params.set(group, String(page));
     if (job) params.set('job', job);
+    if (range?.from || range?.to) {
+      params.set('from', range.from);
+      params.set('to', range.to);
+    }
     const data = await request<ExecutionRecordsPage>(`/jobs?${params}`, { signal });
     if (
       !Number.isSafeInteger(data?.pageSize) ||

@@ -139,7 +139,10 @@ test('mail timeline preserves original participants and plain text while disting
   assert.match(html, /来自邮箱同步/);
   assert.match(html, /来自系统发送记录/);
   assert.match(html, /buyer@customer\.example/);
-  assert.match(html, /href="\/business\?customerId=customer%2Fa%20b"/);
+  assert.match(
+    html,
+    /href="\/inbox\?tab=followups&amp;customerId=customer%2Fa\+b&amp;mailboxId=[^"]+"/,
+  );
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.doesNotMatch(html, /<textarea|审核并发送|回复邮件/);

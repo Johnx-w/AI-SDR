@@ -1,3 +1,4 @@
+import { mailFollowupsPath } from '../domain/outreach-page-paths.mjs';
 import { useEffect, useState } from 'react';
 import { mailConversationsApi } from '../services/mailConversations';
 import { Link } from 'react-router-dom';
@@ -155,7 +156,7 @@ export function CustomerBusinessSummary({ customerId }: { customerId: string }) 
         : r.thread
           ? inbox + '&thread=' + encodeURIComponent(r.thread)
           : r.source === 'task' && r.kind === 'auto'
-            ? '/business?' + new URLSearchParams({ customerId, task: r.id })
+            ? mailFollowupsPath({ customerId, task: r.id })
             : r.campaign && r.kind !== 'mail'
               ? '/inbox?' + new URLSearchParams({ tab: 'campaigns', campaignId: r.campaign })
               : null;

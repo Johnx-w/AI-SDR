@@ -40,6 +40,7 @@ export async function handleOutreach({
   readJson,
   idempotencyKey,
   localMailInspection,
+  canViewVerification,
   draftModel,
 }) {
   const path = url.pathname.slice('/api/v1/outreach'.length),
@@ -74,6 +75,22 @@ export async function handleOutreach({
       else throw fail(400, '无效的邮箱标签操作');
       return service.tags.list();
     });
+  }
+  if (path === '/mail-return/status' && method === 'GET') return service.mailReturnFlow.status();
+  if (path === '/mail-return' && method === 'GET') {
+    if (!canViewVerification && url.searchParams.get('kind') === 'verification')
+      throw fail(403, '只有工作区管理员可以查看受控验证邮件');
+    return {
+      ...service.mailReturnFlow.list(Object.fromEntries(url.searchParams)),
+      canViewVerification,
+    };
+  }
+  if (path === '/mail-return/detail' && method === 'GET') {
+    const { id, message, mailboxId } = Object.fromEntries(url.searchParams);
+    if (!canViewVerification && id?.startsWith('verification:'))
+      throw fail(403, '只有工作区管理员可以查看受控验证邮件');
+    if (!id && (!message || !mailboxId || mailboxId === 'all')) throw fail(400, '请选择具体的邮件');
+    return service.mailReturnFlow.detail({ id, message, mailboxId });
   }
   if (path === '/reply-history' && method === 'GET')
     return service.conversations.replyHistory(Object.fromEntries(url.searchParams));

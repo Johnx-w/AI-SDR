@@ -66,6 +66,8 @@ export class MailConversations {
     customers = () => [],
     recordCommunication,
     recordDeliveryBounces,
+    originalOutboundHtml,
+    ignoreTrackingVerification,
     onMessage,
     now = Date.now,
     isMaintaining = () => false,
@@ -77,6 +79,8 @@ export class MailConversations {
       customers,
       recordCommunication,
       recordDeliveryBounces,
+      originalOutboundHtml,
+      ignoreTrackingVerification,
       onMessage,
       now,
       isMaintaining,
@@ -440,6 +444,7 @@ export class MailConversations {
   }
 
   putMessage(mailbox, input, extra = {}, lookup) {
+    if (input.source === 'imap' && this.ignoreTrackingVerification?.(mailbox, input)) return 0;
     const accountKey = keyFor(mailbox);
     const externalId = messageId(input.messageId);
     const from = address(input.from);
@@ -450,7 +455,12 @@ export class MailConversations {
       .get(id);
     const old = prior && JSON.parse(prior.data);
     const richFields = {
-      bodyHtml: text(input.bodyHtml, 1024 * 1024),
+      bodyHtml: text(
+        input.direction === 'outbound' && this.originalOutboundHtml
+          ? this.originalOutboundHtml(input.bodyHtml)
+          : input.bodyHtml,
+        1024 * 1024,
+      ),
       bodyFormatVersion: input.bodyFormatVersion,
       fromName: text(input.fromName, 500),
       toAddresses: Array.isArray(input.toAddresses)

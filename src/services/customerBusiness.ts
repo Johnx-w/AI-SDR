@@ -183,6 +183,9 @@ export interface FollowupTaskSummary {
   account: string;
   dueAt: string | null;
   firstSentAt?: string;
+  sentAt?: string;
+  mailType: 'first' | 'followup';
+  mailboxId: string;
   step: number | null;
   day?: number;
   reason?: string;

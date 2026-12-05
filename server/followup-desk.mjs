@@ -4,12 +4,13 @@ const approvals = `SELECT r.source_id id,r.thread_id thread,r.info->>'customerId
   coalesce(t.data->>'companyName',r.info->>'from') name,r.info->>'subject' title,
   r.info->>'reason' note,r.info->>'owner' owner,datetime(r.received_at/1000,'unixepoch')||'Z' stamp
   FROM mail_reception r JOIN mailbox_threads t ON t.id=r.thread_id
-  WHERE r.info->>'scope'=$scope AND r.state IN ('review','attention','uncertain')
+  WHERE ($mailbox='' OR r.mailbox_id=$mailbox) AND r.info->>'scope'=$scope AND r.state IN ('review','attention','uncertain')
   UNION ALL SELECT d.data->>'replyToMessageId',t.id,t.data->>'customerId',
   coalesce(t.data->>'companyName',t.data->>'participant'),t.data->>'subject','AI 草稿待审核','',
   d.data->>'updatedAt' FROM mail_reply_drafts d JOIN mailbox_threads t ON t.id=d.conversation_id
   WHERE d.data->>'$.provenance.generator'='model' AND t.data->>'customerId' IS NOT NULL
   AND NOT EXISTS(SELECT 1 FROM mail_reception r WHERE r.source_id=d.data->>'replyToMessageId')
+  AND ($mailbox='' OR t.data->>'mailboxId'=$mailbox)
   AND EXISTS(SELECT 1 FROM json_each($customers) WHERE value=t.data->>'customerId')`;
 const priority = `SELECT c.record_id id,NULL thread,c.record_id customerId,c.summary->>'name' name,
   c.summary->>'email' title,'' note,'' owner,p.marked_at stamp FROM followup_priority p
@@ -24,6 +25,7 @@ export function followupDesk(service, library, params) {
   const args = {
     q: (params.get('q') || '').trim().toLowerCase().slice(0, 160),
     customer: params.get('customerId') || '',
+    mailbox: params.get('mailboxId') === 'all' ? '' : params.get('mailboxId') || '',
   };
   if (queue === 'lookup') {
     const items = args.q

@@ -1,3 +1,4 @@
+import { trackingEnv, signalUrls } from './helpers/mail-return-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -171,6 +172,7 @@ test('模拟投递由序列统一判断法国、德国和加拿大客户的首�
     RESEARCH_MODEL_BASE_URL: 'https://test.invalid/v1',
     RESEARCH_MODEL_API_KEY: 'fixture',
     RESEARCH_MODEL_MODEL: 'fixture',
+    ...trackingEnv,
   };
   h.service.getEnv = () => env;
   h.service.mailboxes.readMailbox = async () => ({
@@ -234,11 +236,29 @@ test('模拟投递由序列统一判断法国、德国和加拿大客户的首�
     );
     assert.ok(messages[0].text.includes(greeting + '\n\n' + language + ' first.'));
     assert.ok(messages[1].text.includes(greeting + '\n\n' + language + ' follow.'));
+    for (const message of messages) {
+      assert.equal(signalUrls(message.html, 'open').length, 1);
+      assert.ok(signalUrls(message.html, 'click').length > 0);
+    }
+    assert.notEqual(
+      signalUrls(messages[0].html, 'open')[0].search,
+      signalUrls(messages[1].html, 'open')[0].search,
+    );
+
     const initial = seen.find((p) => p.customer?.name === lead.name);
     const follow = seen.find((p) => p.company === lead.name);
     assert.equal(initial.body_instruction, firstBodyInstruction);
     assert.equal(follow.writingInstruction, followInstruction);
   }
+  const flow = h.service.mailReturnFlow.list({ mailboxId: mailbox.id });
+  assert.equal(flow.totals.sent, 6);
+  assert.equal(flow.totals.tracked, 6);
+  assert.equal(flow.items.filter((item) => item.kind === 'first').length, 3);
+  assert.equal(flow.items.filter((item) => item.kind === 'followup').length, 3);
+  assert.equal(
+    flow.items.some((item) => item.openCount > 0),
+    false,
+  );
 });
 
 test('真实预览没有合格样本时拒绝生成，不得回退到虚构卷帘客户', async (t) => {

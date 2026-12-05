@@ -7,8 +7,10 @@ const routeModules = new Map([
   ['/', 'Dashboard'],
   ['/automation', 'Automation'],
   ['/leads', 'LeadLibrary'],
-  ['/business', 'CustomerBusiness'],
+  ['/business', 'OutreachCommunication'],
+  ['/tasks', 'OutreachCommunication'],
   ['/inbox', 'OutreachCommunication'],
+  ['/documents', 'TradeDocuments'],
   ['/materials', 'ProductKnowledge'],
   ['/settings', 'ApiConnections'],
 ]);

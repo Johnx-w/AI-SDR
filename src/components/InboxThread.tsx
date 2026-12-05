@@ -1,9 +1,11 @@
+import { MailReturnForMessage } from './MailReturnFlow';
+import { mailFollowupsPath } from '../domain/outreach-page-paths.mjs';
 import {
   BUSINESS_REPLY_LABELS,
   POSITIVE_REQUEST_LABELS as requestLabels,
 } from '../domain/reply-classification.mjs';
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -99,6 +101,7 @@ export function MailConversationTimeline({
   workflow,
   onReply,
 }: MailConversationDetail & { onReply?: (id: string) => void }) {
+  const { hash } = useLocation();
   const events = [
     ...messages.map((mail) => ({ at: mail.occurredAt, id: mail.id, mail, note: null })),
     ...(workflow?.notes || []).map((note) => ({
@@ -117,7 +120,12 @@ export function MailConversationTimeline({
           {conversation.account}
         </span>
         {conversation.customerId && (
-          <Link to={'/business?customerId=' + encodeURIComponent(conversation.customerId)}>
+          <Link
+            to={mailFollowupsPath({
+              customerId: conversation.customerId,
+              mailboxId: conversation.mailboxId,
+            })}
+          >
             查看跟进任务 <ArrowUpRight size={12} />
           </Link>
         )}
@@ -161,7 +169,11 @@ export function MailConversationTimeline({
                 </div>
               )}
               {mail && (
-                <details className="inbox-message" open={mail.id === latestId}>
+                <details
+                  className="inbox-message"
+                  id={'mail-' + mail.id}
+                  open={mail.id === latestId || hash === '#mail-' + encodeURIComponent(mail.id)}
+                >
                   <summary>
                     <InboxAvatar name={author || ''} />
                     <span className="inbox-sender">
@@ -229,6 +241,14 @@ export function MailConversationTimeline({
                         )}
                       </dl>
                     </details>
+                    {mail.direction === 'outbound' &&
+                      mail.messageId &&
+                      (mail.source !== 'imap' || mail.sendOrigin) && (
+                        <MailReturnForMessage
+                          mailboxId={conversation.mailboxId}
+                          message={mail.messageId}
+                        />
+                      )}
                     {mail.direction === 'inbound' && onReply && (
                       <button type="button" onClick={() => onReply(mail.id)}>
                         <Reply size={13} />

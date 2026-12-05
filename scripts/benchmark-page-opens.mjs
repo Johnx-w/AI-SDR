@@ -326,9 +326,9 @@ try {
       await plain.close();
     }
     const cases = [
-      ['运营总览', '/', '.ov-metrics:not(.ov-skeleton) .ov-metric-value'],
-      ['跟进任务', '/business', '.followup-row'],
-      ['邮件来信跟进', '/business?view=replies', '.reply-table tbody tr'],
+      ['运营总览', '/', '[aria-label="今日待处理"] .ov-operation-item'],
+      ['跟进任务', '/inbox?tab=followups', '.followup-row'],
+      ['邮件来信跟进', '/inbox?tab=followups&view=replies', '.reply-table tbody tr'],
       ...serverRendered,
       ['收件箱', '/inbox?tab=inbox', '.mail-conversation-row'],
       [
@@ -375,8 +375,7 @@ try {
       console.log('浏览器 ' + label, JSON.stringify(stats));
     }
     const clicks = [
-      ['运营总览', 'nav a[href="/"]', '.ov-metrics:not(.ov-skeleton) .ov-metric-value'],
-      ['跟进任务', 'a[href="/business"]', '.followup-row'],
+      ['运营总览', 'nav a[href="/"]', '[aria-label="今日待处理"] .ov-operation-item'],
       ['客户库', 'a[href="/leads"]', '.reference-lead-table tbody tr'],
       ['客户详情', '.reference-lead-table tbody tr', '.prospect-title h2'],
       ['邮箱管理', 'a[href="/inbox"]', '.outreach-mailbox-card h3'],
@@ -387,6 +386,7 @@ try {
         '#outreach-tab-sequences',
         '.sequence-mailbox select:has(option[value="bench-sales"])',
       ],
+      ['跟进任务', '#outreach-tab-followups', '.followup-row'],
     ];
     await page.goto(base + '/inbox?tab=sequences');
     const timings = clicks.map(() => []);

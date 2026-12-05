@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { mailFollowupsPath } from '../domain/outreach-page-paths.mjs';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDownToLine,
   ArrowUpRight,
   Building2,
   CalendarDays,
@@ -9,16 +9,19 @@ import {
   CircleAlert,
   Clock3,
   FileCheck2,
-  ListTodo,
   RefreshCw,
   Target,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { PageHeading } from '../components/PageHeading';
 import { Badge } from '../components/ui';
 import type { OverviewPeriod } from '../domain/overview-rules.mjs';
 import { overviewApi } from '../services/overview';
-import type { OverviewData, OverviewSource } from '../services/overview';
+import type {
+  OperationsMetric,
+  OperationsOverview,
+  OverviewData,
+  OverviewSource,
+} from '../services/overview';
 import { POSITIVE_REQUEST_LABELS as requestTypeText } from '../domain/reply-classification.mjs';
 import './Dashboard.css';
 
@@ -54,6 +57,7 @@ const jobReasons: Record<string, string> = {
   target_reached: '已达到新增目标',
   research_limit: '已达到研究次数上限',
   search_limit: '已达到搜索次数上限',
+  search_quota_exhausted: '搜索连接额度已用尽',
   time_limit: '已达到运行时间上限',
   exhausted: '当前条件下的候选已处理完',
   stopped: '本轮已停止，已入库客户保留',
@@ -255,6 +259,128 @@ function CaptureTrend({ data }: { data: OverviewData }) {
   );
 }
 
+const actionLabels: Record<keyof OperationsOverview['actions'], string> = {
+  incoming: '待处理来信',
+  sendExceptions: '发送异常待核实',
+  documentApproval: '待审批单据',
+  documentImport: '导入待校对',
+  documentOcr: 'OCR 待校对',
+};
+const resultsLabels: Record<keyof OperationsOverview['results'], [string, string]> = {
+  newCustomers: ['新增客户', '家'],
+  acquisition: ['获客执行', '轮'],
+  mail: ['外部客户发信', '封'],
+  quotes: ['新增报价', '份'],
+  exportedDocuments: ['正式导出单据', '份'],
+};
+const mailLabels = {
+  tracked: '适用追踪',
+  opened: '打开信号',
+  clicked: '点击信号',
+  replied: '收到回复',
+  bounced: '收到退信',
+} as const;
+const periodTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+  hour12: false,
+});
+function OperationItem({
+  metric,
+  label,
+  unit,
+}: {
+  metric: OperationsMetric;
+  label: string;
+  unit: string;
+}) {
+  const value = metric.count === null ? '—' : countText(metric.count) + ' ' + unit;
+  const body = (
+    <>
+      <span>
+        <strong>{label}</strong>
+        {metric.note && <small>{metric.note}</small>}
+      </span>
+      <b>{value}</b>
+      {metric.to && <ChevronRight size={16} aria-hidden="true" />}
+    </>
+  );
+  return metric.to ? (
+    <Link className="ov-operation-item ov-clickable" to={metric.to}>
+      {body}
+    </Link>
+  ) : (
+    <div className="ov-operation-item">{body}</div>
+  );
+}
+function CurrentActions({ actions }: { actions: OperationsOverview['actions'] }) {
+  return (
+    <section className="panel ov-operations" aria-label="今日待处理">
+      <PanelHeading title="今日待处理" detail="含仍待处理的历史事项" />
+      <div className="ov-operation-list">
+        {Object.entries(actionLabels).map(([key, label]) => (
+          <OperationItem
+            key={key}
+            label={label}
+            metric={actions[key as keyof typeof actionLabels]}
+            unit="项"
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+function TeamResults({ data, children }: { data: OverviewData; children: ReactNode }) {
+  const operations = data.operations;
+  return (
+    <section className="panel ov-operations" aria-label="团队成果">
+      <div className="ov-results-header">
+        <PanelHeading
+          title="团队成果"
+          detail={
+            data.range.label +
+            ' · ' +
+            periodTime.format(new Date(data.range.start)) +
+            ' 至 ' +
+            periodTime.format(new Date(data.range.end)) +
+            ' · 北京时间（截止时间不计入）'
+          }
+        />
+        {children}
+      </div>
+      {operations && (
+        <>
+          <div className="ov-operation-list">
+            {Object.entries(resultsLabels).map(([key, [label, unit]]) => (
+              <OperationItem
+                key={key}
+                label={label}
+                metric={operations.results[key as keyof typeof resultsLabels]}
+                unit={unit}
+              />
+            ))}
+          </div>
+          {operations.mailTotals && operations.results.mail.to && (
+            <nav className="ov-mail-outcomes" aria-label="邮件回流结果">
+              {Object.entries(mailLabels).map(([key, label]) => (
+                <Link
+                  key={key}
+                  className="ov-clickable"
+                  to={operations.results.mail.to + '&signal=' + key}
+                >
+                  <span>{label}</span>
+                  <b>{operations.mailTotals?.[key as keyof typeof mailLabels]}</b>
+                </Link>
+              ))}
+            </nav>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 export function Dashboard() {
   const [period, setPeriod] = useState<OverviewPeriod>('7d');
   const [dataByPeriod, setDataByPeriod] = useState<Partial<Record<OverviewPeriod, OverviewData>>>(
@@ -268,6 +394,10 @@ export function Dashboard() {
   const [revision, setRevision] = useState(0);
   const cache = useRef<Partial<Record<OverviewPeriod, OverviewData>>>({});
   const data = dataByPeriod[period];
+  const latestOperations = Object.values(dataByPeriod).reduce<OverviewData | undefined>(
+    (latest, entry) => (!latest || entry.asOf > latest.asOf ? entry : latest),
+    undefined,
+  )?.operations;
   useEffect(() => {
     let alive = true,
       pending = false;
@@ -364,34 +494,35 @@ export function Dashboard() {
     };
   }, [period, revision]);
 
-  const header = (
-    <PageHeading
-      eyebrow="OVERVIEW"
-      title="今天的获客与跟进"
-      description="先处理到期行动，再推进客户明确表达的需求"
-    >
-      <label className="ov-period-picker">
-        <CalendarDays size={16} aria-hidden="true" />
-        <span className="ov-sr-only">成果统计期间</span>
-        <select
-          aria-label="成果统计期间"
-          value={period}
-          onChange={(event) => setPeriod(event.target.value as OverviewPeriod)}
-        >
-          <option value="today">今日</option>
-          <option value="7d">近 7 天</option>
-          <option value="30d">近 30 天</option>
-        </select>
-      </label>
-      <button
-        className="btn secondary"
-        disabled={refreshing}
-        onClick={() => setRevision((value) => value + 1)}
+  const periodPicker = (
+    <label className="ov-period-picker">
+      <CalendarDays size={16} aria-hidden="true" />
+      <span className="ov-sr-only">成果统计期间</span>
+      <select
+        aria-label="成果统计期间"
+        value={period}
+        onChange={(event) => setPeriod(event.target.value as OverviewPeriod)}
       >
-        <RefreshCw size={15} className={refreshing ? 'ov-spin' : ''} aria-hidden="true" />
-        {refreshing ? '读取中' : '刷新总览'}
-      </button>
-    </PageHeading>
+        <option value="today">今日</option>
+        <option value="7d">近 7 天</option>
+        <option value="30d">近 30 天</option>
+      </select>
+    </label>
+  );
+  const header = (
+    <header className="page-heading">
+      <h1>运营总览</h1>
+      <div className="heading-actions">
+        <button
+          className="btn secondary"
+          disabled={refreshing}
+          onClick={() => setRevision((value) => value + 1)}
+        >
+          <RefreshCw size={15} className={refreshing ? 'ov-spin' : ''} aria-hidden="true" />
+          {refreshing ? '读取中' : '刷新总览'}
+        </button>
+      </div>
+    </header>
   );
   if (!data)
     return (
@@ -404,11 +535,20 @@ export function Dashboard() {
           </div>
         ) : (
           <p className="ov-loading" role="status">
-            正在汇总真实获客与客户业务数据…
+            正在读取业务数据…
           </p>
         )}
+        {latestOperations && <CurrentActions actions={latestOperations.actions} />}
+        {latestOperations && (
+          <section className="panel ov-operations" aria-label="团队成果">
+            <div className="ov-results-header">
+              <PanelHeading title="团队成果" />
+              {periodPicker}
+            </div>
+          </section>
+        )}
         <div className="ov-metrics ov-skeleton" aria-hidden="true">
-          {[0, 1, 2].map((key) => (
+          {[0, 1].map((key) => (
             <div className="panel" key={key}>
               <i />
               <b />
@@ -435,18 +575,19 @@ export function Dashboard() {
       className: 'today',
     },
   ];
-  const anySourceFailure = Object.values(data.sources).some((source) => source.state !== 'ready');
+  const anySourceFailure =
+    Object.values(data.sources).some((source) => source.state !== 'ready') ||
+    Object.values(data.operations?.actions || {}).some(
+      (metric) => metric.state === 'unavailable',
+    ) ||
+    Object.values(data.operations?.results || {}).some((metric) => metric.state === 'unavailable');
   return (
     <div className="ov-page">
       {header}
       <div className="ov-meta">
         <span>
           <span className={`ov-dot ${anySourceFailure || error ? 'warning' : ''}`} />
-          {error
-            ? '更新失败，保留上次读取结果'
-            : anySourceFailure
-              ? '部分数据需要核对'
-              : '真实业务数据'}
+          {error ? '更新失败，保留上次读取结果' : anySourceFailure ? '部分数据需要核对' : '已更新'}
         </span>
         <span>截至 {dateText(data.asOf)} · 北京时间</span>
       </div>
@@ -458,200 +599,154 @@ export function Dashboard() {
           </span>
         </div>
       )}
-      <section className="panel ov-todo-panel">
-        <PanelHeading
-          title="待你处理"
-          detail="始终展示当前逾期和今日事项，不受成果日期筛选影响"
-          to="/business?tab=tasks"
-          link="全部跟进"
-        />
-        <SourceNotice source={data.sources.business} />
-        <div className="ov-todo-grid">
-          {work.map((item) => {
-            const value = data.work[item.key];
-            const content = (
-              <>
-                <span className={`ov-todo-icon ${item.className}`}>
-                  <item.icon size={21} aria-hidden="true" />
+      {data.operations && <CurrentActions actions={data.operations.actions} />}
+      <TeamResults data={data}>{periodPicker}</TeamResults>
+      <div className="ov-main-grid">
+        <div className="ov-customer-stack">
+          <section className="panel ov-replies-panel">
+            <PanelHeading
+              title="待处理客户回复"
+              detail={
+                data.positiveReplyPageSize === null
+                  ? '索要报价、目录或约见'
+                  : `索要报价、目录或约见 · ${data.positiveReplyTotal} 条待处理`
+              }
+              to={mailFollowupsPath({ view: 'replies', businessKind: 'positive' })}
+              link="打开回复队列"
+            />
+            <SourceNotice source={data.sources.business} />
+            {data.positiveReplies.length ? (
+              <div
+                className="ov-priority-list ov-replies-list"
+                role="region"
+                aria-label="待处理客户回复列表"
+                tabIndex={0}
+              >
+                {data.positiveReplies.map((reply) => (
+                  <Link className="ov-priority-row ov-clickable" to={reply.to} key={reply.id}>
+                    <div className="ov-priority-content">
+                      <div className="ov-company-title">
+                        <strong>{reply.customer}</strong>
+                        <Badge>{requestTypeText[reply.requestType]}</Badge>
+                      </div>
+                      <p className="ov-priority-reason">{reply.subject || '（无主题）'}</p>
+                      <span className="ov-customer-meta">
+                        收到于 {dateText(reply.receivedAt)} · 已等待{' '}
+                        {waitingText(reply.waitingHours)}
+                      </span>
+                    </div>
+                    <ChevronRight size={16} aria-hidden="true" />
+                  </Link>
+                ))}
+              </div>
+            ) : data.sources.business.state === 'ready' ? (
+              <EmptyState
+                title="暂无未处理积极回复"
+                detail="新的索价、索目录或约见会在这里形成待办。"
+              />
+            ) : null}
+            {pageError && (
+              <p className="ov-error" role="alert">
+                {pageError}。保留当前页，可重试翻页。
+              </p>
+            )}
+            {data.positiveReplyPageSize && data.positiveReplyTotal > data.positiveReplyPageSize && (
+              <nav className="ov-reply-pages" aria-label="积极回复待办分页">
+                <button
+                  type="button"
+                  className="btn secondary small"
+                  disabled={refreshing || data.positiveReplyPage <= 1}
+                  onClick={() => turnPage.current(data.positiveReplyPage - 1)}
+                >
+                  上一页
+                </button>
+                <span>
+                  共 {data.positiveReplyTotal} 项，第 {data.positiveReplyPage}/
+                  {Math.ceil(data.positiveReplyTotal / data.positiveReplyPageSize)} 页
                 </span>
-                <div className="ov-todo-copy">
-                  <strong>{item.title}</strong>
-                  <small>{value === null ? '未能读取，稍后重试' : item.detail}</small>
-                </div>
-                <b>{countText(value)}</b>
-                {value !== null && <ChevronRight size={16} aria-hidden="true" />}
-              </>
-            );
-            return value === null ? (
-              <div className={`ov-todo ${item.className}`} key={item.key}>
-                {content}
+                <button
+                  type="button"
+                  className="btn secondary small"
+                  disabled={
+                    refreshing ||
+                    data.positiveReplyPage * data.positiveReplyPageSize >= data.positiveReplyTotal
+                  }
+                  onClick={() => turnPage.current(data.positiveReplyPage + 1)}
+                >
+                  下一页
+                </button>
+              </nav>
+            )}
+          </section>
+          <section className="panel ov-priority-panel">
+            <PanelHeading
+              title="客户开发进度"
+              detail="按到期安排、进行中需求和待开发客户排序"
+              to="/leads"
+              link="客户库"
+            />
+            <SourceNotice source={data.sources.customers} />
+            <SourceNotice source={data.sources.business} />
+            {data.priority.length ? (
+              <div className="ov-priority-list">
+                {data.priority.map((customer) => (
+                  <Link
+                    className="ov-priority-row ov-clickable"
+                    to={customer.to}
+                    key={customer.customerId}
+                  >
+                    <div className="ov-priority-content">
+                      <div className="ov-company-title">
+                        <strong>{customer.name}</strong>
+                        {customer.grade && <Badge>{customer.grade} 级</Badge>}
+                      </div>
+                      <p className="ov-priority-reason">{customer.reason}</p>
+                      <span className="ov-customer-meta">
+                        {[
+                          customer.market,
+                          customer.owner && `负责人 ${customer.owner}`,
+                          customer.dueAt && `计划 ${dateText(customer.dueAt)}`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </div>
+                    <span className="ov-next-action">
+                      {customer.action || '查看客户'}
+                      <ArrowUpRight size={16} aria-hidden="true" />
+                    </span>
+                  </Link>
+                ))}
               </div>
             ) : (
-              <Link
-                className={`ov-todo ov-clickable ${item.className}`}
-                key={item.key}
-                to={data.links[item.key]}
-                aria-label={`${item.title} ${value} 项，查看明细`}
-              >
-                {content}
-              </Link>
-            );
-          })}
+              <EmptyState
+                title={
+                  data.sources.business.state === 'unavailable' ||
+                  data.sources.customers.state === 'unavailable'
+                    ? '优先客户暂未完整读取'
+                    : '暂无需要优先处理的客户'
+                }
+                detail="有到期任务、待安排的明确需求或高评级待开发客户时，将在这里列出。"
+              />
+            )}
+          </section>
         </div>
-      </section>
-      <section className="panel ov-priority-panel">
-        <PanelHeading
-          title="积极回复待办"
-          detail="客户索价、索目录或约见后，直到实际回复或确认线下处理"
-          to="/business?view=replies&businessKind=positive"
-          link="全部积极回复"
-        />
-        <SourceNotice source={data.sources.business} />
-        {data.positiveReplies.length ? (
-          <div className="ov-priority-list">
-            {data.positiveReplies.map((reply) => (
-              <Link className="ov-priority-row ov-clickable" to={reply.to} key={reply.id}>
-                <span className="ov-rank">{requestTypeText[reply.requestType]}</span>
-                <div className="ov-priority-content">
-                  <div className="ov-company-title">
-                    <strong>{reply.customer}</strong>
-                    <Badge>{requestTypeText[reply.requestType]}</Badge>
-                  </div>
-                  <p className="ov-priority-reason">{reply.subject || '（无主题）'}</p>
-                  <span className="ov-customer-meta">
-                    收到于 {dateText(reply.receivedAt)} · 已等待 {waitingText(reply.waitingHours)}
-                  </span>
-                </div>
-                <ChevronRight size={16} aria-hidden="true" />
-              </Link>
-            ))}
-          </div>
-        ) : data.sources.business.state === 'ready' ? (
-          <EmptyState
-            title="暂无未处理积极回复"
-            detail="新的索价、索目录或约见会在这里形成待办。"
-          />
-        ) : null}
-        {pageError && (
-          <p className="ov-error" role="alert">
-            {pageError}。保留当前页，可重试翻页。
-          </p>
-        )}
-        {data.positiveReplyPageSize && data.positiveReplyTotal > data.positiveReplyPageSize && (
-          <nav className="ov-reply-pages" aria-label="积极回复待办分页">
-            <button
-              type="button"
-              className="btn secondary small"
-              disabled={refreshing || data.positiveReplyPage <= 1}
-              onClick={() => turnPage.current(data.positiveReplyPage - 1)}
-            >
-              上一页
-            </button>
-            <span>
-              共 {data.positiveReplyTotal} 项，第 {data.positiveReplyPage}/
-              {Math.ceil(data.positiveReplyTotal / data.positiveReplyPageSize)} 页
-            </span>
-            <button
-              type="button"
-              className="btn secondary small"
-              disabled={
-                refreshing ||
-                data.positiveReplyPage * data.positiveReplyPageSize >= data.positiveReplyTotal
-              }
-              onClick={() => turnPage.current(data.positiveReplyPage + 1)}
-            >
-              下一页
-            </button>
-          </nav>
-        )}
-      </section>
-      <div className="ov-metrics">
-        <Metric
-          title="当前企业总量"
-          value={data.metrics.companies}
-          unit="家"
-          detail="当前客户库中的企业档案"
-          icon={Building2}
-          to={data.links.companies}
-          source={data.sources.customers}
-        />
-        <Metric
-          title={`${data.range.label}确认新增`}
-          value={data.metrics.newCompanies}
-          unit="家"
-          detail="按已记录新增统计"
-          icon={ArrowDownToLine}
-          to={data.links.newCompanies}
-          source={data.sources.acquisition}
-        />
-        <Metric
-          title="当前到期跟进"
-          value={data.metrics.dueTasks}
-          unit="项"
-          detail="逾期与今日待执行，不含暂停"
-          icon={ListTodo}
-          to={data.links.dueTasks}
-          source={data.sources.business}
-        />
-      </div>
-      <div className="ov-main-grid">
-        <section className="panel ov-priority-panel">
-          <PanelHeading
-            title="优先处理客户"
-            detail="到期行动 → 进行中需求 → 高评级待开发，每家企业展示一次"
-            to="/leads"
-            link="客户库"
-          />
-          <SourceNotice source={data.sources.customers} />
-          <SourceNotice source={data.sources.business} />
-          {data.priority.length ? (
-            <div className="ov-priority-list">
-              {data.priority.map((customer, index) => (
-                <Link
-                  className="ov-priority-row ov-clickable"
-                  to={customer.to}
-                  key={customer.customerId}
-                >
-                  <span className="ov-rank">{String(index + 1).padStart(2, '0')}</span>
-                  <div className="ov-priority-content">
-                    <div className="ov-company-title">
-                      <strong>{customer.name}</strong>
-                      {customer.grade && <Badge>{customer.grade} 级</Badge>}
-                    </div>
-                    <p className="ov-priority-reason">{customer.reason}</p>
-                    <span className="ov-customer-meta">
-                      {[
-                        customer.market,
-                        customer.owner && `负责人 ${customer.owner}`,
-                        customer.dueAt && `计划 ${dateText(customer.dueAt)}`,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                  </div>
-                  <span className="ov-next-action">
-                    {customer.action || '查看客户'}
-                    <ArrowUpRight size={16} aria-hidden="true" />
-                  </span>
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              title={
-                data.sources.business.state === 'unavailable' ||
-                data.sources.customers.state === 'unavailable'
-                  ? '优先客户暂未完整读取'
-                  : '暂无需要优先处理的客户'
-              }
-              detail="有到期任务、待安排的明确需求或高评级待开发客户时，将在这里列出。"
-            />
-          )}
-        </section>
         <div className="ov-side-stack">
+          <div className="ov-metrics">
+            <Metric
+              title="客户库企业"
+              value={data.metrics.companies}
+              unit="家"
+              detail="查看客户库"
+              icon={Building2}
+              to={data.links.companies}
+              source={data.sources.customers}
+            />
+          </div>
+
           <section className="panel ov-jobs-panel">
             <PanelHeading
-              title="获客执行"
+              title="近期获客执行"
               detail="实际新增收录与本轮目标"
               to="/automation?tab=runs"
             />
@@ -715,6 +810,7 @@ export function Dashboard() {
           </section>
           <section className="panel ov-plans-panel">
             <PanelHeading title="定时获客计划" to="/automation?tab=schedules" link="管理计划" />
+            <SourceNotice source={data.sources.acquisition} />
             {data.schedules.length ? (
               <div className="ov-plan-list">
                 {data.schedules.map((plan) => (
@@ -742,7 +838,7 @@ export function Dashboard() {
       </div>
       <section className="panel ov-trend-panel">
         <PanelHeading
-          title="已记录新增趋势"
+          title="获客入库趋势"
           detail={`${data.range.label} · 按实际收录时间统计`}
           to={data.links.newCompanies}
           link="收录明细"
@@ -755,7 +851,7 @@ export function Dashboard() {
         </p>
       </section>
       <section className="panel ov-health-panel">
-        <PanelHeading title="资料与数据状态" detail="查看资料审核及各数据来源的最近读取状态" />
+        <PanelHeading title="运营支持" detail="资料审核和数据读取状态" />
         <div className="ov-support-grid">
           <Link to={data.products.to} className="ov-product-reminder ov-clickable">
             <FileCheck2 size={21} aria-hidden="true" />
@@ -800,9 +896,44 @@ export function Dashboard() {
         </div>
         <SourceNotice source={data.sources.products} />
       </section>
-      <p className="ov-footnote">
-        日期筛选仅影响期间新增和趋势；当前客户与待办按当前记录展示。页面可见时自动更新。
-      </p>
+      <details className="panel ov-todo-panel">
+        <summary>
+          自动追信队列 <span>{countText(data.metrics.dueTasks)} 项到期</span>
+        </summary>
+        <SourceNotice source={data.sources.business} />
+        <div className="ov-todo-grid">
+          {work.map((item) => {
+            const value = data.work[item.key];
+            const content = (
+              <>
+                <span className={`ov-todo-icon ${item.className}`}>
+                  <item.icon size={21} aria-hidden="true" />
+                </span>
+                <div className="ov-todo-copy">
+                  <strong>{item.title}</strong>
+                  <small>{value === null ? '未能读取，稍后重试' : item.detail}</small>
+                </div>
+                <b>{countText(value)}</b>
+                {value !== null && <ChevronRight size={16} aria-hidden="true" />}
+              </>
+            );
+            return value === null ? (
+              <div className={`ov-todo ${item.className}`} key={item.key}>
+                {content}
+              </div>
+            ) : (
+              <Link
+                className={`ov-todo ov-clickable ${item.className}`}
+                key={item.key}
+                to={data.links[item.key]}
+                aria-label={`${item.title} ${value} 项，查看明细`}
+              >
+                {content}
+              </Link>
+            );
+          })}
+        </div>
+      </details>
     </div>
   );
 }

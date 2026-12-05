@@ -28,9 +28,9 @@ export function installWorkspaceShellDemo() {
       links: {
         companies: '/leads',
         newCompanies: '/leads',
-        dueTasks: '/business',
-        overdue: '/business',
-        today: '/business',
+        dueTasks: '/inbox?tab=followups',
+        overdue: '/inbox?tab=followups',
+        today: '/inbox?tab=followups',
       },
       priority: [],
       jobs: [],

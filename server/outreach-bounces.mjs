@@ -149,6 +149,9 @@ export function recordOutreachBounces(db, messages) {
             ),
             mailboxId: message.mailboxId,
             account: normalize(message.account),
+            noticeMessageId: /^<[^<>\s@]+@[^<>\s@]+>$/u.test(message.messageId || '')
+              ? message.messageId
+              : undefined,
             receivedAt,
           },
         ]
@@ -194,7 +197,14 @@ export function recordOutreachBounces(db, messages) {
           action: '回执中的最终收件地址与原信不一致，人工核对',
         };
       }
-      save.run(matches[0].id, receivedAt, JSON.stringify(notice.diagnosis));
+      save.run(
+        matches[0].id,
+        receivedAt,
+        JSON.stringify({
+          ...notice.diagnosis,
+          noticeMessageId: notice.noticeMessageId,
+        }),
+      );
       if (notice.diagnosis.category === 'invalid' && matches[0].recipient)
         db.prepare('INSERT OR IGNORE INTO outreach_suppression(identity,reason) VALUES(?,?)').run(
           'email:' + matches[0].recipient,

@@ -8,6 +8,7 @@ import { formatBeijingTime } from '../domain/date-time.mjs';
 
 const kinds = {
   reply: '客户回信',
+  pending: '待处理外部来信',
   inquiry: '无回复头来信',
   notification: '自动通知',
   unverified: '待核实回执',
@@ -36,7 +37,7 @@ interface Row {
   from: string;
   subject: string;
   receivedAt: string;
-  kind: Exclude<keyof typeof kinds, 'all'>;
+  kind: Exclude<keyof typeof kinds, 'all' | 'pending'>;
   companyName: string | null;
   hasLocalParent: boolean;
   handling: keyof typeof handling;
@@ -54,16 +55,28 @@ interface Result {
 export function MailReplyHistory({
   revision,
   initialBusinessKind = 'all',
+  initialKind = '',
+  initialMailboxId = 'all',
+  customerId = '',
+  threadId = '',
 }: {
   revision: number;
   initialBusinessKind?: string;
+  initialKind?: string;
+  initialMailboxId?: string;
+  customerId?: string;
+  threadId?: string;
 }) {
   const selectedBusinessKind = Object.hasOwn(businessKinds, initialBusinessKind)
     ? (initialBusinessKind as keyof typeof businessKinds)
     : 'all';
-  const [mailbox, setMailbox] = useState('all'),
+  const [mailbox, setMailbox] = useState(initialMailboxId),
     [kind, setKind] = useState<keyof typeof kinds>(
-      selectedBusinessKind === 'all' ? 'reply' : 'all',
+      Object.hasOwn(kinds, initialKind)
+        ? (initialKind as keyof typeof kinds)
+        : selectedBusinessKind === 'all'
+          ? 'reply'
+          : 'all',
     ),
     [businessKind, setBusinessKind] = useState<keyof typeof businessKinds>(selectedBusinessKind),
     [replyState, setReplyState] = useState('all'),
@@ -82,6 +95,8 @@ export function MailReplyHistory({
       handling: replyState,
       page: String(page),
     });
+    if (customerId) params.set('customerId', customerId);
+    if (threadId) params.set('threadId', threadId);
     async function load() {
       try {
         const response = await fetch('/api/v1/outreach/reply-history?' + params, {
@@ -99,7 +114,7 @@ export function MailReplyHistory({
     }
     void load();
     return () => abort.abort();
-  }, [mailbox, kind, businessKind, replyState, page, revision]);
+  }, [mailbox, kind, businessKind, replyState, page, revision, customerId, threadId]);
   return (
     <section className="business-replies" aria-label="邮箱来信跟进">
       <div className="business-filters">
@@ -113,6 +128,9 @@ export function MailReplyHistory({
             }}
           >
             <option value="all">全部邮箱</option>
+            {mailbox !== 'all' && !boxes.some((box) => box.id === mailbox) && (
+              <option value={mailbox}>原邮箱</option>
+            )}
             {boxes.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.email}

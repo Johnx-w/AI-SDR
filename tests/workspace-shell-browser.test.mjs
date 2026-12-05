@@ -58,16 +58,16 @@ test(
       });
       await search.fill(term);
       await query;
-      await check('沟通中心');
-      await desktop.getByRole('complementary', { name: '沟通中心导航' }).waitFor();
+      await check('邮件中心');
+      await desktop.getByRole('complementary', { name: '邮件中心导航' }).waitFor();
       await check('运营总览');
     }
     await desktop.reload();
     await navigation(desktop).getByRole('link', { name: '运营总览' }).waitFor();
     assert.equal(Math.round((await shell.boundingBox()).width), 58);
     const hint = desktop.locator('.workspace-nav-hint');
-    await navigation(desktop).getByRole('link', { name: '沟通中心' }).hover();
-    await hint.filter({ hasText: '沟通中心' }).waitFor();
+    await navigation(desktop).getByRole('link', { name: '邮件中心' }).hover();
+    await hint.filter({ hasText: '邮件中心' }).waitFor();
     await desktop.getByRole('link', { name: 'ShadeFlow 首页' }).focus();
     await desktop.keyboard.press('Tab');
     await hint.filter({ hasText: '运营总览' }).waitFor();
@@ -101,8 +101,8 @@ test(
     await mobile.goto(fixture.origin);
     assert.equal(await navigation(mobile).isVisible(), false);
     await mobile.getByRole('button', { name: '展开导航' }).click();
-    await navigation(mobile).getByRole('link', { name: '沟通中心', exact: true }).click();
-    await mobile.getByRole('complementary', { name: '沟通中心导航' }).waitFor();
+    await navigation(mobile).getByRole('link', { name: '邮件中心', exact: true }).click();
+    await mobile.getByRole('complementary', { name: '邮件中心导航' }).waitFor();
     await navigation(mobile).waitFor({ state: 'hidden' });
     const mobileBell = mobile.getByRole('button', { name: '通知', exact: true });
     assert.equal(await mobileBell.isVisible(), false);

@@ -6,6 +6,12 @@
 
 T12 自动同步随本次版本交付，使用运行环境有效飞书连接和云端当前评估快照。正式 Base 与表 ID 校验见[镜像填写规范](new-feishu-bitable-filling-spec.md)。部署状态以同一提交的发布验收为准。
 
+## 当前本地验收
+
+`integration/preview-tracking` 的候选提交 `124c57e` 已完成本地验收。所确认的功能按 GitHub 发布流程上线，正式运行版本以云端验收为准。报价单和形式发票预览、邮件回流配置与受控验证的本机入口、账号和逐项结果见[当前候选验收](preview-tracking-local-acceptance.md)。
+
+[#146 总规格](https://github.com/Johnx-w/AI-SDR/issues/146)的邮件中心、单据平台和运营总览已集成到本候选。上轮范围、样件和复验路径见 [#146 本地集成验收](issue-146-local-acceptance.md)。
+
 ## 当前业务与运行入口
 
 [公共导航与账户菜单](architecture.md#公共导航与账户菜单)说明桌面窄栏、手机导航和独立账户演示入口。
@@ -16,7 +22,9 @@ T12 自动同步随本次版本交付，使用运行环境有效飞书连接和�
 
 陌生供应商的 PDF、Excel、Word 和 Markdown 报价表接入、人工校对及按邮箱起草见[图文报价清单](mail-automation/README.md#图文报价清单)。
 
-接手沟通中心或产品资料开发，从[当前进展与验收](mail-automation/status.md)查看生产版本、当前工作项和待用户验证的问题。
+接手邮件中心或产品资料开发，从[当前进展与验收](mail-automation/status.md)查看生产版本、当前工作项和待用户验证的问题。
+
+[单据平台](trade-documents.md)说明单据入口、默认卖方、版本审批、正式导出、客户关联、导入分析和高级 Excel。
 
 多邮箱工作区的本机实数入口、正式基线、构建、验收与回退集中在[多邮箱销售邮件](mail-automation/README.md)。按邮箱勾选素材库文件及试运行见[邮箱引用资料](mail-automation/README.md#设置邮箱引用资料)。清洗表、型号参数确认和来源 PDF 见[型号参数导入与引用](mail-automation/README.md#型号参数导入与引用)。文件集合、仅存原件、多媒体 FAQ、通用解析方式、分块编辑、原文对照和按邮箱搜索测试见[素材库](mail-automation/README.md#素材库与业务员操作)。价格表配图维护和草稿自动配图见[工作簿产品图片](mail-automation/README.md#工作簿产品图片)。历史回复头及后续往来的判断见[历史来信与只读同步](mail-automation/mail-history.md)。
 
@@ -79,6 +87,7 @@ T12 自动同步随本次版本交付，使用运行环境有效飞书连接和�
 | [ADR-0023](adr/0023-acquisition-scoped-automatic-first-touch.md)            | 获客范围内逐家自动首发及计划控制               |
 | [ADR-0024](adr/0024-align-feishu-business-mirrors.md)                       | 当前评级与真实沟通镜像，正式原 T5 停止产品镜像 |
 | [ADR-0025](adr/0025-automatic-business-records-with-read-only-followups.md) | 自动需求、真实往来与只读追信任务               |
+| [ADR-0027](adr/0027-trade-documents-optional-customer-link.md)              | 单据可独立开立，允许随后关联客户               |
 
 客户大类、邮箱及产品范围预览的适用条件与验证证据见[分类预览验收](mail-automation/category-preview.md)。
 

@@ -8,6 +8,7 @@ import type {
   ExecutionRecordPages,
   ExecutionRecordsPage,
 } from '../services/acquisition';
+import { formatBeijingTime } from '../domain/date-time.mjs';
 import { overviewApi } from '../services/overview';
 import type { OverviewData } from '../services/overview';
 import type { OverviewPeriod } from '../domain/overview-rules.mjs';
@@ -41,10 +42,17 @@ const executionTime = new Intl.DateTimeFormat('zh-CN', {
 
 export function ExecutionRecords({ selectedId }: { selectedId?: string }) {
   const [params] = useSearchParams();
+  const from = params.get('from') || '';
+  const to = params.get('to') || '';
   return params.get('view') === 'captures' ? (
     <CapturedCompanies />
   ) : (
-    <AcquisitionExecutionList key={selectedId} selectedId={selectedId} />
+    <AcquisitionExecutionList
+      key={[selectedId, from, to].join('/')}
+      selectedId={selectedId}
+      from={from}
+      to={to}
+    />
   );
 }
 
@@ -198,7 +206,15 @@ function CapturedCompanies() {
   );
 }
 
-function AcquisitionExecutionList({ selectedId = '' }: { selectedId?: string }) {
+function AcquisitionExecutionList({
+  selectedId = '',
+  from,
+  to,
+}: {
+  selectedId?: string;
+  from: string;
+  to: string;
+}) {
   const scrollTarget = useRef(selectedId ? 'acquisition-record-' + selectedId : '');
   const [records, setRecords] = useState<ExecutionRecordsPage | null>(null);
   const [query, setQuery] = useState<{ pages: ExecutionRecordPages; job: string }>({
@@ -224,6 +240,7 @@ function AcquisitionExecutionList({ selectedId = '' }: { selectedId?: string }) 
           query.pages,
           query.job,
           controller.signal,
+          { from, to },
         );
         if (controller.signal.aborted) return;
         setRecords(data);
@@ -242,7 +259,7 @@ function AcquisitionExecutionList({ selectedId = '' }: { selectedId?: string }) 
       controller.abort();
       clearInterval(timer);
     };
-  }, [query, revision]);
+  }, [query, revision, from, to]);
 
   useEffect(() => {
     if (!records || !scrollTarget.current) return;
@@ -293,6 +310,12 @@ function AcquisitionExecutionList({ selectedId = '' }: { selectedId?: string }) 
           <RefreshCw size={15} /> 刷新
         </button>
       </header>
+      {from && to && (
+        <p className="muted">
+          按执行记录创建时间 · {formatBeijingTime(from)} 至 {formatBeijingTime(to)}
+          （截止时间不计入） <Link to="/automation?tab=runs">全部执行记录</Link>
+        </p>
+      )}
       {(error || controlError) && (
         <p className="error-message" role="alert">
           {controlError || error}

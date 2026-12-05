@@ -20,8 +20,8 @@ const renderAt = (Component, path) =>
   );
 
 test('任务页只读且状态筛选可直达，不展示采购需求、沟通录入或完成按钮', () => {
-  const html = renderAt(CustomerBusiness, '/business?tab=tasks&state=skipped');
-  assert.match(html, /aria-current="page"[^>]*>[\s\S]*?<span>已跳过<\/span>/);
+  const html = renderAt(CustomerBusiness, '/inbox?tab=followups&state=skipped');
+  assert.match(html, /<option value="skipped" selected="">已跳过<\/option>/);
   assert.match(html, /所属计划及原始原因/);
   assert.doesNotMatch(html, /section-caption|已接手/);
   assert.doesNotMatch(html, /待评估|追信状态/);
