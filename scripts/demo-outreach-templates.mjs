@@ -449,7 +449,7 @@ function summary(plan) {
     '</h3><a href="' +
     '/inbox?tab=campaigns&campaignTab=followups&campaignId=' +
     plan.id +
-    '">查看沟通中心执行记录</a>' +
+    '">查看邮件中心执行记录</a>' +
     rows(plan.id)
       .map((d) => {
         const tasks = followups.filter((t) => t.firstId === d.id);
@@ -489,7 +489,7 @@ function report() {
     '开发信对照演示',
     '<p>本机合成企业 · 模拟时钟 · 本地发信通道</p><p><a href="' +
       templates +
-      '">打开沟通中心 → 跟进序列</a>　<a href="/demo/card">查看演示产品卡</a></p><p>保存模板后可在这里用一家新企业重演，模拟邮箱会记录首封和后续邮件。</p><form method="post" action="/demo/run"><button>用已保存模板生成并模拟发送</button></form><p>重演先生成首封，再按已保存的步骤推进模拟日期。展开企业可看生成正文及实际跟进结果。</p>' +
+      '">打开邮件中心 → 跟进序列</a>　<a href="/demo/card">查看演示产品卡</a></p><p>保存模板后可在这里用一家新企业重演，模拟邮箱会记录首封和后续邮件。</p><form method="post" action="/demo/run"><button>用已保存模板生成并模拟发送</button></form><p>重演先生成首封，再按已保存的步骤推进模拟日期。展开企业可看生成正文及实际跟进结果。</p>' +
       plans.toReversed().map(summary).join(''),
   );
 }

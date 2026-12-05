@@ -27,6 +27,7 @@ export interface MailThread {
 export interface MailMessage {
   id: string;
   direction: 'inbound' | 'outbound';
+  sendOrigin?: 'outreach' | 'manual' | 'automatic';
   from: string;
   fromName?: string;
   to: string;

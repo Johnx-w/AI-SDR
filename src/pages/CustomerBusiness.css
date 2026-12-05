@@ -298,9 +298,13 @@
   .followup-list-head span:nth-child(3) {
     display: none;
   }
-  .followup-row time {
+  .followup-time {
     grid-column: 1/-1;
     grid-row: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 8px;
     color: var(--color-text-secondary);
     font-size: 12px;
   }

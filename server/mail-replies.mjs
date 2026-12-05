@@ -46,6 +46,8 @@ export class MailReplies {
     recordCommunication,
     guardReply,
     onSettled,
+    prepareOutbound,
+    getScope,
     now = Date.now,
   }) {
     Object.assign(this, {
@@ -55,6 +57,8 @@ export class MailReplies {
       recordCommunication,
       guardReply,
       onSettled,
+      prepareOutbound,
+      getScope,
       now,
     });
     this.pending = new Map();
@@ -425,6 +429,7 @@ export class MailReplies {
       idempotencyKey: request.key,
       payloadHash: request.payloadHash,
       origin,
+      scope: this.getScope?.(),
       ...(draft.provenance ? { provenance: draft.provenance } : {}),
       conversationId: id,
       mailboxId: context.mailboxId,
@@ -453,22 +458,28 @@ export class MailReplies {
   async send(operation, draft) {
     let result;
     try {
-      result = await this.mailboxes.send(operation.mailboxId, operation.payload, {
-        beforeSend: () =>
-          this.guardReply?.({
-            id: operation.conversationId,
-            source: operation.replyToMessageId,
-            draft,
-            origin: operation.origin,
-            key: operation.idempotencyKey,
-          }),
-      });
+      const prepared = this.prepareOutbound?.(operation) || operation.payload;
+      result = await this.mailboxes.send(
+        operation.mailboxId,
+        prepared instanceof Promise ? await prepared : prepared,
+        {
+          beforeSend: () =>
+            this.guardReply?.({
+              id: operation.conversationId,
+              source: operation.replyToMessageId,
+              draft,
+              origin: operation.origin,
+              key: operation.idempotencyKey,
+            }),
+        },
+      );
       const matches = (values) =>
         Array.isArray(values) && values.some((value) => address(value) === address(operation.to));
       const accepted = result?.accepted === true || matches(result?.accepted);
       const rejected = matches(result?.rejected);
       if (accepted && !rejected) {
         operation.status = 'accepted';
+        operation.smtpMessageId = messageId(result?.messageId) || undefined;
         operation.sentAt = this.timestamp();
       } else if (rejected && !accepted) {
         operation.status = 'failed';

@@ -337,7 +337,7 @@ function localKey(path, create) {
   if (key.length !== 32) throw fail('MAILBOX_CREDENTIAL_FAILED', 503);
   return key;
 }
-async function protectCredential(value, path) {
+export async function protectCredential(value, path) {
   if (process.platform === 'win32')
     return { credentialProtection: DPAPI, credential: await dpapi('protect', value) };
   const iv = randomBytes(12);
@@ -348,7 +348,7 @@ async function protectCredential(value, path) {
     credential: Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64'),
   };
 }
-async function unprotectCredential(value, protection, path) {
+export async function unprotectCredential(value, protection, path) {
   if (protection === DPAPI && process.platform === 'win32') return dpapi('unprotect', value);
   if (protection !== AES || process.platform === 'win32')
     throw fail('MAILBOX_CREDENTIAL_FAILED', 503);

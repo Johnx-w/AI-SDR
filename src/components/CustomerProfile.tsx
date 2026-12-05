@@ -7,6 +7,7 @@ import { ProfileOpportunities, assessmentLimitations, evidenceUrl } from './Prof
 import type { ManualConfirmation, SupplementContext } from '../services/leadSupplements';
 import { ProfileProducts, WebsiteEvidencePanel } from './WebsiteEvidencePanel';
 import { CustomerTradeRecords } from './CustomerTradeRecords';
+import { CustomerDocuments } from './CustomerDocuments';
 import './CustomerProfile.css';
 
 import type { Prospect } from '../services/leadLibrary';
@@ -436,6 +437,7 @@ export function CustomerProfile({
         )}
       </section>
 
+      {lead.id && <CustomerDocuments key={lead.id} customerId={lead.id} />}
       <details className="profile-more-details profile-more">
         <summary>更多资料</summary>
         <details>

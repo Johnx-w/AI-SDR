@@ -16,3 +16,10 @@ export function conversationListPath(filters) {
 export function campaignSequencePath(id, page = 1) {
   return '/sequences/' + encodeURIComponent(id) + '?page=' + page + '&pageSize=20';
 }
+
+export function mailFollowupsPath(filters = {}) {
+  const params = new URLSearchParams({ tab: 'followups' });
+  for (const [key, value] of filters instanceof URLSearchParams ? filters : Object.entries(filters))
+    if (key !== 'tab' && value) params.set(key, value);
+  return '/inbox?' + params;
+}

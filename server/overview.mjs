@@ -1,3 +1,4 @@
+import { mailFollowupsPath } from '../src/domain/outreach-page-paths.mjs';
 import { overviewRange, taskBucket, activeDemand } from '../src/domain/overview-rules.mjs';
 
 import { isDevelopmentCustomer } from './customer-eligibility.mjs';
@@ -30,8 +31,8 @@ const link = (path, params) =>
   );
 const businessLink = (tab, params = {}) =>
   tab === 'demands'
-    ? link('/outreach', { tab: 'conversations', customerId: params.customerId })
-    : link('/business', { tab, ...params });
+    ? link('/inbox', { tab: 'inbox', customerId: params.customerId })
+    : mailFollowupsPath(params);
 
 // Reads existing facts only. Source caches are scoped to the active connection,
 // and never turn a missing source into a successful zero or a demo result.

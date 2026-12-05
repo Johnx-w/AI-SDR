@@ -169,6 +169,18 @@ const overviewPolicy = "json_extract(data,'$.countPolicy')='broad-business-v1'";
 const overviewPriority =
   "CASE json_extract(data,'$.status') WHEN 'running' THEN 5 WHEN 'stopping' THEN 4 WHEN 'paused' THEN 3 WHEN 'partial' THEN 2 WHEN 'completed' THEN 1 ELSE 0 END";
 const overviewCreated = "COALESCE(json_extract(data,'$.createdAt'),'')";
+function executionPeriod(params, scope) {
+  if (!params.has('from') && !params.has('to')) return { sql: '', values: [] };
+  const start = Date.parse(params.get('from') || '');
+  const end = Date.parse(params.get('to') || '');
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
+    throw fail(400, '获客执行统计期间无效');
+  return {
+    sql: ` AND ${overviewScope}=? AND ${overviewPolicy} AND ${overviewCreated}>=? AND ${overviewCreated}<?`,
+    values: [scope, new Date(start).toISOString(), new Date(end).toISOString()],
+  };
+}
+
 const jobTimestamp =
   "COALESCE(NULLIF(json_extract(data,'$.updatedAt'),''), json_extract(data,'$.createdAt'))";
 const overviewUpdated = `CASE WHEN ${jobTimestamp} GLOB '[0-9]*' THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${jobTimestamp}) END`;
@@ -243,6 +255,7 @@ export class BatchJobs {
     // A reverse index walk preserves the existing newest-row tie break.
     this.db
       .exec(`CREATE INDEX IF NOT EXISTS jobs_overview_rank ON jobs(${overviewScope},${overviewPriority},${overviewCreated}) WHERE ${overviewPolicy};
+      CREATE INDEX IF NOT EXISTS jobs_execution_period ON jobs(${overviewScope},${overviewCreated}) WHERE ${overviewPolicy};
       CREATE INDEX IF NOT EXISTS jobs_overview_updated ON jobs(${overviewScope},${overviewUpdated});
       CREATE INDEX IF NOT EXISTS jobs_overview_card ON jobs(id,${overviewScope},${overviewCard})`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS handoff_entities (
@@ -365,14 +378,23 @@ export class BatchJobs {
       .all()
       .map((r) => JSON.parse(r.data));
   }
+  countExecutionRecords(params) {
+    const period = executionPeriod(params, this.scope);
+    return this.db
+      .prepare(`SELECT count(*) AS total FROM jobs WHERE 1=1${period.sql}`)
+      .get(...period.values).total;
+  }
   executionRecords(params) {
+    const period = executionPeriod(params, this.scope);
     const selectedId = params.get('job');
     const selected = selectedId
       ? this.db
-          .prepare(`SELECT rowid, ${executionRecordGroup} AS recordGroup FROM jobs WHERE id=?`)
-          .get(selectedId)
+          .prepare(
+            `SELECT rowid, ${executionRecordGroup} AS recordGroup FROM jobs WHERE id=?${period.sql}`,
+          )
+          .get(selectedId, ...period.values)
       : null;
-    const inGroup = `FROM jobs WHERE ${executionRecordGroup}=?`;
+    const inGroup = `FROM jobs WHERE ${executionRecordGroup}=?${period.sql}`;
     const count = this.db.prepare(`SELECT COUNT(*) AS total ${inGroup}`);
     const rows = this.db.prepare(`SELECT json_object(
       'id', id,
@@ -396,19 +418,27 @@ export class BatchJobs {
     ) AS record ${inGroup} ORDER BY rowid DESC LIMIT ? OFFSET ?`);
     const groups = {};
     for (const group of ['running', 'paused', 'history']) {
-      const { total } = count.get(group);
+      const { total } = count.get(group, ...period.values);
       let page = Number(params.get(group));
       if (!Number.isSafeInteger(page) || page < 1) page = 1;
       if (selected?.recordGroup === group) {
         const newer = this.db.prepare(`SELECT COUNT(*) AS total ${inGroup} AND rowid>?`);
-        page = Math.floor(newer.get(group, selected.rowid).total / executionRecordPageSize) + 1;
+        page =
+          Math.floor(
+            newer.get(group, ...period.values, selected.rowid).total / executionRecordPageSize,
+          ) + 1;
       }
       page = Math.min(page, Math.max(1, Math.ceil(total / executionRecordPageSize)));
       groups[group] = {
         total,
         page,
         items: rows
-          .all(group, executionRecordPageSize, (page - 1) * executionRecordPageSize)
+          .all(
+            group,
+            ...period.values,
+            executionRecordPageSize,
+            (page - 1) * executionRecordPageSize,
+          )
           .map(({ record }) => JSON.parse(record)),
       };
     }

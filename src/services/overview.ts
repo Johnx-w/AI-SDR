@@ -14,8 +14,30 @@ export interface OverviewCapture {
   mode?: 'automatic' | 'manual';
   available: boolean | null;
 }
+export interface OperationsMetric {
+  state: 'ready' | 'stale' | 'unavailable' | 'forbidden' | 'unconfigured';
+  count: number | null;
+  to: string | null;
+  note: string;
+}
+export interface OperationsOverview {
+  actions: Record<
+    'incoming' | 'sendExceptions' | 'documentApproval' | 'documentImport' | 'documentOcr',
+    OperationsMetric
+  >;
+  results: Record<
+    'newCustomers' | 'acquisition' | 'mail' | 'quotes' | 'exportedDocuments',
+    OperationsMetric
+  >;
+  mailTotals: Record<
+    'sent' | 'tracked' | 'opened' | 'clicked' | 'replied' | 'bounced',
+    number
+  > | null;
+}
+
 export interface OverviewData {
   scope: string;
+  operations?: OperationsOverview;
   asOf: string;
   timeZone: 'Asia/Shanghai';
   range: OverviewRange;

@@ -693,7 +693,7 @@ export function Automation() {
               : '仅收录客户和研究资料'}
           </small>
           {input.auto_first_touch && input.auto_follow_up && (
-            <small>首封未回复时按沟通中心的跟进序列执行</small>
+            <small>首封未回复时按邮件中心的跟进序列执行</small>
           )}
         </p>
       </div>

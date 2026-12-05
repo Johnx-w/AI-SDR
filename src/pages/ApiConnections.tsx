@@ -1,3 +1,4 @@
+import { MailTrackingSettings } from '../components/MailTrackingSettings';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { CustomsConnectionPage } from '../components/CustomsConnectionPage';
 import { SectionWorkspace } from '../components/SectionWorkspace';
@@ -7,6 +8,7 @@ import {
   Ship,
   Globe2,
   LoaderCircle,
+  Mail,
   RefreshCw,
   Save,
   Settings2,
@@ -35,6 +37,7 @@ const connectionViews = [
   { id: 'customs', label: '海关数据', icon: Ship },
   { id: 'feishu', label: '飞书同步', icon: Database },
   { id: 'models', label: '大语言模型 API', icon: Sparkles },
+  { id: 'mail-return', label: '邮件回流', icon: Mail },
 ];
 const groups = [
   {
@@ -118,9 +121,10 @@ export function ApiConnections() {
       setBusy(false);
     }
   }
+  const showConnectionForm = !['customs', 'mail-return'].includes(view.id);
   useEffect(() => {
-    if (!settings && view.id !== 'customs') void load();
-  }, [view.id === 'customs']);
+    if (!settings && showConnectionForm) void load();
+  }, [showConnectionForm]);
   async function save() {
     if (!settings) return;
     setBusy(true);
@@ -334,6 +338,8 @@ export function ApiConnections() {
           ) : (
             <CustomsConnectionPage />
           )
+        ) : view.id === 'mail-return' ? (
+          <MailTrackingSettings />
         ) : (
           settingsForm()
         )}

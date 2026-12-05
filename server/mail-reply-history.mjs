@@ -1,3 +1,4 @@
+import { effectiveFolder } from './mail-thread-workflow.mjs';
 import { BUSINESS_REPLY_LABELS, emptyBusinessCounts } from '../src/domain/reply-classification.mjs';
 const columns =
   'id,account_key,thread_id,direction,source,origin,sender,recipients,subject,stamp,external_id,parent_id,classification,business_kind,request_type';
@@ -128,6 +129,7 @@ export function replyHeaderKindSql(known) {
 const kinds = new Set([
   'all',
   'reply',
+  'pending',
   'inquiry',
   'notification',
   'unverified',
@@ -140,7 +142,16 @@ const kinds = new Set([
 const pageSize = 25;
 export function listReplyHistory(
   store,
-  { mailboxId = 'all', kind = 'reply', businessKind = 'all', handling = 'all', page = '1' } = {},
+  {
+    mailboxId = 'all',
+    kind = 'reply',
+    businessKind = 'all',
+    handling = 'all',
+    page = '1',
+    customerId = '',
+    threadId = '',
+    totalsOnly = false,
+  } = {},
   keyFor,
 ) {
   page = Number(page);
@@ -169,17 +180,41 @@ export function listReplyHistory(
   const byKey = new Map(selected.map((box) => [keyFor(box), box]));
   const known = accounts.map((box) => box.email.toLowerCase());
   const classify = replyHeaderKindSql(known);
-  let where =
-    `h.direction='inbound' AND h.source='imap' AND h.account_key IN (${keys.map(() => '?').join(',')})` +
-    (kind === 'all' ? '' : ` AND (${classify})=?`);
-  const args = kind === 'all' ? [...keys] : [...keys, ...known, kind];
-  if (handling !== 'all') {
+  let where = `h.direction='inbound' AND h.source='imap' AND h.account_key IN (${keys.map(() => '?').join(',')})`;
+  const args = [...keys];
+  if (kind === 'pending') {
+    where += ` AND h.classification='normal' AND NOT (${internalSenderSql(known.map(() => '?').join(','))})
+      AND NOT EXISTS(SELECT 1 FROM mail_offline_handled d WHERE d.message_id=h.id)
+      AND NOT EXISTS(SELECT 1 FROM mail_thread_workflow w WHERE w.thread_id=h.thread_id AND (${effectiveFolder})!='open')`;
+    args.push(...known, new Date(store.now()).toISOString());
+  } else if (kind !== 'all') {
+    where += ` AND (${classify})=?`;
+    args.push(...known, kind);
+  }
+  if (customerId) {
+    where +=
+      " AND EXISTS (SELECT 1 FROM mailbox_threads t WHERE t.id=h.thread_id AND t.account_key=h.account_key AND t.data->>'customerId'=?)";
+    args.push(customerId);
+  }
+  if (threadId) {
+    where += ' AND h.thread_id=?';
+    args.push(threadId);
+  }
+  if (handling !== 'all' || kind === 'pending') {
     const senderByKey =
       'CASE h.account_key ' + selected.map(() => 'WHEN ? THEN ?').join(' ') + ' END';
-    where += ` AND ${handling === 'unanswered' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM mailbox_reply_headers o
+    where += ` AND ${handling === 'unanswered' || kind === 'pending' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM mailbox_reply_headers o
       WHERE ${replyToInboundSql('(' + senderByKey + ')')})`;
     for (const box of selected) args.push(keyFor(box), box.email.toLowerCase());
   }
+  const businessFilter = businessKind === 'all' ? '' : " AND coalesce(h.business_kind,'other')=?";
+  const businessArgs = businessFilter ? [businessKind] : [];
+  if (totalsOnly === true)
+    return store.db
+      .prepare(
+        `SELECT count(*) AS total FROM mailbox_reply_headers h WHERE ${where}${businessFilter}`,
+      )
+      .get(...args, ...businessArgs);
   const countRows = store.db
     .prepare(
       `SELECT coalesce(h.business_kind,'other') AS kind,count(*) AS count

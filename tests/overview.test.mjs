@@ -152,7 +152,7 @@ test('总览不再返回需求统计或阶段明细，真实需求仍可定位�
   assert.equal(graph.demands.length, 5);
   assert.equal(
     result.priority.find((row) => row.customerId === '2').to,
-    '/outreach?tab=conversations&customerId=2',
+    '/inbox?tab=inbox&customerId=2',
   );
 });
 

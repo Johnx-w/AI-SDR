@@ -10,3 +10,6 @@ export function conversationListPath(filters: {
   inboundOnly?: boolean;
 }): string;
 export function campaignSequencePath(id: string, page?: number): string;
+export function mailFollowupsPath(
+  filters?: URLSearchParams | Record<string, string | undefined>,
+): string;

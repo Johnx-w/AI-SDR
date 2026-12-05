@@ -910,7 +910,6 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const [module, view] of [
     ['获客任务', '定时计划'],
-    ['跟进任务', /^待审核(?:\s*\d+)?$/u],
     ['素材库', '搜索测试'],
   ]) {
     await page.locator('.sidebar').getByRole('link', { name: module, exact: true }).click();
@@ -925,6 +924,17 @@ try {
       58,
     );
   }
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '邮件中心' })
+    .click();
+  await page.getByRole('tab', { name: '跟进任务', exact: true }).click();
+  const approval = page
+    .getByRole('navigation', { name: '跟进工作区' })
+    .getByRole('button', { name: '待审核', exact: true });
+  await approval.click();
+  await page.reload();
+  await approval.and(page.locator('[aria-pressed="true"]')).waitFor();
   console.log('PASS 共用主栏、模块栏目切换与刷新、资料校对收起和展开导航。');
   const settingsLink = page
     .locator('.sidebar')

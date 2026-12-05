@@ -1,4 +1,6 @@
+import { MailReturnFlow } from '../components/MailReturnFlow';
 import { siteAllowsProduct } from '../domain/mail-site.mjs';
+import { CustomerBusiness } from './CustomerBusiness';
 import { SectionWorkspace } from '../components/SectionWorkspace';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -8,7 +10,9 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChartNoAxesCombined,
   Clock3,
+  ClipboardList,
   Eye,
   FileText,
   Globe2,
@@ -58,7 +62,7 @@ const SearchableLocation = lazy(() =>
   })),
 );
 
-type Tab = 'mailboxes' | 'campaigns' | 'inbox' | 'sequences';
+type Tab = 'mailboxes' | 'campaigns' | 'inbox' | 'sequences' | 'followups' | 'return-flow';
 type MailboxInput = Omit<
   OutreachMailbox,
   | 'id'
@@ -1097,7 +1101,7 @@ function CampaignEditor({
               name="followUpEnabled"
               defaultChecked={campaign ? campaign.followUpEnabled === true : true}
             />
-            按沟通中心的跟进序列自动跟进未回复客户
+            按邮件中心的跟进序列自动跟进未回复客户
           </label>
         </div>
         <p className="outreach-hint">
@@ -1301,7 +1305,14 @@ export function OutreachCommunication({
 }: { initial?: InitialPage; pages?: Pick<InitialPage, 'outreach'> } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
-  const tab: Tab = ['mailboxes', 'campaigns', 'inbox', 'sequences'].includes(requestedTab || '')
+  const tab: Tab = [
+    'mailboxes',
+    'campaigns',
+    'inbox',
+    'sequences',
+    'followups',
+    'return-flow',
+  ].includes(requestedTab || '')
     ? (requestedTab as Tab)
     : 'mailboxes';
   const conversationMailboxId = searchParams.get('mailboxId') || 'all';
@@ -1456,7 +1467,7 @@ export function OutreachCommunication({
           page: String(campaignPage),
           pageSize: String(campaignPageSize),
         }
-      : { view: tab },
+      : { view: tab === 'followups' || tab === 'return-flow' ? 'mailboxes' : tab },
   ).toString();
   const state =
     received?.viewKey !== viewKey && pages?.outreach?.viewKey === viewKey
@@ -1797,6 +1808,8 @@ export function OutreachCommunication({
       items: [
         { id: 'campaigns', label: '触达计划', icon: Send },
         { id: 'sequences', label: '跟进序列', icon: Clock3 },
+        { id: 'followups', label: '跟进任务', icon: ClipboardList },
+        { id: 'return-flow', label: '回流分析', icon: ChartNoAxesCombined },
       ],
     },
   ];
@@ -1830,7 +1843,7 @@ export function OutreachCommunication({
   }
   return (
     <SectionWorkspace
-      title="沟通中心"
+      title="邮件中心"
       icon={MessagesSquare}
       sections={sections}
       selected={selected}
@@ -1859,14 +1872,18 @@ export function OutreachCommunication({
       <div
         className={tab === 'inbox' ? 'outreach-page fin-body fin-inbox' : 'outreach-page fin-body'}
       >
-        {tab !== 'inbox' && (
+        {tab !== 'inbox' && tab !== 'followups' && tab !== 'return-flow' && (
           <div className="fin-crumb">
             {section.group}
             <ChevronRight size={13} />
             <strong>{title}</strong>
           </div>
         )}
-        {settingsId ? (
+        {tab === 'followups' ? (
+          <CustomerBusiness mailboxes={mailboxes} />
+        ) : tab === 'return-flow' ? (
+          <MailReturnFlow />
+        ) : settingsId ? (
           settingsBox ? (
             <MailReplySettings
               key={settingsBox.id}

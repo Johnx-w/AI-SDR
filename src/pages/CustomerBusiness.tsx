@@ -1,16 +1,7 @@
 import { FollowupDetail } from '../components/FollowupDetail';
 import { Fragment, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import {
-  Star,
-  ChevronDown,
-  ClipboardList,
-  ListChecks,
-  Mail,
-  RefreshCw,
-  ShieldQuestion,
-} from 'lucide-react';
-import { SectionWorkspace } from '../components/SectionWorkspace';
+import { ChevronDown, Mail, RefreshCw } from 'lucide-react';
 import { PageHeading } from '../components/PageHeading';
 import { MailReplyHistory } from '../components/MailReplyHistory';
 import { MailMessageBody } from '../components/MailMessageBody';
@@ -23,43 +14,41 @@ import {
   type FollowupTaskPage,
   type FollowupTaskSummary,
 } from '../services/customerBusiness';
+import { mailFollowupsPath } from '../domain/outreach-page-paths.mjs';
 import { formatBeijingTime } from '../domain/date-time.mjs';
 import './CustomerBusiness.css';
 
 const queues = [
   {
     id: 'all',
-    label: '全部追信',
-    icon: ListChecks,
+    label: '全部状态',
     description: '展开任务查看邮件、执行记录和原会话。暂停或关闭追信请进入所属发送计划。',
   },
   {
     id: 'scheduled',
     label: '待执行',
-    icon: ListChecks,
     description: '查看待执行或正在提交的追信。',
   },
-  { id: 'completed', label: '已发出', icon: Mail, description: '查看已发出的首封开发信和追信。' },
-  { id: 'bounced', label: '已拒收', icon: ShieldQuestion, description: '查看原邮箱已确认的退信。' },
+  { id: 'completed', label: '已发出', description: '查看已发出的首封开发信和追信。' },
+  { id: 'bounced', label: '已拒收', description: '查看原邮箱已确认的退信。' },
   {
     id: 'skipped',
     label: '已跳过',
-    icon: ListChecks,
     description: '核对跳过首封或追信的客户、所属计划及原始原因。',
   },
   {
     id: 'review',
     label: '待核实',
-    icon: ShieldQuestion,
     description: '核对发送失败、被拒收或发送结果不确定的邮件。',
   },
+  { id: 'upcoming', label: '近七天待执行', description: '核对未来七天已经排期的追信。' },
+  { id: 'responded', label: '回信后停止', description: '核对客户回信和已停止的追信。' },
   {
     id: 'approval',
     label: '待审核',
-    icon: Mail,
     description: '核对 AI 回复草稿和需要人工处理的客户来信。',
   },
-  { id: 'priority', label: '重点跟进', icon: Star, description: '查看业务员手动标记的客户。' },
+  { id: 'priority', label: '重点跟进', description: '查看业务员手动标记的客户。' },
 ] as const;
 const statuses = {
   bounced: '已拒收',
@@ -81,14 +70,21 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 const statusLabel = (task: FollowupTaskSummary) =>
   task.replied ? '回信后停止' : statuses[task.status];
 const when = (value?: string | null) => (value ? formatBeijingTime(value) : '—');
-const stepLabel = (task: FollowupTaskSummary) =>
-  task.status === 'bounced'
-    ? '首封退信'
-    : task.status === 'accepted' && task.step == null
-      ? '首封开发信'
-      : task.status === 'skipped' && task.step == null
-        ? '首封已跳过'
-        : `第 ${task.step} 次追信`;
+const stepLabel = (task: FollowupTaskSummary) => {
+  if (task.mailType === 'followup') return `第 ${task.step} 次追信`;
+  if (task.status === 'bounced') return '首封退信';
+  if (task.status === 'skipped') return '首封已跳过';
+  return '首封开发信';
+};
+const taskTime = (task: FollowupTaskSummary) =>
+  task.status === 'bounced' ? task.dueAt : task.sentAt || task.dueAt || task.firstSentAt;
+const channels = [
+  { id: 'tasks', label: '跟进任务' },
+  { id: 'replies', label: '来信跟进' },
+  { id: 'approval', label: '待审核' },
+  { id: 'priority', label: '重点跟进' },
+];
+const taskQueues = queues.filter((item) => !['approval', 'priority'].includes(item.id));
 
 function TaskDetail({
   task,
@@ -133,10 +129,21 @@ function TaskDetail({
         <>
           {' '}
           <PriorityAction id={task.customerId} refresh={refresh} />
+          <Link className="btn secondary" to={'/leads?lead=' + encodeURIComponent(task.customerId)}>
+            客户档案
+          </Link>
           {detail.thread && (
             <Link
               className="btn secondary"
-              to={'/inbox?' + new URLSearchParams({ tab: 'inbox', thread: detail.thread })}
+              to={
+                '/inbox?' +
+                new URLSearchParams({
+                  tab: 'inbox',
+                  thread: detail.thread,
+                  mailboxId: task.mailboxId,
+                  customerId: task.customerId,
+                })
+              }
             >
               查看原会话
             </Link>
@@ -148,11 +155,11 @@ function TaskDetail({
           {' '}
           <dl>
             <dt>
-              {task.status === 'accepted' && task.step == null
+              {task.mailType === 'first' && task.sentAt
                 ? '首封发送时间（北京）'
                 : '计划时间（北京）'}
             </dt>
-            <dd>{when(task.dueAt || task.firstSentAt)}</dd>
+            <dd>{when(taskTime(task))}</dd>
             {detail.attemptedAt && (
               <>
                 <dt>提交时间</dt>
@@ -227,20 +234,30 @@ function TaskDetail({
   );
 }
 
-export function CustomerBusiness() {
+export function CustomerBusiness({
+  mailboxes = [],
+}: { mailboxes?: { id: string; email: string }[] } = {}) {
   const [params, setParams] = useSearchParams();
-  const view = params.get('view'),
-    replies = view === 'replies';
+  const replies = params.get('view') === 'replies';
   const state = params.get('state');
   const legacyQueue =
-    state === 'candidate' ? 'completed' : state === 'attention' ? 'review' : state;
+    (
+      { candidate: 'completed', attention: 'review', pending: 'scheduled' } as Record<
+        string,
+        string
+      >
+    )[state || ''] || state;
   const queue = queues.find((q) => q.id === (params.get('queue') || legacyQueue)) || queues[0];
   const [refresh, setRefresh] = useState(0),
     [opened, setOpened] = useState(params.get('task')?.replace(/^task_/, '') || '');
-  const extra = ['approval', 'priority'].includes(queue.id);
+  const extra = queue.id === 'approval' || queue.id === 'priority';
+  const channel = replies ? 'replies' : extra ? queue.id : 'tasks';
+  const mailboxId = params.get('mailboxId') || 'all';
+  const mailType = params.get('mailType') || 'all';
   const key = params.toString();
   const [desk, setDesk] = useState<{ key: string; data?: DeskPage; error?: string }>();
-  const [query, setQuery] = useState(params.get('q') || '');
+  const requestedQuery = params.get('q') || '';
+  const [query, setQuery] = useState(requestedQuery);
   const [result, setResult] = useState<{ key: string; data?: FollowupTaskPage; error?: string }>();
   function update(values: Record<string, string>) {
     const next = new URLSearchParams(params);
@@ -259,16 +276,16 @@ export function CustomerBusiness() {
       busy = true;
       try {
         const filters = new URLSearchParams(key);
-        if (!filters.has('queue') && legacyQueue === queue.id && queue.id !== 'all') {
-          filters.set('queue', queue.id);
-          filters.delete('state');
+        if (extra) {
+          const data = await followupDeskApi.list(filters, c.signal);
+          if (!c.signal.aborted) {
+            setDesk({ key, data });
+            setResult({ key });
+          }
+        } else {
+          const data = await customerBusinessApi.followups(filters, c.signal);
+          if (!c.signal.aborted) setResult({ key, data });
         }
-        const [data, deskData] = await Promise.all([
-          customerBusinessApi.followups(extra ? new URLSearchParams() : filters, c.signal),
-          followupDeskApi.list(filters, c.signal),
-        ]);
-        if (!c.signal.aborted) setDesk({ key, data: deskData });
-        if (!c.signal.aborted) setResult({ key, data });
       } catch (error) {
         if (!c.signal.aborted) setResult({ key, error: errorText(error) });
       } finally {
@@ -283,43 +300,22 @@ export function CustomerBusiness() {
       clearInterval(timer);
       c.abort();
     };
-  }, [key, refresh, replies, extra, queue.id, legacyQueue]);
+  }, [key, refresh, replies, extra]);
   const selectedTask = params.get('task');
   useEffect(() => setOpened(selectedTask?.replace(/^task_/, '') || ''), [selectedTask]);
-  useEffect(() => setQuery(new URLSearchParams(key).get('q') || ''), [key]);
+  useEffect(() => setQuery(requestedQuery), [requestedQuery]);
   const shown = result?.key === key ? result : undefined,
-    data = shown?.data,
-    counts: Record<string, number> = {
-      ...data?.counts,
-      ...(desk?.key === key ? desk.data?.counts : {}),
-    };
+    data = shown?.data;
   const deskData = desk?.key === key ? desk.data : undefined;
   const pagination = extra ? deskData : data;
   const scoped = params.has('customerId') || params.has('campaignId');
-  const title = replies ? '邮箱来信跟进' : queue.label;
+  const title = replies ? '邮箱来信跟进' : queue.id === 'all' ? '跟进任务' : queue.label;
+  const taskIsOpen = (task: FollowupTaskSummary) =>
+    opened === task.id ||
+    (!!selectedTask && task.id.startsWith('bounce-') && opened === 'candidate-' + task.id.slice(7));
   return (
-    <SectionWorkspace
-      title="跟进任务"
-      icon={ClipboardList}
-      selected={replies ? 'replies' : queue.id}
-      onSelect={(id) => {
-        setOpened('');
-        update({
-          view: '',
-          customerId: '',
-          campaignId: '',
-          queue: queues.some((q) => q.id === id) && id !== 'all' ? id : '',
-          page: '',
-          task: '',
-          state: '',
-          bucket: '',
-          asOf: '',
-          q: '',
-        });
-      }}
-      sections={[{ items: queues.map((q) => ({ ...q, count: counts[q.id] })) }]}
-    >
-      <div className="business-page section-page">
+    <section role="tabpanel" aria-labelledby="outreach-tab-followups">
+      <div className="business-page">
         <PageHeading
           eyebrow="AUTOMATIC FOLLOW-UP"
           title={title}
@@ -330,11 +326,41 @@ export function CustomerBusiness() {
             刷新
           </button>
         </PageHeading>
+        <nav className="followup-mail-tabs" aria-label="跟进工作区">
+          {channels.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              className="btn secondary"
+              aria-pressed={id === channel}
+              onClick={() => {
+                setOpened('');
+                update({
+                  view: id === 'replies' ? 'replies' : '',
+                  queue: ['approval', 'priority'].includes(id) ? id : '',
+                  state: '',
+                  task: '',
+                  page: '',
+                  q: '',
+                  bucket: '',
+                  asOf: '',
+                  mailType: '',
+                });
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
         {replies ? (
           <MailReplyHistory
-            key={params.get('businessKind') || 'all'}
+            key={key}
             revision={refresh}
             initialBusinessKind={params.get('businessKind') || 'all'}
+            initialKind={params.get('kind') || ''}
+            initialMailboxId={mailboxId}
+            customerId={params.get('customerId') || ''}
+            threadId={params.get('thread') || ''}
           />
         ) : (
           <>
@@ -346,6 +372,83 @@ export function CustomerBusiness() {
                 update({ q: query.trim(), page: '', task: '' });
               }}
             >
+              {channel === 'tasks' && (
+                <>
+                  <label>
+                    状态
+                    <select
+                      aria-label="状态"
+                      value={queue.id}
+                      onChange={(event) => {
+                        setOpened('');
+                        update({
+                          queue: event.target.value === 'all' ? '' : event.target.value,
+                          state: '',
+                          bucket: '',
+                          asOf: '',
+                          task: '',
+                          page: '',
+                          mailType: '',
+                        });
+                      }}
+                    >
+                      {taskQueues.map(({ id, label }) => (
+                        <option key={id} value={id}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {queue.id === 'completed' && (
+                    <label>
+                      邮件类型
+                      <select
+                        aria-label="邮件类型"
+                        value={['first', 'followup'].includes(mailType) ? mailType : 'all'}
+                        onChange={(event) => {
+                          setOpened('');
+                          update({
+                            mailType: event.target.value === 'all' ? '' : event.target.value,
+                            page: '',
+                            task: '',
+                          });
+                        }}
+                      >
+                        <option value="all">全部邮件类型</option>
+                        <option value="first">首封开发信</option>
+                        <option value="followup">追信</option>
+                      </select>
+                    </label>
+                  )}
+                </>
+              )}
+              {channel !== 'priority' && (mailboxes.length > 0 || mailboxId !== 'all') && (
+                <label>
+                  {channel === 'approval' ? '收件邮箱' : '发件邮箱'}
+                  <select
+                    aria-label={channel === 'approval' ? '收件邮箱' : '发件邮箱'}
+                    value={mailboxId}
+                    onChange={(event) => {
+                      setOpened('');
+                      update({
+                        mailboxId: event.target.value === 'all' ? '' : event.target.value,
+                        page: '',
+                        task: '',
+                      });
+                    }}
+                  >
+                    <option value="all">全部邮箱</option>
+                    {mailboxes.map(({ id, email }) => (
+                      <option key={id} value={id}>
+                        {email}
+                      </option>
+                    ))}
+                    {mailboxId !== 'all' && !mailboxes.some(({ id }) => id === mailboxId) && (
+                      <option value={mailboxId}>原邮箱（未配置）</option>
+                    )}
+                  </select>
+                </label>
+              )}
               <label>
                 搜索客户、邮箱或计划{' '}
                 <input
@@ -360,8 +463,10 @@ export function CustomerBusiness() {
                 params.has('task') ||
                 params.has('bucket') ||
                 params.has('state') ||
-                params.has('q')) && (
-                <Link to={queue.id === 'all' ? '/business' : '/business?queue=' + queue.id}>
+                params.has('q') ||
+                params.has('mailboxId') ||
+                params.has('mailType')) && (
+                <Link to={mailFollowupsPath({ queue: queue.id === 'all' ? '' : queue.id })}>
                   清除筛选
                 </Link>
               )}
@@ -379,7 +484,13 @@ export function CustomerBusiness() {
             {!extra && data && data.items.length === 0 && (
               <div className="followup-empty" role="status">
                 <Mail size={24} />
-                <strong>{scoped ? '该筛选范围暂无追信任务' : '暂无符合条件的追信任务'}</strong>
+                <strong>
+                  {queue.id === 'completed'
+                    ? '该筛选范围暂无已发出的邮件'
+                    : scoped
+                      ? '该筛选范围暂无追信任务'
+                      : '暂无符合条件的追信任务'}
+                </strong>
                 <p>可以调整搜索词或切换任务队列。</p>
               </div>
             )}
@@ -397,9 +508,9 @@ export function CustomerBusiness() {
                     <button
                       type="button"
                       className="followup-columns followup-row"
-                      aria-expanded={opened === task.id}
-                      aria-controls={opened === task.id ? 'detail-' + task.id : undefined}
-                      onClick={() => setOpened(opened === task.id ? '' : task.id)}
+                      aria-expanded={taskIsOpen(task)}
+                      aria-controls={taskIsOpen(task) ? 'detail-' + task.id : undefined}
+                      onClick={() => setOpened(taskIsOpen(task) ? '' : task.id)}
                     >
                       <span className="followup-name">
                         <strong>{task.customerName || task.customerId}</strong>
@@ -410,22 +521,22 @@ export function CustomerBusiness() {
                         {task.status === 'skipped' && <small>{task.reason}</small>}
                         {task.day != null && <small>首封后第 {task.day} 天</small>}
                       </span>
-                      <span>
-                        <time dateTime={task.dueAt || task.firstSentAt || undefined}>
-                          {when(task.dueAt || task.firstSentAt)}
-                        </time>
+                      <span className="followup-time">
+                        <time dateTime={taskTime(task) || undefined}>{when(taskTime(task))}</time>
                         <small>
-                          {task.status === 'accepted' && task.step == null
-                            ? '首封发送'
-                            : task.status === 'skipped'
-                              ? '跳过记录'
-                              : '计划执行'}
+                          {task.status === 'bounced'
+                            ? '退信记录'
+                            : task.sentAt
+                              ? '发送时间'
+                              : task.status === 'skipped'
+                                ? '跳过记录'
+                                : '计划执行'}
                         </small>
                       </span>
                       <span className={'followup-status ' + task.status}>{statusLabel(task)}</span>
                       <ChevronDown size={15} />
                     </button>
-                    {opened === task.id && (
+                    {taskIsOpen(task) && (
                       <TaskDetail
                         task={task}
                         revision={refresh}
@@ -464,6 +575,6 @@ export function CustomerBusiness() {
           </>
         )}
       </div>
-    </SectionWorkspace>
+    </section>
   );
 }

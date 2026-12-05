@@ -1,3 +1,4 @@
+import { mailFollowupsPath } from '../domain/outreach-page-paths.mjs';
 import { ChevronDown } from 'lucide-react';
 import { FollowupDetail } from './FollowupDetail';
 import { MailMessageBody } from './MailMessageBody';
@@ -257,7 +258,7 @@ export function DeskList({
                     <article>
                       <h3>{r.name}</h3>
                       <p>{r.title}</p>
-                      <Link to={'/business?customerId=' + encodeURIComponent(r.customerId)}>
+                      <Link to={mailFollowupsPath({ customerId: r.customerId })}>
                         查看该客户的跟进邮件
                       </Link>
                     </article>

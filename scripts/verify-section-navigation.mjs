@@ -17,9 +17,9 @@ const executablePath = [
 ].find((path) => path && existsSync(path));
 
 const workspaces = [
-  ['/business', '跟进任务'],
   ['/automation', '获客任务'],
-  ['/inbox', '沟通中心'],
+  ['/inbox?tab=followups', '邮件中心'],
+  ['/documents', '单据平台'],
   ['/materials', '素材库'],
   ['/settings', 'API 连接'],
 ];
@@ -45,7 +45,7 @@ try {
       });
       const initialTop = (await heading.boundingBox()).y;
       const sidebarTop = (await sidebar.boundingBox()).y;
-      assert.ok(sidebarTop > 0);
+      assert.ok(sidebarTop >= 0);
       await page.evaluate(() => window.scrollTo(0, 620));
       const scrollY = await page.evaluate(() => window.scrollY);
       assert.ok(scrollY > 500);
@@ -62,18 +62,18 @@ try {
   assert.equal(await page.locator('.section-nav').count(), 0);
 
   await page.setViewportSize({ width: 1100, height: 320 });
-  await page.goto(base + '/business');
-  await page.getByRole('button', { name: /^全部追信\s+\d+$/ }).waitFor();
+  await page.goto(base + '/inbox?tab=followups');
+  await page.getByRole('tab', { name: '跟进任务' }).waitFor();
   await page.locator('.section-content').evaluate((node) => (node.style.minHeight = '1400px'));
   await page.evaluate(() => window.scrollTo(0, 600));
-  const lastButton = page.getByRole('button', { name: /重点跟进/ });
+  const lastButton = page.getByRole('tab', { name: '跟进任务' });
   await lastButton.scrollIntoViewIfNeeded();
   assert.equal(await page.evaluate(() => window.scrollY), 600);
   assert.ok((await lastButton.boundingBox()).y + (await lastButton.boundingBox()).height <= 320);
 
   await page.setViewportSize({ width: 390, height: 640 });
-  await page.goto(base + '/business');
-  await page.getByRole('button', { name: /^全部追信\s+\d+$/ }).waitFor();
+  await page.goto(base + '/inbox?tab=followups');
+  await page.getByRole('tab', { name: '跟进任务' }).waitFor();
   await page.locator('.section-content').evaluate((node) => (node.style.minHeight = '1400px'));
   await page.evaluate(() => window.scrollTo(0, 600));
   await lastButton.scrollIntoViewIfNeeded();

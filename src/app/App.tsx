@@ -7,10 +7,10 @@ import {
   MessagesSquare,
   Check,
   ChevronDown,
-  ClipboardList,
   LayoutDashboard,
   MessageSquare,
   FolderOpen,
+  Files,
   Menu,
   Settings2,
   UsersRound,
@@ -24,6 +24,7 @@ import { OverviewReminders } from '../components/OverviewReminders';
 import type { InitialPage } from './initialPage';
 import { leadLibrary as defaultLibrary, type LeadLibraryClient } from '../services/leadLibrary';
 import { outreachApi, type OutreachState } from '../outreachApi';
+import { mailFollowupsPath } from '../domain/outreach-page-paths.mjs';
 import { AccountMenu, type WorkspaceAccount } from './AccountMenu';
 const routeLoaders = {
   '/': () => import('../pages/Dashboard').then(({ Dashboard }) => ({ default: Dashboard })),
@@ -31,15 +32,13 @@ const routeLoaders = {
     import('../pages/Automation').then(({ Automation }) => ({ default: Automation })),
   '/leads': () =>
     import('../pages/LeadLibrary').then(({ LeadLibrary }) => ({ default: LeadLibrary })),
-  '/business': () =>
-    import('../pages/CustomerBusiness').then(({ CustomerBusiness }) => ({
-      default: CustomerBusiness,
-    })),
   '/inbox': () =>
     import('../pages/OutreachCommunication').then(({ OutreachCommunication }) => ({
       default: OutreachCommunication,
     })),
   '/social': () => import('../pages/SocialCommunicationPrototype'),
+  '/documents': () =>
+    import('../pages/TradeDocuments').then(({ TradeDocuments }) => ({ default: TradeDocuments })),
   '/materials': () =>
     import('../pages/ProductKnowledge').then(({ ProductKnowledgePage }) => ({
       default: ProductKnowledgePage,
@@ -60,9 +59,9 @@ export async function loadPageComponent(path: string): Promise<PageComponents | 
 const LazyDashboard = lazy(routeLoaders['/']);
 const LazyAutomation = lazy(routeLoaders['/automation']);
 const LazyLeadLibrary = lazy(routeLoaders['/leads']);
-const LazyCustomerBusiness = lazy(routeLoaders['/business']);
 const LazyCommunication = lazy(routeLoaders['/inbox']);
 const LazySocialCommunication = lazy(routeLoaders['/social']);
+const LazyTradeDocuments = lazy(routeLoaders['/documents']);
 const LazyMaterials = lazy(routeLoaders['/materials']);
 const LazyApiConnections = lazy(routeLoaders['/settings']);
 
@@ -70,12 +69,17 @@ const nav = [
   { path: '/', name: '运营总览', icon: LayoutDashboard },
   { path: '/automation', name: '获客任务', icon: Zap },
   { path: '/leads', name: '客户库', icon: UsersRound },
-  { path: '/business', name: '跟进任务', icon: ClipboardList },
-  { path: '/inbox', name: '沟通中心', icon: MessageSquare },
+  { path: '/inbox', name: '邮件中心', icon: MessageSquare },
   { path: '/social', name: '社媒沟通', icon: MessagesSquare },
+  { path: '/documents', name: '单据平台', icon: Files },
   { path: '/materials', name: '素材库', icon: FolderOpen },
   { path: '/settings', name: 'API 连接', icon: Settings2 },
 ];
+function LegacyFollowups() {
+  const { search, hash } = useLocation();
+  return <Navigate to={mailFollowupsPath(new URLSearchParams(search)) + hash} replace />;
+}
+
 function WorkspaceNavigation({ onNavigate }: { onNavigate: () => void }) {
   const [hint, setHint] = useState<{ name: string; left: number; top: number } | null>(null);
   function showLabel(link: HTMLAnchorElement, name: string) {
@@ -156,9 +160,9 @@ export function App({
   const Dashboard = pageComponents?.['/'] ?? LazyDashboard;
   const Automation = pageComponents?.['/automation'] ?? LazyAutomation;
   const LeadPage = pageComponents?.['/leads'] ?? LazyLeadLibrary;
-  const CustomerBusiness = pageComponents?.['/business'] ?? LazyCustomerBusiness;
   const CommunicationPage = pageComponents?.['/inbox'] ?? LazyCommunication;
   const SocialCommunication = pageComponents?.['/social'] ?? LazySocialCommunication;
+  const TradeDocuments = pageComponents?.['/documents'] ?? LazyTradeDocuments;
   const Materials = pageComponents?.['/materials'] ?? LazyMaterials;
   const ApiConnections = pageComponents?.['/settings'] ?? LazyApiConnections;
   const { toast, notify } = useWorkspace();
@@ -405,8 +409,9 @@ export function App({
                   />
                 }
               />
-              <Route path="/tasks" element={<Navigate to="/business?tab=tasks" replace />} />
-              <Route path="/business" element={<CustomerBusiness />} />
+              <Route path="/tasks" element={<LegacyFollowups />} />
+              <Route path="/business" element={<LegacyFollowups />} />
+              <Route path="/documents" element={<TradeDocuments />} />
               <Route path="/materials" element={<Materials />} />
               <Route path="/campaigns" element={<Navigate to="/inbox?tab=campaigns" replace />} />
               <Route

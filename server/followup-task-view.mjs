@@ -3,11 +3,12 @@ import { legacyFollowUpStep } from './outreach-sequence-policy.mjs';
 
 const replyReason = '收到客户来信，结束本轮追信';
 const replied = "status='cancelled' AND reason=$received";
+const sent = 'sentAt IS NOT NULL';
 const attention =
   "(status IN ('unknown','failed','bounced') OR (status='cancelled' AND (reason LIKE '%退信%' OR reason LIKE '%拒收%')) OR (status='pending' AND (reason LIKE '%待核实%' OR reason LIKE '%核对后%')))";
 const queues = {
   scheduled: "status IN ('pending','sending')",
-  completed: "status='accepted'",
+  completed: sent,
   bounced: "status='bounced'",
   skipped: "status='skipped'",
   upcoming: "status='pending' AND dueAt >= $now AND dueAt < $until",
@@ -16,7 +17,9 @@ const queues = {
 };
 const taskSource = `SELECT f.id, f.state AS status, f.data->>'customerId' AS customerId,
   coalesce(nullif(f.data->>'companyName',''), d.data->>'companyName', f.data->>'to') AS customerName,
-  f.data->>'to' AS recipient, f.data->>'from' AS account, f.data->>'dueAt' AS dueAt,
+  f.data->>'to' AS recipient, f.data->>'from' AS account, f.data->>'mailboxId' AS mailboxId,
+  f.data->>'dueAt' AS dueAt, CASE WHEN f.state IN ('accepted','bounced') THEN nullif(f.data->>'sentAt','') END AS sentAt,
+  'followup' AS mailType,
   f.data->>'step' AS step, f.data->>'day' AS day, f.data->>'reason' AS reason,
   c.id AS campaignId, c.data->>'name' AS campaignName,NULL AS firstSentAt
   FROM outreach_followups f
@@ -25,52 +28,30 @@ const taskSource = `SELECT f.id, f.state AS status, f.data->>'customerId' AS cus
   WHERE c.data->>'mode'='production' AND c.data->>'scope'=$scope
     AND f.data->>'customerId'=d.data->>'customerId'
     AND f.data->>'mailboxId'=d.data->>'mailboxId'`;
-// Unary + removes column affinity so SQLite can use the firstId JSON expression index.
-// A candidate is a read-only view of an accepted first email.
-const candidateSource = `SELECT 'candidate-'||d.id AS id,'accepted' AS status,
-  d.data->>'customerId' AS customerId,coalesce(nullif(d.data->>'companyName',''),d.data->>'to') AS customerName,
-  d.data->>'to' AS recipient,d.data->>'from' AS account,NULL AS dueAt,NULL AS step,NULL AS day,
-  '首封已获服务商接受，尚无追信排期。' AS reason,
-  c.id AS campaignId,c.data->>'name' AS campaignName,d.data->>'sentAt' AS firstSentAt
-  FROM outreach_campaigns c JOIN outreach_deliveries d ON d.campaign_id=c.id AND d.state='accepted'
-  WHERE c.data->>'mode'='production' AND c.data->>'scope'=$scope
-    AND coalesce(c.data->>'status','')!='cancelled' AND d.data->>'mode'='production'
-    AND d.data->>'customerId' > '' AND d.data->>'to' > '' AND d.data->>'mailboxId' > ''
-    AND d.data->>'sentAt' > ''
-    AND NOT EXISTS (SELECT 1 FROM outreach_followups f WHERE json_extract(f.data,'$.firstId')=+d.id)
-    AND NOT EXISTS (SELECT 1 FROM outreach_delivery_bounces b WHERE b.delivery_id=d.id)
-    AND NOT EXISTS (SELECT 1 FROM outreach_suppression s WHERE s.identity IN (
-      'company:'||(d.data->>'customerId'),'domain:'||lower(d.data->>'$.candidate.companyDomain'),
-      'email:'||lower(d.data->>'to')))
-    AND NOT EXISTS (SELECT 1 FROM mailbox_reply_headers h
-      WHERE h.account_key=mail_account_key(d.data->>'mailboxId',d.data->>'from')
-        AND h.sender=lower(d.data->>'to') AND h.direction='inbound' AND h.source='imap'
-        AND h.classification!='auto_reply' AND h.stamp>=d.data->>'sentAt')
-    AND NOT EXISTS (SELECT 1 FROM mailbox_thread_links l JOIN mailbox_reply_headers h
-      ON h.account_key=l.account_key AND h.thread_id=l.thread_id
-      WHERE l.account_key=mail_account_key(d.data->>'mailboxId',d.data->>'from')
-        AND l.external_id=d.data->>'messageId' AND h.stamp>=d.data->>'sentAt'
-        AND ((h.direction='inbound' AND h.source='imap' AND h.classification!='auto_reply')
-          OR (h.direction='outbound' AND coalesce(h.external_id,'')!=coalesce(d.data->>'messageId','')
-            AND EXISTS (SELECT 1 FROM mailbox_thread_messages m WHERE m.id=h.id
-              AND m.data->>'deliveryStatus' IN ('sent','accepted')))))`;
-const bounceSource = `SELECT 'bounce-'||d.id id,'bounced' status,d.data->>'customerId' customerId,
-  coalesce(nullif(d.data->>'companyName',''),d.data->>'to') customerName,d.data->>'to' recipient,
-  d.data->>'from' account,b.received_at dueAt,NULL step,NULL day,'原邮件已确认退信' reason,
-  c.id campaignId,c.data->>'name' campaignName,d.data->>'sentAt' firstSentAt
-  FROM outreach_delivery_bounces b JOIN outreach_deliveries d ON d.id=b.delivery_id
-  JOIN outreach_campaigns c ON c.id=d.campaign_id WHERE c.data->>'scope'=$scope AND c.data->>'mode'='production'
-  AND d.data->>'mode'='production' AND d.data->>'customerId'>''`;
-const skippedSource = `SELECT 'skip-'||d.id id,'skipped' status,d.data->>'customerId' customerId,
-  coalesce(nullif(d.data->>'companyName',''),d.data->>'customerId') customerName,
-  d.data->>'to' recipient,d.data->>'from' account,coalesce(d.data->>'skippedAt',d.data->>'createdAt') dueAt,
-  NULL step,NULL day,d.data->>'reason' reason,c.id campaignId,c.data->>'name' campaignName,NULL firstSentAt
-  FROM outreach_campaigns c JOIN outreach_deliveries d ON d.campaign_id=c.id AND d.state='skipped'
-  WHERE c.data->>'mode'='production' AND c.data->>'scope'=$scope
-    AND d.data->>'mode'='production' AND d.data->>'customerId'>''`;
+// First emails are a read-only projection of delivery records. One delivery can be both sent and
+// later rejected, so the bounce belongs on the existing row rather than creating a second entry.
+const firstSource = `SELECT CASE
+    WHEN b.delivery_id IS NOT NULL THEN 'bounce-'||d.id
+    WHEN d.state='skipped' THEN 'skip-'||d.id ELSE 'candidate-'||d.id END AS id,
+  CASE WHEN b.delivery_id IS NOT NULL THEN 'bounced' ELSE d.state END AS status,
+  d.data->>'customerId' AS customerId,
+  coalesce(nullif(d.data->>'companyName',''), d.data->>'to', d.data->>'customerId') AS customerName,
+  d.data->>'to' AS recipient, d.data->>'from' AS account, d.data->>'mailboxId' AS mailboxId,
+  coalesce(b.received_at, d.data->>'skippedAt', d.data->>'attemptedAt') AS dueAt,
+  CASE WHEN d.state='accepted' THEN nullif(d.data->>'sentAt','') END AS sentAt,
+  'first' AS mailType, NULL AS step, NULL AS day,
+  CASE WHEN b.delivery_id IS NOT NULL THEN '原邮件已确认退信' ELSE d.data->>'reason' END AS reason,
+  c.id AS campaignId, c.data->>'name' AS campaignName, d.data->>'sentAt' AS firstSentAt
+  FROM outreach_campaigns c JOIN outreach_deliveries d ON d.campaign_id=c.id
+  LEFT JOIN outreach_delivery_bounces b ON b.delivery_id=d.id
+  WHERE c.data->>'mode'='production' AND c.data->>'scope'=$scope AND d.data->>'mode'='production'
+    AND d.data->>'customerId'>'' AND (
+      (d.state='accepted' AND d.data->>'sentAt'>'' AND d.data->>'to'>'' AND d.data->>'mailboxId'>'')
+      OR d.state IN ('skipped','unknown','failed') OR b.delivery_id IS NOT NULL
+    )`;
 const fail = () => Object.assign(new Error('追信任务不存在'), { status: 404 });
 
-export function listFollowupTasks(service, params) {
+export function listFollowupTasks(service, params, includeItems = true) {
   const now = service.now(),
     stamp = (ms) => new Date(ms).toISOString();
   const at = Date.parse(params.get('asOf') || '');
@@ -82,15 +63,17 @@ export function listFollowupTasks(service, params) {
     received: replyReason,
     customer: (params.get('customerId') || '').slice(0, 100),
     campaign: (params.get('campaignId') || '').slice(0, 100),
+    mailbox: params.get('mailboxId') === 'all' ? '' : (params.get('mailboxId') || '').slice(0, 160),
     q: (params.get('q') || '').trim().toLowerCase().slice(0, 160),
     id: (params.get('task') || '').replace(/^task_/, '').slice(0, 200),
+    mailType: params.get('mailType'),
     end: range.todayEnd,
     start: range.asOf,
   };
   const base = `WITH tasks AS (${taskSource}
-    UNION ALL ${candidateSource} UNION ALL ${bounceSource} UNION ALL ${skippedSource}), scoped AS (
+    UNION ALL ${firstSource}), scoped AS (
     SELECT * FROM tasks WHERE ($customer='' OR customerId=$customer)
-      AND ($campaign='' OR campaignId=$campaign))`;
+      AND ($campaign='' OR campaignId=$campaign) AND ($mailbox='' OR mailboxId=$mailbox))`;
   // Use the dashboard's Beijing-day links and the four queue predicates on the same read model.
   const status = {
     candidate: queues.completed,
@@ -98,7 +81,7 @@ export function listFollowupTasks(service, params) {
     attention: "status IN ('unknown','failed')",
     bounced: "status='bounced'",
     pending: "status NOT IN ('accepted','skipped','cancelled')",
-    completed: "status='accepted'",
+    completed: sent,
     skipped: "status='skipped'",
     cancelled: "status='cancelled'",
   };
@@ -109,15 +92,25 @@ export function listFollowupTasks(service, params) {
   };
   const queue = Object.hasOwn(queues, params.get('queue')) ? params.get('queue') : 'all';
   const filters = [
-    "($id='' OR id=$id)",
-    "($q='' OR instr(lower(concat_ws(' ',customerName,recipient,campaignName,'第 '||step||' 次追信')), $q)>0)",
+    "($id='' OR id=$id OR (id='bounce-'||substr($id,11) AND $id LIKE 'candidate-%'))",
+    "($q='' OR instr(lower(concat_ws(' ',customerName,recipient,campaignName,CASE mailType WHEN 'first' THEN '首封开发信' ELSE '第 '||step||' 次追信' END)), $q)>0)",
     queues[queue],
+    (queue === 'completed' || ['candidate', 'completed'].includes(params.get('state'))) &&
+      ['first', 'followup'].includes(bindings.mailType) &&
+      'mailType=$mailType',
     Object.hasOwn(status, params.get('state')) && status[params.get('state')],
     Object.hasOwn(periods, params.get('bucket')) &&
       `status='pending' AND ${periods[params.get('bucket')]}`,
   ]
     .filter(Boolean)
     .join(' AND ');
+  if (!includeItems) {
+    const count = service.db.prepare(
+      `${base} SELECT count(*) AS total FROM scoped WHERE ${filters}`,
+    );
+    count.setAllowUnknownNamedParameters(true);
+    return count.get(bindings);
+  }
   const count = service.db.prepare(`${base} SELECT count(*) FILTER (WHERE ${filters}) AS total,
     count(*) AS allCount,
     ${Object.entries(queues)
@@ -133,7 +126,7 @@ export function listFollowupTasks(service, params) {
     );
   const rows = service.db
     .prepare(`${base} SELECT *, (${replied}) AS replied FROM scoped WHERE ${filters}
-    ORDER BY coalesce(dueAt,firstSentAt) ${queue === 'upcoming' ? 'ASC' : 'DESC'},id LIMIT $limit OFFSET $offset`);
+    ORDER BY coalesce(${queue === 'completed' ? 'sentAt,' : ''}dueAt,sentAt,firstSentAt) ${queue === 'upcoming' ? 'ASC' : 'DESC'},id LIMIT $limit OFFSET $offset`);
   rows.setAllowUnknownNamedParameters(true);
   return {
     total,
@@ -148,24 +141,15 @@ export function listFollowupTasks(service, params) {
 
 export function readFollowupTask(service, id) {
   const { db } = service;
-  if (id.startsWith('skip-')) {
-    const row = db
-      .prepare(skippedSource + ' AND d.id=$id')
-      .get({ scope: service.getScope(), id: id.slice(5) });
-    if (!row) throw fail();
-    return { messages: [], recordedAt: row.dueAt };
-  }
-  const candidate = id.startsWith('candidate-');
-  const bounce = id.startsWith('bounce-');
-  const sourceId = candidate || bounce ? id.slice(id.indexOf('-') + 1) : id;
-  const source =
-    candidate || bounce
-      ? (bounce ? bounceSource : candidateSource) + ' AND d.id=$id'
-      : taskSource + ' AND f.id=$id';
+  const deliveryPrefix = /^(?:candidate|bounce|skip)-/.exec(id);
+  const sourceId = deliveryPrefix ? id.slice(deliveryPrefix[0].length) : id;
+  const source = deliveryPrefix ? firstSource + ' AND d.id=$id' : taskSource + ' AND f.id=$id';
   const row = db.prepare(source).get({ scope: service.getScope(), id: sourceId });
-  if (!row) throw fail();
-  const task = candidate || bounce ? null : service.followUps.get(id);
-  const first = service.deliveryRecord(candidate || bounce ? sourceId : task.firstId);
+  if (!row || (row.id !== id && !(id.startsWith('candidate-') && row.status === 'bounced')))
+    throw fail();
+  if (id.startsWith('skip-')) return { messages: [], recordedAt: row.dueAt };
+  const task = deliveryPrefix ? null : service.followUps.get(id);
+  const first = service.deliveryRecord(deliveryPrefix ? sourceId : task.firstId);
   if (!first) throw fail();
   const thread = db
     .prepare(
@@ -190,8 +174,15 @@ export function readFollowupTask(service, id) {
     inlineImages: item.inlineImages,
     bodyUnavailable: item.bodyUnavailable,
   });
-  messages.push(mail(first, 'first', first.sentAt));
-  if (candidate || bounce) return { thread, messages, recordedAt: bounce ? row.dueAt : undefined };
+  messages.push(mail(first, 'first', first.sentAt || first.attemptedAt));
+  if (deliveryPrefix)
+    return {
+      thread,
+      messages,
+      recordedAt: row.status === 'bounced' ? row.dueAt : undefined,
+      attemptedAt: first.attemptedAt,
+      sentAt: first.sentAt,
+    };
   if (task.subject || task.bodyText || task.bodyHtml)
     messages.push(
       mail(task, task.status === 'accepted' ? 'sent' : 'prepared', task.sentAt || task.attemptedAt),

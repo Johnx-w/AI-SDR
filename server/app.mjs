@@ -1,3 +1,10 @@
+import {
+  MailTrackingSettings,
+  mailTrackingAdmin,
+  mailTrackingSettingsPath,
+} from './mail-tracking-settings.mjs';
+import { operationsOverview } from './operations-overview.mjs';
+import { isMailReturnCallback } from './mail-return-flow.mjs';
 import { replyOriginals } from './material-faq.mjs';
 import { WhatsAppInbox, whatsappConfigured } from './whatsapp-inbox.mjs';
 import { handleWhatsApp, socialRoot } from './whatsapp-http.mjs';
@@ -45,6 +52,8 @@ import { answerMailQuestion } from './mail-knowledge.mjs';
 import { MAX_PRODUCT_DOCUMENT_BYTES } from './product-documents.mjs';
 import { ProductKnowledgeFeishu } from './product-knowledge-feishu.mjs';
 import { CustomerBusinessApi } from './customer-business-api.mjs';
+import { TradeDocuments } from './trade-documents.mjs';
+import { handleTradeDocuments, tradeDocumentRoot } from './trade-documents-http.mjs';
 import { followupDesk, setFollowupPriority } from './followup-desk.mjs';
 import { listFollowupTasks, readFollowupTask } from './followup-task-view.mjs';
 import { readCustomerTimeline, timelineOriginal } from './customer-timeline.mjs';
@@ -175,6 +184,7 @@ export function createApp({
     Boolean(env.RELEASE_MAINTENANCE_PATH && existsSync(env.RELEASE_MAINTENANCE_PATH));
   let apiRequests = 0;
   const connections = new ApiConnections({ env, path: env.CONNECTIONS_PATH });
+  const mailTracking = new MailTrackingSettings(connections);
   let provider = createAcquisitionProvider({
     isMaintaining,
     env: connections.environment(),
@@ -210,6 +220,12 @@ export function createApp({
       });
     }
     return leadLibrary;
+  };
+  let documentStore;
+  const tradeDocuments = () => {
+    const source = library();
+    if (documentStore?.library !== source) documentStore = new TradeDocuments(source);
+    return documentStore;
   };
   const loadLeads = () => library().all();
   const verifiedLeads = async () => (await loadLeads()).leads;
@@ -316,7 +332,7 @@ export function createApp({
       isMaintaining,
       ...whatsappOptions,
     }));
-  const outreach = () =>
+  const openOutreach = () =>
     (outbound ??= outreachServiceFactory
       ? outreachServiceFactory({ env })
       : new OutreachService({
@@ -400,6 +416,12 @@ export function createApp({
         }));
   let operationalTimer;
   let operationalSync;
+  const outreach = () => {
+    const service = openOutreach();
+    if (service.mailReturnFlow) service.mailReturnFlow.settings = mailTracking;
+    return service;
+  };
+
   const syncOperations = () => {
     if (isMaintaining() || operationalSync) return;
     const current = connections.environment();
@@ -544,6 +566,14 @@ export function createApp({
     let admitted = false;
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
+      if (isMailReturnCallback(url.pathname)) {
+        await mailTracking.ready;
+        if (isMaintaining()) {
+          response.writeHead(503, { 'Cache-Control': 'no-store', 'Retry-After': '30' }).end();
+          return;
+        }
+        return outreach().mailReturnFlow.callback(url, request.method, response);
+      }
       if (url.pathname.startsWith('/api/')) {
         const origin = request.headers.origin;
         const allowed = new Set([
@@ -668,20 +698,32 @@ export function createApp({
             const positiveReplies = outreach().conversations.positiveReplyCount();
             return json(response, 200, { count: due.count + draft.count + positiveReplies });
           }
-          return await pageJson(
-            response,
-            200,
-            await overview.read({
-              period: url.searchParams.get('period') || '7d',
-              asOf: url.searchParams.get('asOf') || undefined,
-              positivePage: url.searchParams.get('positivePage') ?? 1,
-            }),
-          );
+          const summary = await overview.read({
+            period: url.searchParams.get('period') || '7d',
+            asOf: url.searchParams.get('asOf') || undefined,
+            positivePage: url.searchParams.get('positivePage') ?? 1,
+          });
+          const operations = operationsOverview(summary, {
+            getOutreach: outreach,
+            getDocuments: tradeDocuments,
+            getJobs: jobs,
+            env,
+            request,
+          });
+          return await pageJson(response, 200, { ...summary, operations });
         }
         if (url.pathname.startsWith('/api/v1/outreach/')) {
+          let canViewVerification = false;
+          if (url.pathname.startsWith('/api/v1/outreach/mail-return')) {
+            await mailTracking.ready;
+            try {
+              mailTrackingAdmin(env, request);
+              canViewVerification = true;
+            } catch {}
+          }
           const reply =
             request.method === 'GET' &&
-            /^\/api\/v1\/outreach\/(?:state|reply-history|(?:conversations|sequences)(?:\/[\w-]+)?|(?:campaigns|deliveries)\/[\w-]+)$/.test(
+            /^\/api\/v1\/outreach\/(?:state|reply-history|mail-return(?:\/(?:status|detail))?|(?:conversations|sequences)(?:\/[\w-]+)?|(?:campaigns|deliveries)\/[\w-]+)$/.test(
               url.pathname,
             )
               ? pageJson
@@ -695,6 +737,7 @@ export function createApp({
               service: outreach(),
               draftModel: getDraftModel(),
               localMailInspection: !!localMailInspection,
+              canViewVerification,
               readJson: (input) =>
                 readJson(
                   input,
@@ -740,6 +783,35 @@ export function createApp({
         if (url.pathname === '/api/v1/business' || url.pathname.startsWith('/api/v1/business/')) {
           const result = await business.handle(request, url, readJson);
           return json(response, result.status, result.body);
+        }
+        if ([mailTrackingSettingsPath, mailTrackingSettingsPath + '/test'].includes(url.pathname)) {
+          const actor = mailTrackingAdmin(env, request);
+          await mailTracking.ready;
+          const service = outreach();
+          const flow = service.mailReturnFlow;
+          if (url.pathname.endsWith('/test') && request.method === 'POST')
+            return json(
+              response,
+              200,
+              await flow.verification.send(actor, await readJson(request, 4096)),
+            );
+          if (
+            url.pathname === mailTrackingSettingsPath &&
+            ['GET', 'PUT'].includes(request.method)
+          ) {
+            if (request.method === 'PUT')
+              await mailTracking.update(
+                await readJson(request, 4096),
+                service.getEnv(),
+                service.now(),
+              );
+            return json(response, 200, {
+              ...mailTracking.view(service.getEnv(), service.now()),
+              ...flow.verification.options(),
+              verification: flow.verification.latest(),
+            });
+          }
+          throw new ApiError(405, '不支持此邮件回流设置操作');
         }
         if (url.pathname === '/api/v1/connections') {
           if (request.method === 'GET') return json(response, 200, connections.view());
@@ -1030,6 +1102,19 @@ export function createApp({
             );
           throw new ApiError(404, '定时计划接口不存在');
         }
+        if (url.pathname === tradeDocumentRoot || url.pathname.startsWith(tradeDocumentRoot + '/'))
+          return await handleTradeDocuments({
+            env,
+            request,
+            response,
+            url,
+            getDocuments: tradeDocuments,
+            getEnv: () => connections.environment(),
+            fetchImpl,
+            knowledge,
+            readJson,
+            json,
+          });
         if (url.pathname === '/api/v1/leads/real/metrics' && request.method === 'GET')
           return json(response, 200, {
             scope: library().scope,

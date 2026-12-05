@@ -1,3 +1,4 @@
+import { mailFollowupsPath } from '../domain/outreach-page-paths.mjs';
 import { ChevronRight } from 'lucide-react';
 import type { OverviewData } from '../services/overview';
 
@@ -19,7 +20,9 @@ export function OverviewReminders({
         {
           title: '积极回复待处理',
           count: data.positiveReplyTotal,
-          to: data.positiveReplies[0]?.to || '/business?view=replies&businessKind=positive',
+          to:
+            data.positiveReplies[0]?.to ||
+            mailFollowupsPath({ view: 'replies', businessKind: 'positive' }),
         },
         { title: '产品资料待审核', count: data.products.draft, to: data.products.to },
       ]

@@ -342,7 +342,7 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
     inbox + '&thread=' + threadIds[index] + '&mailboxId=bench-' + (index ? 'second' : 'sales');
   const runs = '/automation?tab=runs';
   const plan = '/automation?tab=schedules';
-  const task = '/business?task=followup-5';
+  const task = '/inbox?tab=followups&task=followup-5';
   const byText = (selector, value) => selector + ':has-text("' + value + '")';
   const rows = '.followup-row';
   const result = (name) => byText('.batch-result-list tbody tr', name);
@@ -360,11 +360,11 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
   const fill = (label, value) => (p) => p.getByLabel(label, { exact: true }).fill(value);
   // For interactions without a URL, open the containing page before timing the control.
   const cases = [
-    ['运营总览', '/', '.ov-metrics:not(.ov-skeleton) .ov-metric-value'],
+    ['运营总览', '/', '[aria-label="今日待处理"] .ov-operation-item'],
     [
       '运营总览 / 今日',
       '/',
-      byText('.ov-metrics:not(.ov-skeleton)', '今日确认新增'),
+      byText('[aria-label="团队成果"] .ov-results-header', '今日 ·'),
       select('成果统计期间', 'today'),
       '.ov-metrics:not(.ov-skeleton)',
     ],
@@ -407,30 +407,30 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
       click('原始字段'),
       '.detail-tabs',
     ],
-    ['跟进 / 全部追信', '/business', rows],
-    ['跟进 / 待执行', '/business?queue=scheduled', rows],
-    ['跟进 / 已发出', '/business?queue=completed', rows],
-    ['跟进 / 已拒收', '/business?queue=bounced', byText(rows, '首封退信')],
+    ['跟进 / 全部状态', '/inbox?tab=followups', rows],
+    ['跟进 / 待执行', '/inbox?tab=followups&queue=scheduled', rows],
+    ['跟进 / 已发出', '/inbox?tab=followups&queue=completed', rows],
+    ['跟进 / 已拒收', '/inbox?tab=followups&queue=bounced', byText(rows, '首封退信')],
     [
       '跟进 / 已拒收详情',
-      '/business?queue=bounced&task=bounce-mail-2',
+      '/inbox?tab=followups&queue=bounced&task=bounce-mail-2',
       byText('.followup-detail h2', '首封退信'),
     ],
-    ['跟进 / 已跳过', '/business?queue=skipped', byText(rows, 'Fixture skipped rule')],
+    ['跟进 / 已跳过', '/inbox?tab=followups&queue=skipped', byText(rows, 'Fixture skipped rule')],
     [
       '跟进 / 已跳过详情',
-      '/business?queue=skipped&task=skip-fixture-skipped',
+      '/inbox?tab=followups&queue=skipped&task=skip-fixture-skipped',
       byText('.followup-detail article', 'Fixture skipped rule'),
     ],
-    ['跟进 / 待核实', '/business?queue=review', rows],
+    ['跟进 / 待核实', '/inbox?tab=followups&queue=review', rows],
     [
       '跟进 / 待核实详情',
-      '/business?queue=review&task=followup-15',
+      '/inbox?tab=followups&queue=review&task=followup-15',
       byText('.followup-events', 'Fixture provider confirmation pending'),
     ],
-    ['跟进 / 待审核', '/business?queue=approval', byText(rows, 'Fixture enquiry 0')],
-    ['跟进 / 重点客户', '/business?queue=priority', byText(rows, 'Buyer 0')],
-    ['跟进 / 来信跟进', '/business?view=replies', '.reply-table tbody tr'],
+    ['跟进 / 待审核', '/inbox?tab=followups&queue=approval', byText(rows, 'Fixture enquiry 0')],
+    ['跟进 / 重点客户', '/inbox?tab=followups&queue=priority', byText(rows, 'Buyer 0')],
+    ['跟进 / 来信跟进', '/inbox?tab=followups&view=replies', '.reply-table tbody tr'],
     [
       '跟进 / 追信详情',
       task,
@@ -445,36 +445,36 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
     ],
     [
       '跟进 / 第二条详情',
-      '/business?task=followup-10',
+      '/inbox?tab=followups&task=followup-10',
       byText('#detail-followup-10 .mail-conversation-body', 'Fixture first-email body 10'),
     ],
     [
       '跟进 / 从列表展开第一条',
-      '/business?customerId=buyer-5',
+      '/inbox?tab=followups&customerId=buyer-5',
       byText('#detail-followup-5 .mail-conversation-body', 'Fixture first-email body 5'),
       (p) => p.locator(rows).filter({ hasText: 'buyer5@example.test' }).click(),
       byText(rows, 'buyer5@example.test'),
     ],
     [
       '跟进 / 从列表展开第二条',
-      '/business?customerId=buyer-10',
+      '/inbox?tab=followups&customerId=buyer-10',
       byText('#detail-followup-10 .mail-conversation-body', 'Fixture first-email body 10'),
       (p) => p.locator(rows).filter({ hasText: 'buyer10@example.test' }).click(),
       byText(rows, 'buyer10@example.test'),
     ],
     [
       '跟进 / 无任务客户',
-      '/business?customerId=fixture-no-tasks',
+      '/inbox?tab=followups&customerId=fixture-no-tasks',
       byText('.followup-empty', '该筛选范围暂无追信任务'),
     ],
     [
       '跟进 / 无匹配详情',
-      '/business?task=missing',
+      '/inbox?tab=followups&task=missing',
       byText('.followup-empty', '暂无符合条件的追信任务'),
     ],
     [
       '跟进 / 审核详情',
-      '/business?queue=approval',
+      '/inbox?tab=followups&queue=approval',
       byText('.followup-detail article h3', 'Fixture enquiry 0'),
       clickOn(rows),
       byText(rows, 'Fixture enquiry 0'),
@@ -807,7 +807,7 @@ export async function benchmarkSubpages({ browser, base, threadIds }) {
     ['API / 搜索', '/settings', byText('.connection-group h2', '官网搜索')],
     ['API / 飞书', '/settings?tab=feishu', byText('.connection-group h2', '客户入库')],
     ['API / 大语言模型', '/settings?tab=models', byText('.connection-group h2', '企业研究')],
-    ['旧入口 / 运营报告', '/reports', '.ov-metrics:not(.ov-skeleton) .ov-metric-value'],
+    ['旧入口 / 运营报告', '/reports', '[aria-label="今日待处理"] .ov-operation-item'],
     ['旧入口 / 跟进任务', '/tasks', rows],
     ['旧入口 / 触达计划', '/campaigns', '.outreach-campaign-table tbody tr'],
     ['空状态 / 未知页面', '/fixture-unknown-page', '.not-found h1'],

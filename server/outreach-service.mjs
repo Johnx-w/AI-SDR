@@ -1,3 +1,4 @@
+import { MailReturnFlow } from './mail-return-flow.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { firstWritingRequirements } from './mail-writing-options.mjs';
 import { templateModelFields } from './sequence-personalization.mjs';
@@ -213,6 +214,9 @@ export class OutreachService {
       recordCommunication,
       onMessage: (box, thread, message, lookup) =>
         this.reception.observe(box, thread, message, lookup),
+      ignoreTrackingVerification: (box, message) =>
+        this.mailReturnFlow?.verification.isVerification(box, message),
+      originalOutboundHtml: (html) => this.mailReturnFlow?.originalHtml(html) ?? html,
       recordDeliveryBounces: (mailbox, messages) => {
         const matched = recordOutreachBounces(
           this.db,
@@ -243,10 +247,17 @@ export class OutreachService {
       conversations: this.conversations,
       guardReply: (input) => this.reception.guardReply(input),
       onSettled: (op) => this.reception.settled(op),
+      getScope,
+      prepareOutbound: (op) => {
+        const flow = this.mailReturnFlow;
+        const prepare = () => flow.outbound(op.origin, op.id, op.mailboxId, op.payload, op.scope);
+        return flow.settings?.loading ? flow.settings.ready.then(prepare) : prepare();
+      },
       recordCommunication,
       now,
     });
     this.reception = new MailReception(this);
+    this.mailReturnFlow = new MailReturnFlow(this);
     this.preparationQueue = Promise.resolve();
     this.running = null;
     this.timer = null;
@@ -2098,16 +2109,20 @@ export class OutreachService {
     });
     if (!claimed) return;
     try {
+      const payload = {
+        to: d.to,
+        subject: d.subject,
+        text: d.bodyText,
+        ...(d.bodyHtml ? { html: d.bodyHtml } : {}),
+        messageId: pending.messageId,
+        expectedAccount: m.email,
+      };
+      if (this.mailReturnFlow.settings?.loading) await this.mailReturnFlow.settings.ready;
       const result = await this.mailboxes.send(
         m.id,
-        {
-          to: d.to,
-          subject: d.subject,
-          text: d.bodyText,
-          ...(d.bodyHtml ? { html: d.bodyHtml } : {}),
-          messageId: pending.messageId,
-          expectedAccount: m.email,
-        },
+        c.mode === 'production'
+          ? this.mailReturnFlow.outbound('first', d.id, m.id, payload, c.scope)
+          : payload,
         {
           beforeSend: () => {
             if (this.isMaintaining())

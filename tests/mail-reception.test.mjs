@@ -1,3 +1,4 @@
+import { trackingEnv, signalUrls } from './helpers/mail-return-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
@@ -125,6 +126,7 @@ function harness(t, mode = 'auto') {
     path,
     mailboxes,
     now: () => h.now,
+    getEnv: () => h.tracking || {},
     customers: () => [{ id: 'buyer', email: peer }],
     businessState: () => ({
       customerContexts: [{ customerId: 'buyer', fixedEmail: h.fixed ?? box.email }],
@@ -231,6 +233,7 @@ test('待审列表在 SQLite 内筛选分页，断网仍能读取五千封中的
 });
 test('新来信与游标落库后重启，两个执行者及重复同步只发送一次有依据的原线程回信', async (t) => {
   const h = harness(t);
+  h.tracking = trackingEnv;
   const mail = h.incoming();
   await h.sync();
   await h.restart();
@@ -241,6 +244,14 @@ test('新来信与游标落库后重启，两个执行者及重复同步只发�
   assert.equal(h.sends.length, 1);
   assert.equal(h.sends[0].inReplyTo, mail.messageId);
   assert.match(h.sends[0].text, /The material is aluminium\./);
+  assert.equal(signalUrls(h.sends[0].html, 'open').length, 1);
+  const auto = h.s.mailReturnFlow.list({ kind: 'automatic' });
+  assert.equal(auto.totals.tracked, 1);
+  assert.equal(auto.items[0].messageId, h.sends[0].messageId);
+  assert.equal(
+    h.s.mailReturnFlow.detail({ id: auto.items[0].id, mailboxId: 'own' }).messageId,
+    h.sends[0].messageId,
+  );
   const thread = h.thread();
   assert.equal(h.s.reception.detail(thread).state, 'done');
   assert.equal(h.s.replies.operations(thread.id)[0].provenance.sources[0].ref, 'B2');
@@ -251,6 +262,7 @@ test('新来信与游标落库后重启，两个执行者及重复同步只发�
 });
 test('逐封审核、过期资料重做、重试批准以及不同幂等编号均不会重复发送', async (t) => {
   const h = harness(t, 'review');
+  h.tracking = trackingEnv;
   h.incoming();
   await h.sync();
   await h.s.reception.tick();
@@ -265,6 +277,14 @@ test('逐封审核、过期资料重做、重试批准以及不同幂等编号�
   await h.approve(next);
   await h.approve(next);
   assert.equal(h.sends.length, 1);
+  assert.equal(signalUrls(h.sends[0].html, 'open').length, 1);
+  const manual = h.s.mailReturnFlow.list({ kind: 'manual' });
+  assert.equal(manual.totals.tracked, 1);
+  assert.equal(manual.items[0].messageId, h.sends[0].messageId);
+  assert.equal(
+    h.s.mailReturnFlow.detail({ id: manual.items[0].id, mailboxId: 'own' }).messageId,
+    h.sends[0].messageId,
+  );
   assert.equal(h.s.reception.list().total, 0);
   assert.throws(() => h.approve(next, 'other-key'), /草稿/);
 });
