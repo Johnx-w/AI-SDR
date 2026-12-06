@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import { materialsRequest, sourceUrl, type Correction } from '../../services/materials';
+import {
+  materialsRequest,
+  sourceUrl,
+  type Correction,
+  type QuoteFigure,
+} from '../../services/materials';
 import { PriceAmount } from './PriceAmount';
 import './catalog.css';
 
@@ -20,6 +25,7 @@ export function UploadedQuote({
   onSave,
   onPage,
   pdf,
+  workbook,
 }: {
   product: string;
   doc: string;
@@ -29,12 +35,13 @@ export function UploadedQuote({
     fields?: { price?: string; model?: string; photo?: string };
   }[];
   terms: string[];
-  figures: { label: string; source: string; index: number }[];
+  figures: QuoteFigure[];
   edits: Correction[];
   writable: boolean;
   onSave: (sheet: string, ref: string, value: string, original: string) => Promise<boolean>;
   onPage: (page: number) => void;
   pdf: boolean;
+  workbook: boolean;
 }) {
   const [sheet, setSheet] = useState(sheets[0].name),
     [page, setPage] = useState(1),
@@ -89,7 +96,10 @@ export function UploadedQuote({
       </div>
       {figures.length > 0 && (
         <details>
-          <summary>系列参考图（{figures.length}）</summary>
+          <summary>
+            {figures.some((figure) => figure.reviewKey) ? '原表参考图与待核对图片' : '系列参考图'}（
+            {figures.length}）
+          </summary>
           <div className="pc-photos">
             {figures.map((f) => (
               <figure key={f.index}>
@@ -108,7 +118,7 @@ export function UploadedQuote({
                 <figcaption>
                   {f.label}
                   <br />
-                  <small>{f.source}</small>
+                  {!f.reviewKey && <small>{f.source}</small>}
                 </figcaption>
               </figure>
             ))}
@@ -205,6 +215,11 @@ export function UploadedQuote({
                       <button className="pc-edit" onClick={() => onPage(pageNumber)}>
                         {original} · 查看原页
                       </button>
+                    ) : workbook ? (
+                      <details>
+                        <summary>查看来源</summary>
+                        <small>{original || sheet + ' · 行 ' + row.number}</small>
+                      </details>
                     ) : (
                       <small>{original || sheet + ' · 行 ' + row.number}</small>
                     )}

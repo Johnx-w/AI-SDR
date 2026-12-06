@@ -72,6 +72,7 @@ export type ProductField = {
   sheet?: string;
   ownerRef?: string;
 };
+export type QuoteFigure = { label: string; source: string; index: number; reviewKey?: string };
 export type StoredDocument = {
   referencePages?: number;
   id: string;
@@ -95,7 +96,7 @@ export type StoredDocument = {
       headers?: string[];
     }[];
     terms?: string[];
-    figures?: { label: string; source: string; index: number }[];
+    figures?: QuoteFigure[];
     model: string;
     pageCount?: number;
     mode?: ParseMode;

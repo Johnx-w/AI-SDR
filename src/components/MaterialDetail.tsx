@@ -640,6 +640,7 @@ export function MaterialDocument({
                             product={id}
                             doc={doc.id}
                             sheets={selectedSheets}
+                            figures={doc.extraction.figures?.filter((figure) => figure.reviewKey)}
                             writable={!!writable && p.documentIds?.[0] === doc.id}
                           />
                         ) : showQuote && workbookView !== 'fields' ? (
@@ -654,6 +655,7 @@ export function MaterialDocument({
                             writable={!!writable && p.documentIds?.[0] === doc.id}
                             onSave={savePrice}
                             pdf={doc.contentType === 'application/pdf'}
+                            workbook={/\.xlsx$/iu.test(doc.name)}
                             onPage={viewOriginal}
                           />
                         ) : (

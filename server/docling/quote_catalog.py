@@ -523,57 +523,62 @@ def excel_catalog(data, cat):
     book.close()
 
 
+def picture_fits_cell(sheet, anchor):
+    start = getattr(anchor, "_from", None)
+    if not start or sheet.cell(start.row + 1, start.col + 1).coordinate in sheet.merged_cells:
+        return False
+    end = getattr(anchor, "to", None)
+    if end:
+        return (end.row == start.row or end.row == start.row + 1 and end.rowOff == 0) and (
+            end.col == start.col or end.col == start.col + 1 and end.colOff == 0
+        )
+    if not getattr(anchor, "ext", None):
+        return False
+
+    from openpyxl.utils import get_column_letter
+
+    height = sheet.row_dimensions[start.row + 1].height or sheet.sheet_format.defaultRowHeight or 15
+    dimension = sheet.column_dimensions.get(get_column_letter(start.col + 1))
+    width = dimension.width if dimension and dimension.width else sheet.sheet_format.defaultColWidth or 8.43
+    return (
+        start.rowOff + anchor.ext.cy <= (height + 1) * 12700
+        and start.colOff + anchor.ext.cx <= (7 * width + 6) * 9525
+    )
+
+
 def sheet_photos(sheet, assigned, cat):
     for image in sheet._images:
         a = image.anchor
         start = getattr(a, "_from", None)
-        end = getattr(a, "to", None)
         if not start:
             continue
+        end = getattr(a, "to", None)
         row = assigned.get((start.row, start.col))
-        height = (
-            sheet.row_dimensions[start.row + 1].height
-            or sheet.sheet_format.defaultRowHeight
-            or 15
-        )
-        fits = (
-            end
-            and (
-                end.row == start.row or end.row == start.row + 1 and end.rowOff == 0
-            )
-            and (
-                end.col == start.col or end.col == start.col + 1 and end.colOff == 0
-            )
-        )
-        if end is None and getattr(a, "ext", None):
-            from openpyxl.utils import get_column_letter
-
-            letter = get_column_letter(start.col + 1)
-            dimension = sheet.column_dimensions.get(letter)
-            width = (
-                dimension.width
-                if dimension and dimension.width
-                else sheet.sheet_format.defaultColWidth or 8.43
-            )
-            fits = (
-                start.rowOff + a.ext.cy <= (height + 1) * 12700
-                and start.colOff + a.ext.cx <= (7 * width + 6) * 9525
-            )
-        if (
-            sheet.cell(start.row + 1, start.col + 1).coordinate
-            in sheet.merged_cells
-        ):
-            fits = False
-        if row and fits:
+        if row and picture_fits_cell(sheet, a):
             cat.photo(
                 row,
                 f"{sheet.title} · 行 {start.row + 1} 同格嵌图",
                 lambda image=image: picture(image._data()),
             )
         elif row:
-            cat.warnings.append(
-                f"{sheet.title} · 行 {start.row + 1} 图片跨行，请核对。"
-            )
+            source = f"{sheet.title}!{sheet.cell(start.row + 1, start.col + 1).coordinate}"
+            if end:
+                last = sheet.cell(
+                    max(start.row + 1, end.row + bool(end.rowOff)),
+                    max(start.col + 1, end.col + bool(end.colOff)),
+                ).coordinate
+                if not source.endswith("!" + last):
+                    source += ":" + last
+            cat.warnings.append(f"{source} · 图片跨行或跨列，请核对。")
+            figure = {
+                "label": "待核对图片",
+                "source": source,
+                "review": True,
+                "images": [],
+            }
+            cat.photo(figure, source, lambda: picture(image._data()))
+            if figure["images"]:
+                cat.figures.append(figure)
 
 
 def markdown_catalog(data, cat):

@@ -125,11 +125,18 @@ export class WorkbookPhotos {
     const page = Math.min(Math.max(1, Math.ceil(total / 20)), Math.max(1, parseInt(q.page) || 1));
     const rows = this.db
       .prepare(
-        'SELECT sheet,label AS item,count(*) AS occurrences' +
-          grouped +
-          ' ORDER BY r.sheet,min(r.row_number) LIMIT 20 OFFSET ?',
+        `WITH page_rows AS MATERIALIZED (
+          SELECT r.sheet,r.label AS item,count(*) AS occurrences,min(r.row_number) AS firstRow
+          ${grouped} ORDER BY r.sheet,firstRow LIMIT 20 OFFSET ?
+        )
+        SELECT p.sheet,p.item,p.occurrences,
+          (SELECT json_extract(value,'$.value') FROM json_each(r.data)
+           WHERE json_extract(value,'$.field') IN ('配置','款式','Variant','Configuration') LIMIT 1) AS variant
+        FROM page_rows p JOIN product_workbook_rows r
+          ON r.document_id=? AND r.sheet=p.sheet AND r.row_number=p.firstRow
+        ORDER BY p.sheet,p.firstRow`,
       )
-      .all(...args, (page - 1) * 20);
+      .all(...args, (page - 1) * 20, doc);
     const photos = this.db
       .prepare(
         'SELECT ' +
@@ -155,7 +162,17 @@ export class WorkbookPhotos {
     return Buffer.from(row.jpeg);
   }
   async change(product, doc, input) {
-    const { sheet, item, slot, expectedId, remove, contentBase64 } = input;
+    const { sheet, item, slot, expectedId, remove, contentBase64, figure } = input;
+    if (
+      figure != null &&
+      (slot !== '共用图' ||
+        remove === true ||
+        !Number.isSafeInteger(figure.index) ||
+        figure.index < 0 ||
+        typeof figure.key !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(figure.key))
+    )
+      throw fail(400, '请选择原表中的待核对图片');
     if (
       ![sheet, item, slot].every(
         (v) => typeof v === 'string' && v.trim() === v && v.length > 0 && v.length <= 255,
@@ -167,7 +184,7 @@ export class WorkbookPhotos {
       throw fail(400, '请指定工作表、型号、图片用途及当前版本');
     this.owned(product, doc, true);
     let bytes;
-    if (remove !== true) {
+    if (remove !== true && !figure) {
       if (typeof contentBase64 !== 'string' || contentBase64.length > 8 * 1024 * 1024)
         throw fail(413, '请选择 6 MB 以内的图片');
       try {
@@ -193,6 +210,22 @@ export class WorkbookPhotos {
     return transaction(this.db, () => {
       this.owned(product, doc, true);
       if (this.count(doc, sheet, item) !== 1) throw conflict();
+      let origin = '人工上传';
+      if (figure) {
+        const source = this.db
+          .prepare(
+            `SELECT f.jpeg, json_extract(meta.value,'$.source') AS source
+            FROM product_quote_figures f
+            JOIN product_documents d ON d.id=f.document_id
+            JOIN json_each(d.extraction,'$.figures') meta
+              ON json_extract(meta.value,'$.index')=f.idx
+            WHERE f.document_id=? AND f.idx=? AND json_extract(meta.value,'$.reviewKey')=?`,
+          )
+          .get(doc, figure.index, figure.key);
+        if (!source?.source || source.jpeg.length > 524288) throw conflict();
+        bytes = Buffer.from(source.jpeg);
+        origin = '原表共用图 · ' + source.source;
+      }
       const old = this.db
         .prepare(
           'SELECT id FROM workbook_image_assets WHERE active=1 AND document_id=? AND sheet=? AND item=? AND slot=?',
@@ -206,7 +239,7 @@ export class WorkbookPhotos {
           .prepare(
             'INSERT INTO workbook_image_assets(id,document_id,sheet,item,slot,origin,sha,jpeg) VALUES(?,?,?,?,?,?,?,?)',
           )
-          .run(id, doc, sheet, item, slot, '人工上传', digest(bytes), bytes);
+          .run(id, doc, sheet, item, slot, origin, digest(bytes), bytes);
       return { id };
     });
   }

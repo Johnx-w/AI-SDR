@@ -22,9 +22,27 @@ def image_data(picture):
     return uri.split(",", 1)[1] if uri.startswith("data:image/") else None
 
 
-def spreadsheet(doc):
+def spreadsheet(doc, source):
     sheets = {}
     pictures = []
+    native_cells = {}
+    if doc.pictures:
+        from openpyxl import load_workbook
+        from quote_catalog import picture_fits_cell
+
+        # Docling's inclusive drawing box drops Excel's zero offsets at cell boundaries.
+        book = load_workbook(BytesIO(source), data_only=True, keep_links=False)
+        try:
+            for sheet in book.worksheets:
+                for image in sheet._images:
+                    origin = getattr(image.anchor, "_from", None)
+                    if origin:
+                        key = (sheet.title, origin.row, origin.col)
+                        native_cells[key] = native_cells.get(key, True) and picture_fits_cell(
+                            sheet, image.anchor
+                        )
+        finally:
+            book.close()
     for group in doc.groups:
         if group.label.value == "sheet":
             sheets[group.self_ref] = {"sheet": group.name, "data": [], "merges": []}
@@ -77,7 +95,9 @@ def spreadsheet(doc):
                     "sheet": sheet["sheet"],
                     "row": row + 1,
                     "col": col,
-                    "singleRow": box.b == box.t + 1,
+                    "singleRow": native_cells.get(
+                        (sheet["sheet"], row, col), box.b == box.t + 1
+                    ),
                     "image": image_data(item),
                 }
             )
@@ -261,9 +281,10 @@ def main():
     )
     if result.status != ConversionStatus.SUCCESS:
         raise ValueError("文档未完整解析")
-    output = (spreadsheet if ext == "xlsx" else pdf if ext == "pdf" else office)(
-        result.document
-    )
+    if ext == "xlsx":
+        output = spreadsheet(result.document, source)
+    else:
+        output = (pdf if ext == "pdf" else office)(result.document)
     if ext == "pdf":
         pdf_table_images(output["pages"], source)
     sys.stdout.buffer.write(

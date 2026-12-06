@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import ExcelJS from 'exceljs';
 import sharp from 'sharp';
 import { ProductKnowledge } from '../server/product-knowledge.mjs';
 import { MaterialLibrary } from '../server/materials.mjs';
@@ -69,6 +70,139 @@ for (const ext of ['pdf', 'docx', 'xlsx'])
     const bytes = k.documents.photos.image(result.id, result.documentId, row.photos[0].id);
     assert.equal((await sharp(bytes).metadata()).format, 'jpeg');
   });
+
+test('普通 Excel 即使没有价格，完整同行图也可按型号预览并供起草使用', async (t) => {
+  const { k, lib, upload } = setup(t);
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('产品介绍');
+  sheet.addRows([
+    ['型号', '图片', '说明'],
+    ['SL-201', null, '手动卷帘轨道'],
+    ['SL-202', null, '电动卷帘轨道'],
+    ['SL-203', null, '无产品图'],
+  ]);
+  for (const [row, col, color] of [
+    [1, 1, 'red'],
+    [2, 1, 'blue'],
+    [3, 2, 'green'],
+  ]) {
+    const buffer = await sharp({
+      create: { width: 20, height: 20, channels: 3, background: color },
+    })
+      .png()
+      .toBuffer();
+    sheet.addImage(workbook.addImage({ buffer, extension: 'png' }), {
+      tl: { row, col },
+      br: { row: row + 1, col: col + 1 },
+    });
+  }
+  const { id, documentId } = await upload(
+    '产品图与说明.xlsx',
+    Buffer.from(await workbook.xlsx.writeBuffer()),
+    { mode: '' },
+  );
+  assert.deepEqual(
+    k.documents.photos
+      .list(id, documentId, {})
+      .rows.map((row) => [row.item, row.photos.map((image) => image.slot)]),
+    [
+      ['SL-201', ['主图']],
+      ['SL-202', ['主图']],
+      ['SL-203', []],
+    ],
+  );
+  lib.edit(id, { version: lib.get(id).version, status: 'approved', approvedBy: 'QA' });
+  const draft = (q) => k.documents.draftPhotos([], q, [documentId]).map((image) => image.name);
+  assert.deepEqual(draft('SL-201'), ['SL-201.jpg']);
+  assert.deepEqual(draft('SL-202'), ['SL-202.jpg']);
+  assert.deepEqual(draft('SL-203'), []);
+});
+
+test('跨行原图只关联人工选中的款式，且共用图不替代邮件主图', async (t) => {
+  const { k, lib, upload } = setup(t);
+  const workbook = new ExcelJS.Workbook();
+  const hand = workbook.addWorksheet('手动款');
+  const motor = workbook.addWorksheet('电动款');
+  const headers = ['型号', '配置', '图片', 'Unit Price (USD)', '单位', '说明'];
+  hand.addRows([
+    headers,
+    ['QF-019', '标准版', null, 2.75, '件', '使用系列安装说明'],
+    ['QF-019-H', '加强版', null, 3.1, '件', '使用系列安装说明'],
+    ['QF-020', '入门版', null, 2.1, '件', '无图片'],
+  ]);
+  motor.addRows([headers, ['QF-019', '电动版', null, 4.2, '件']]);
+  for (const [color, end] of [
+    ['red', 2],
+    ['green', 3],
+  ]) {
+    const buffer = await sharp({
+      create: { width: 20, height: 20, channels: 3, background: color },
+    })
+      .png()
+      .toBuffer();
+    hand.addImage(workbook.addImage({ buffer, extension: 'png' }), {
+      tl: { col: 2, row: 1 },
+      br: { col: 3, row: end },
+    });
+  }
+
+  const { id, documentId } = await upload(
+    '供应商配图.xlsx',
+    Buffer.from(await workbook.xlsx.writeBuffer()),
+  );
+  const [source] = lib.detail(id).documents[0].extraction.figures;
+  assert.equal(source.source, '手动款!C2:C3');
+  assert.ok(source.reviewKey);
+  const photos = k.documents.photos;
+  assert.deepEqual(
+    photos.list(id, documentId, {}).rows.map((row) => row.variant),
+    ['标准版', '加强版', '入门版', '电动版'],
+  );
+  const read = (sheet) => workbookPage(k.db, id, documentId, { sheet }).rows;
+  assert.deepEqual(
+    read('手动款').map((row) => row.photos.map((photo) => photo.slot)),
+    [['主图'], [], []],
+  );
+
+  const use = (item, key = source.reviewKey) =>
+    photos.change(id, documentId, {
+      sheet: '手动款',
+      item,
+      slot: '共用图',
+      expectedId: null,
+      figure: { index: source.index, key },
+    });
+  await assert.rejects(use('QF-019', '0'.repeat(64)), { status: 409 });
+  await use('QF-019');
+  await use('QF-019-H');
+  assert.deepEqual(
+    read('手动款').map((row) => row.photos.map((photo) => photo.slot)),
+    [['主图', '共用图'], ['共用图'], []],
+  );
+  assert.ok(read('手动款')[1].photos[0].origin.includes('手动款!C2:C3'));
+  assert.deepEqual(read('电动款')[0].photos, []);
+  lib.edit(id, { version: lib.get(id).version, status: 'approved', approvedBy: 'QA' });
+
+  const attach = (query) => photos.automatically(photos.options([documentId], query), query);
+  assert.deepEqual(
+    attach('手动款 QF-019').map((image) => image.name),
+    ['QF-019.jpg'],
+  );
+  assert.deepEqual(attach('手动款 QF-019-H'), []);
+  const shared = read('手动款')[0].photos.find((photo) => photo.slot === '共用图');
+  await photos.change(id, documentId, {
+    sheet: '手动款',
+    item: 'QF-019',
+    slot: '共用图',
+    expectedId: shared.id,
+    remove: true,
+  });
+  assert.deepEqual(
+    read('手动款')[0].photos.map((photo) => photo.slot),
+    ['主图'],
+  );
+  assert.ok(read('手动款')[1].photos[0].origin.includes('手动款!C2:C3'));
+});
 
 test('Markdown 清单保存多图、原位改价、版本校对及历史，重复型号与外链保留人工确认', async (t) => {
   const { k, lib, upload } = setup(t);

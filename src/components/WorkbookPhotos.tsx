@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { materialsRequest, sendJson, sourceUrl, messageOf } from '../services/materials';
+import {
+  materialsRequest,
+  sendJson,
+  sourceUrl,
+  messageOf,
+  type QuoteFigure,
+} from '../services/materials';
 import './WorkbookPhotos.css';
 
 export interface ProductPhoto {
@@ -15,6 +21,7 @@ interface ModelRow {
   sheet: string;
   item: string;
   occurrences: number;
+  variant?: string;
   photos: ProductPhoto[];
 }
 type Suggestion = ProductPhoto & { reason: string };
@@ -39,11 +46,13 @@ export function WorkbookPhotos({
   product,
   doc,
   sheets,
+  figures = [],
   writable,
 }: {
   product: string;
   doc: string;
   sheets: { name: string }[];
+  figures?: QuoteFigure[];
   writable: boolean;
 }) {
   const base = '/' + product + '/document/' + doc + '/photos';
@@ -62,6 +71,7 @@ export function WorkbookPhotos({
     newSlot: boolean;
     remove: boolean;
     preview: string;
+    shared?: QuoteFigure | null;
   } | null>(null);
   const reviewRef = useRef<HTMLElement>(null);
   const editing = !!edit;
@@ -213,6 +223,7 @@ export function WorkbookPhotos({
         <section ref={reviewRef} className="photo-review">
           <strong>
             {edit.remove ? '移除图片' : '核对图片'} · {edit.row.sheet} / {edit.row.item}
+            {edit.row.variant ? ' · ' + edit.row.variant : ''}
           </strong>
           {edit.newSlot ? (
             <label>
@@ -227,6 +238,33 @@ export function WorkbookPhotos({
           ) : (
             <span>{edit.slot}</span>
           )}
+          {edit.shared !== undefined && (
+            <label>
+              原表待核对图片{' '}
+              <select
+                value={edit.shared?.index ?? ''}
+                onChange={(event) => {
+                  const shared = figures.find(
+                    (figure) => String(figure.index) === event.target.value,
+                  );
+                  setEdit({
+                    ...edit,
+                    shared: shared || null,
+                    preview: shared
+                      ? sourceUrl(product, doc) + '/figure?index=' + shared.index
+                      : '',
+                  });
+                }}
+              >
+                <option value="">请选择图片</option>
+                {figures.map((figure) => (
+                  <option key={figure.index} value={figure.index}>
+                    {figure.source}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="photo-compare">
             {edit.old && (
               <figure>
@@ -237,11 +275,13 @@ export function WorkbookPhotos({
             {edit.preview && (
               <figure>
                 <img src={edit.preview} alt="待确认的新图" />
-                <figcaption>新图片</figcaption>
+                <figcaption>
+                  {edit.shared ? '原表来源 · ' + edit.shared.source : '新图片'}
+                </figcaption>
               </figure>
             )}
           </div>
-          {!edit.remove && (
+          {!edit.remove && edit.shared === undefined && (
             <input
               type="file"
               aria-label="选择新图片"
@@ -275,7 +315,9 @@ export function WorkbookPhotos({
                     slot,
                     expectedId: edit.old?.id || null,
                     remove: edit.remove,
-                    contentBase64: edit.preview.split(',')[1],
+                    ...(edit.shared
+                      ? { figure: { index: edit.shared.index, key: edit.shared.reviewKey } }
+                      : { contentBase64: edit.preview.split(',')[1] }),
                   });
                   setEdit(null);
                   reload((n) => n + 1);
@@ -303,7 +345,7 @@ export function WorkbookPhotos({
                 <article key={JSON.stringify([row.sheet, row.item])}>
                   <div className="photo-model-name">
                     <strong>{row.item}</strong>
-                    <small>{row.sheet}</small>
+                    <small>{[row.sheet, row.variant].filter(Boolean).join(' · ')}</small>
                   </div>
                   <div>
                     {row.photos.map((p) => (
@@ -311,7 +353,10 @@ export function WorkbookPhotos({
                         <PhotoPreview url={imagePath(product, p)} label={row.item + ' ' + p.slot} />
                         <span>
                           {p.slot}
-                          <small>{p.origin}</small>
+                          <details>
+                            <summary>查看来源</summary>
+                            <small>{p.origin}</small>
+                          </details>
                         </span>
                         {writable && row.occurrences === 1 && (
                           <>
@@ -338,6 +383,26 @@ export function WorkbookPhotos({
                           <button disabled={busy} onClick={() => change('')}>
                             添加附图
                           </button>
+                          {figures.length > 0 && (
+                            <button
+                              disabled={busy}
+                              onClick={() => {
+                                setPrevious(null);
+                                setError('');
+                                setEdit({
+                                  row,
+                                  slot: '共用图',
+                                  old: row.photos.find((photo) => photo.slot === '共用图'),
+                                  newSlot: false,
+                                  remove: false,
+                                  preview: '',
+                                  shared: null,
+                                });
+                              }}
+                            >
+                              选择原表共用图
+                            </button>
+                          )}
                         </div>
                       )
                     )}

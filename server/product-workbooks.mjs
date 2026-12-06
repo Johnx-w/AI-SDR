@@ -253,7 +253,10 @@ export async function parseWorkbook(bytes, options = {}) {
     }
     for (const [row, items] of rowItems)
       if (items.size === 1 && !sheetOwners.has(row)) sheetOwners.set(row, [...items][0]);
-    if (structured && layout.kind === 'quote') {
+    if (
+      (structured && layout.kind === 'quote') ||
+      (!structured && layout.fields.model && layout.fields.photo)
+    ) {
       const column = layout.headers.indexOf(layout.fields.photo);
       const counts = new Map();
       for (const [, , item] of rows.slice(start)) {
