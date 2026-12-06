@@ -197,16 +197,17 @@ export class MaterialLibrary {
     if (!p) throw fail(404, '素材不存在');
     return p;
   }
+  atVersion(id, revision, current = this.get(id)) {
+    if (!revision || Number(revision) === current.version) return current;
+    const row = this.db
+      .prepare('SELECT data FROM material_versions WHERE product_id=? AND revision=?')
+      .get(id, Number(revision));
+    if (!row) throw fail(404, '资料版本不存在');
+    return JSON.parse(row.data);
+  }
   detail(id, revision) {
     const current = this.get(id);
-    let p = current;
-    if (revision && Number(revision) !== current.version) {
-      const row = this.db
-        .prepare('SELECT data FROM material_versions WHERE product_id=? AND revision=?')
-        .get(id, Number(revision));
-      if (!row) throw fail(404, '资料版本不存在');
-      p = JSON.parse(row.data);
-    }
+    const p = this.atVersion(id, revision, current);
     const all = this.k.documents.list(id);
     const linked = (p.documentIds || []).map((id) => all.find((d) => d.id === id)).filter(Boolean);
     for (const doc of linked) {

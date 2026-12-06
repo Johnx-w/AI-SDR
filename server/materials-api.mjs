@@ -376,10 +376,9 @@ export async function handleMaterials({
     );
   if (id && op === 'document' && docId && method === 'GET') {
     if (rows === 'quote-revision') {
-      const { product, documents } = library.detail(id, q.revision);
-      const document = documents.find((d) => d.id === docId);
-      if (!document) throw fail(404, '该版本没有此报价原件');
-      return json(response, 200, quoteRevisionPage(knowledge.db, product, document, q));
+      const product = library.atVersion(id, q.revision);
+      if (!product.documentIds?.includes(docId)) throw fail(404, '该版本没有此报价原件');
+      return json(response, 200, quoteRevisionPage(knowledge.db, product, { id: docId }, q));
     }
     if (rows === 'quote-targets') {
       const product = library.get(id);
