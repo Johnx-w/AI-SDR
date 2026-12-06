@@ -150,6 +150,7 @@ export async function runInternal(
       businessState: () => ({
         customerContexts: [{ customerId: 'qa-peer', fixedEmail: internalAccounts[0] }],
       }),
+      materialKnowledge: () => knowledge,
       answerQuestion: (...args) => answerMailQuestion(knowledge, ...args),
     });
     for (let i = 0; i < 3; i++) {

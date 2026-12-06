@@ -79,6 +79,7 @@ const service = new OutreachService({
   customers: () => [{ id: 'qa', name: 'Browser QA', email: peer }],
   businessState: () => crm.view(),
   recordCommunication: record,
+  materialKnowledge: () => knowledge,
   answerQuestion: (...args) => answerMailQuestion(knowledge, ...args),
   getDraftModel: () => ({
     name: 'browser-reception',

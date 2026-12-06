@@ -1138,6 +1138,7 @@ test('上传并审核的正文能回答保养问题，缺项转上级并保留�
     const h = harness(t, 'review');
     const box = h.s.mailboxes.get('own');
     Object.assign(box, { website, knowledgeProductIds: [id] });
+    h.s.materialKnowledge = () => k;
     h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
     h.model = live
       ? mailDraftModel(process.env, fetch)
@@ -1197,6 +1198,7 @@ test('大资料的跨语言问题能找到候选窗口之外的已审核段落',
     .documents[0].extraction.facts.map(({ text, location }) => ({ documentId, text, location }));
   lib.edit(id, { version: 1, status: 'approved', approvedBy: 'QA', sourceFacts: facts });
   box.knowledgeProductIds = [id];
+  h.s.materialKnowledge = () => k;
   h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
   h.incoming({ subject: 'Care', bodyText: 'What should I use to wipe down the slats?' });
   await h.sync();
@@ -1227,6 +1229,12 @@ test('大资料的跨语言问题能找到候选窗口之外的已审核段落',
     draft.provenance.sources.map((s) => s.ref),
     ['第 200 段'],
   );
+  box.knowledgeProductIds = [];
+  const reopened = h.s.replies.publicDraft(thread);
+  assert.equal(reopened.bodyText, draft.bodyText);
+  assert.deepEqual(reopened.provenance.sources, []);
+  assert.equal(reopened.materialReview.items[0].status, 'stale');
+  assert.throws(() => h.approve(draft), { status: 409 });
   assert.equal(h.sends.length, 0);
 });
 

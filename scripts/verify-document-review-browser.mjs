@@ -63,6 +63,7 @@ const service = new OutreachService({
   path: env.OUTREACH_DB_PATH,
   mailboxes: boxes,
   products: () => knowledge.list(),
+  materialKnowledge: () => knowledge,
   answerQuestion: (...args) => answerMailQuestion(knowledge, ...args),
   matchDraftPhotos({ box, mail, question, sources }) {
     const query = mail.subject + ' ' + question;
@@ -291,6 +292,7 @@ try {
   await button('保存设置').click();
   await page.getByText('设置已保存', { exact: true }).waitFor();
   await button('试运行').click();
+  await input('主题').waitFor();
   for (const [box, model, expected, expectedImage] of [
     [a, 'PD-47', '37 mm', false],
     [a, 'PD-47H', '52 mm', true],
@@ -300,7 +302,8 @@ try {
     [b, 'PD-47H', '', false],
     [b, 'WD-47H', '', false],
   ]) {
-    await input('当前邮箱').selectOption(box.id);
+    if ((await input('当前邮箱').inputValue()) !== box.id)
+      await input('当前邮箱').selectOption(box.id);
     await input('主题').fill('Specification');
     await input('客户来信').fill('How wide is ' + model + '? Please include a photo.');
     const result = page.waitForResponse(
