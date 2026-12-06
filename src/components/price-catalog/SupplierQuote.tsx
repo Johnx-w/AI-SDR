@@ -362,7 +362,9 @@ export function SupplierQuote({
   const [reviewer, setReviewer] = useState('');
   const [reason, setReason] = useState('');
   function review(change: QuoteReviewChange) {
-    return onReview(change.action === 'edit' ? change : { ...change, reason });
+    return onReview(
+      change.action === 'edit' || change.action === 'carry' ? change : { ...change, reason },
+    );
   }
   const region = regions.find((candidate) => candidate.id === selected) || regions[0];
   const path = '/' + props.product + '/document/' + props.doc;

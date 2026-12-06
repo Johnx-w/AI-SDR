@@ -366,11 +366,20 @@ export function changeSupplierQuote(library, product, doc, input) {
     });
   if (action === 'carry' || action === 'history') {
     if (action === 'history') requireReason();
+    const keys =
+      action === 'carry' && typeof input.region === 'string' && input.keys === undefined
+        ? Object.entries(revision?.changes || {})
+            .filter(
+              ([, change]) =>
+                change.regionId === input.region && !change.decision && change.kind === 'carry',
+            )
+            .map(([id]) => id)
+        : input.keys;
     for (const { id, entry, change } of revisionDecisionTargets(
       db,
       product,
       revision,
-      input.keys,
+      keys,
       action === 'carry' ? 'carry' : 'missing',
     )) {
       if (action === 'history') {
@@ -505,7 +514,18 @@ export function changeSupplierQuote(library, product, doc, input) {
       if (!row || (action === 'approve' && row.issues.length))
         throw fail(400, '报价仍有待核对的字段，请先处理后再审核');
       if (action === 'withdraw') delete state.rows[key];
-      else state.rows[key] = { fingerprint: row.fingerprint, row, reviewer, at };
+      else {
+        state.rows[key] = { fingerprint: row.fingerprint, row, reviewer, at };
+        for (const recheck of revision?.rechecks || []) {
+          if (
+            !recheck.resolved &&
+            recheck.documentId === doc.id &&
+            recheck.sheet === row.rowSheet &&
+            Number(recheck.ref.match(/\d+$/u)?.[0]) === row.number
+          )
+            recheck.resolved = { reviewer, at };
+        }
+      }
       for (const [id, change] of differences.filter(([, change]) => change.keys.includes(key)))
         record(
           id,

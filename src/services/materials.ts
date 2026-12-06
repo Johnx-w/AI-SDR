@@ -164,11 +164,13 @@ export type QuoteReviewChange =
       sourceRef?: string;
     }
   | {
-      action: 'approve' | 'withdraw' | 'carry' | 'history';
+      action: 'approve' | 'withdraw' | 'history';
       keys: string[];
       reviewer: string;
       reason?: string;
     }
+  | { action: 'carry'; reviewer: string; keys: string[]; region?: never }
+  | { action: 'carry'; reviewer: string; region: string; keys?: never }
   | {
       action: 'picture';
       key: string;
@@ -271,7 +273,7 @@ export type QuoteRevisionStatus = {
   message?: string;
   complete: boolean;
   unresolved: number;
-  canCarry: number;
+  carryRegions: { id: string; count: number }[];
   recheckCount: number;
 };
 export type QuoteRevisionRow = {

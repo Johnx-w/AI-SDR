@@ -334,6 +334,7 @@ export function refreshQuoteRevision(db, product, document, revision) {
   const byModel = Map.groupBy(rows, (row) => norm(row.model));
   const byKey = new Map(rows.map((row) => [row.key, row]));
   const byBinding = Map.groupBy(rows, bindingId);
+  const byFigure = new Map(figures.map((figure) => [figure.reviewKey, figure]));
   const old = olderRecords(db, product, revision);
   const changes = {};
   for (const entry of [...old.rows, ...old.pictures]) {
@@ -341,6 +342,14 @@ export function refreshQuoteRevision(db, product, document, revision) {
     const change = entry.row
       ? compareRow(entry.row, byModel, complete)
       : comparePicture(entry.picture, figures, byKey, byBinding, complete);
+    if (change.kind === 'carry') {
+      const target = change.keys[0];
+      const targetRows = entry.row
+        ? [byKey.get(target)]
+        : (byFigure.get(target)?.candidates || []).map((binding) => byKey.get(binding.key));
+      const regions = new Set(targetRows.map((row) => row?.regionId));
+      if (regions.size === 1) [change.regionId] = regions;
+    }
     const previous = revision.changes[id];
     const reason = change.reason || previous?.reason || entry.reason;
     changes[id] = {
@@ -359,6 +368,11 @@ export function quoteRevisionStatus(db, product) {
   const revision = loadQuoteRevision(db, product);
   if (!revision) return;
   const values = Object.values(revision.changes);
+  const carry = values.filter((change) => !change.decision && change.kind === 'carry');
+  const group = Map.groupBy(
+    carry.filter((change) => change.regionId),
+    (change) => change.regionId,
+  );
   return {
     phase: revision.phase,
     attemptType: revision.attemptType || 'replacement',
@@ -368,8 +382,8 @@ export function quoteRevisionStatus(db, product) {
       (change) =>
         !change.decision && ['changed', 'ambiguous', 'missing', 'picture'].includes(change.kind),
     ).length,
-    canCarry: values.filter((change) => !change.decision && change.kind === 'carry').length,
-    recheckCount: revision.rechecks?.length || 0,
+    carryRegions: [...group].map(([id, changes]) => ({ id, count: changes.length })),
+    recheckCount: revision.rechecks?.filter((item) => !item.resolved).length || 0,
   };
 }
 
@@ -540,7 +554,7 @@ export function revisionDecisionTargets(db, product, revision, ids, kind) {
     !revision ||
     !Array.isArray(ids) ||
     !ids.length ||
-    ids.length > 3000 ||
+    ids.length > revision.rows.length + revision.pictures.length ||
     new Set(ids).size !== ids.length ||
     ids.some((id) => revision.changes[id]?.kind !== kind || revision.changes[id]?.decision)
   )
