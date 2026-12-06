@@ -255,6 +255,12 @@ def main():
         output = parse_quote(sys.stdin.buffer.read(), ext)
         sys.stdout.buffer.write(json.dumps(output, ensure_ascii=False).encode("utf-8"))
         return
+    if len(sys.argv) == 3 and sys.argv[2] == "quote-pictures":
+        from quote_catalog import quote_pictures
+
+        output = quote_pictures(sys.stdin.buffer.read())
+        sys.stdout.buffer.write(json.dumps(output, ensure_ascii=False).encode("utf-8"))
+        return
     fmt = {
         "xlsx": InputFormat.XLSX,
         "docx": InputFormat.DOCX,

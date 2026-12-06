@@ -1,8 +1,10 @@
+import { hasSupplierQuote } from './supplier-workbooks.mjs';
+import { legacyWorkbookType } from './legacy-workbooks.mjs';
 import { createHash } from 'node:crypto';
 import { mailSite, siteAllowsProduct } from '../src/domain/mail-site.mjs';
 import { isPagedMaterial, pagedMaterialTypes } from '../src/domain/material-upload.mjs';
 import { parameterMode, linkParameter } from './model-parameters.mjs';
-import { sheetLayout } from '../src/domain/workbook-layout.mjs';
+import { fixedCatalogSha256, sheetLayout } from '../src/domain/workbook-layout.mjs';
 import { workbookType } from './product-workbooks.mjs';
 import { pdfCount } from './parameter-extraction.mjs';
 import { materialMode } from './deepseek-materials.mjs';
@@ -18,6 +20,7 @@ const collectionOrders = new Map([
 ]);
 const formats = {
   'application/pdf': 'PDF',
+  [legacyWorkbookType]: 'Excel',
   [pagedMaterialTypes.pptx]: 'PowerPoint',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Word',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'Excel',
@@ -237,16 +240,31 @@ export class MaterialLibrary {
     onPage,
     mode,
     workbookMappings,
+    supplier,
   }) {
     if (typeof key !== 'string' || !/^[\w-]{8,128}$/.test(key))
       throw fail(400, '缺少有效的上传操作编号');
     const contentType = materialType(name);
     validateFile(name, contentType, bytes);
-    if (mode === undefined && id) {
-      const current = this.get(id);
-      mode = this.k.documents.list(id).find((d) => d.id === current.documentIds?.[0])?.parseMode;
-    }
-    if (mode === quoteMode && !/\.(?:pdf|docx|xlsx|md|markdown)$/iu.test(name))
+    const priorDocument =
+      id && this.k.documents.list(id).find((d) => d.id === this.get(id).documentIds?.[0]);
+    if (mode === undefined) mode = priorDocument?.parseMode;
+    const excel = [workbookType, legacyWorkbookType].includes(contentType);
+    if (
+      supplier != null &&
+      (typeof supplier !== 'string' || supplier.length > 120 || /[\x00-\x1f\x7f]/u.test(supplier))
+    )
+      throw fail(400, '供应商名称无效');
+    supplier = excel ? (supplier ?? priorDocument?.supplier ?? '').normalize('NFKC').trim() : '';
+    if (
+      contentType === workbookType &&
+      !workbookMappings &&
+      ![parameterMode, 'asset_only', quoteMode].includes(mode) &&
+      createHash('sha256').update(bytes).digest('hex') !== fixedCatalogSha256 &&
+      hasSupplierQuote(bytes)
+    )
+      mode = quoteMode;
+    if (mode === quoteMode && !/\.(?:pdf|docx|xlsx?|md|markdown)$/iu.test(name))
       throw fail(
         400,
         '图文报价清单支持 PDF、Excel、Word 和 Markdown。图片可选择型号参数或仅作附件。',
@@ -279,13 +297,16 @@ export class MaterialLibrary {
           name,
           site,
           category,
+          ...(supplier ? [supplier] : []),
           ...(workbookMappings ? [workbookMappings] : []),
           ...(chosen && chosen !== 'rich_layout_recognition' ? [chosen] : []),
         ]),
       )
       .update(bytes)
       .digest('hex');
-    const file = { name, contentType, bytes, mode: chosen, workbookMappings };
+    const file = { name, contentType, bytes, mode: chosen, workbookMappings, supplier };
+    const suggestedQuoteMappings =
+      excel && supplier ? this.suggestedQuoteMappings(supplier, site, priorDocument) : [];
     const findRequest = this.db.prepare(
       'SELECT * FROM material_upload_requests WHERE request_key=?',
     );
@@ -305,6 +326,7 @@ export class MaterialLibrary {
         fetchImpl,
         onPage,
         mode: chosen,
+        suggestedQuoteMappings,
       });
     }
     if (prepared?.extraction.parameters?.length === 0)
@@ -319,13 +341,14 @@ export class MaterialLibrary {
         const digest = createHash('sha256').update(bytes).digest('hex');
         const matches = this.db
           .prepare(
-            "SELECT id,product_id,json_extract(metadata,'$.parseMode') parseMode,json_extract(extraction,'$.model') model,json_extract(metadata,'$.workbookMappings') mappings FROM product_documents WHERE json_extract(metadata,'$.sha256')=? AND json_extract(metadata,'$.contentType')=? AND json_type(metadata,'$.referencePages') IS NULL ORDER BY rowid",
+            "SELECT id,product_id,json_extract(metadata,'$.parseMode') parseMode,json_extract(metadata,'$.supplier') supplier,json_extract(extraction,'$.model') model,json_extract(metadata,'$.workbookMappings') mappings FROM product_documents WHERE json_extract(metadata,'$.sha256')=? AND json_extract(metadata,'$.contentType')=? AND json_type(metadata,'$.referencePages') IS NULL ORDER BY rowid",
           )
           .all(digest, contentType);
         for (const d of matches) {
           const p = this.get(d.product_id),
             sites = scoped(p, this.sites);
           if (
+            (d.supplier ?? '') !== supplier ||
             (chosen === 'asset_only') !== (d.parseMode === 'asset_only') ||
             (d.mappings ?? null) !== (workbookMappings ? JSON.stringify(workbookMappings) : null) ||
             ((chosen === parameterMode) !== (d.parseMode === parameterMode) &&
@@ -356,6 +379,7 @@ export class MaterialLibrary {
           });
       const document = this.k.documents.store(product.id, file);
       if (
+        (document.supplier ?? '') !== supplier ||
         (document.parseMode === 'asset_only') !== (chosen === 'asset_only') ||
         JSON.stringify(document.workbookMappings) !== JSON.stringify(workbookMappings) ||
         (document.parseMode === parameterMode) !== (chosen === parameterMode) ||
@@ -424,11 +448,33 @@ export class MaterialLibrary {
             this.k.documents.list(record.id).find((d) => d.id === record.documentId)?.parseMode ??
             chosen,
           onPage,
+          suggestedQuoteMappings,
         });
     } catch (e) {
       warning = e.message;
     }
     return { ...result, warning };
+  }
+  suggestedQuoteMappings(supplier, site, prior) {
+    if (prior?.supplier?.toLowerCase() === supplier.toLowerCase() && prior.extraction?.quoteRegions)
+      return prior.extraction.quoteRegions.filter((region) => region.status === 'confirmed');
+    const query = this.db.prepare(
+      "SELECT p.data, d.extraction FROM product_documents d JOIN product_knowledge p ON d.product_id=p.id WHERE lower(json_extract(d.metadata,'$.supplier'))=lower(?) AND json_type(d.extraction,'$.quoteRegions') IS NOT NULL AND json_extract(p.data,'$.documentIds[0]')=d.id AND json_extract(p.data,'$.status')!='archived' ORDER BY d.rowid DESC LIMIT 30",
+    );
+    for (const row of query.iterate(supplier)) {
+      const product = JSON.parse(row.data);
+      if (
+        site
+          ? !scoped(product, this.sites).includes(site)
+          : product.sourceUrl || product.brands?.length
+      )
+        continue;
+      const regions = JSON.parse(row.extraction).quoteRegions.filter(
+        (region) => region.status === 'confirmed',
+      );
+      if (regions.length) return regions;
+    }
+    return [];
   }
   async attachEvidence(id, { name, bytes, version }) {
     if (materialType(name) !== 'application/pdf') throw fail(400, '请上传来源 PDF');

@@ -14,6 +14,8 @@ import { parameterMode, mentionsModel } from './model-parameters.mjs';
 import { materialType, types, validateFile, extractText } from './material-formats.mjs';
 import { platformJson, providerBaseUrl } from './acquisition-config.mjs';
 import { parseWorkbook, workbookType } from './product-workbooks.mjs';
+import { convertLegacyWorkbook, legacyWorkbookType } from './legacy-workbooks.mjs';
+import { hasSupplierQuote, readSupplierQuote } from './supplier-workbooks.mjs';
 import { quoteMode, readQuoteCatalog } from './quote-catalog.mjs';
 
 // The product JSON endpoint accepts Base64; the material library uploads original bytes.
@@ -148,7 +150,27 @@ async function documentExtraction(file, options) {
   return result;
 }
 async function readDocument(file, options) {
-  if (options.material && options.mode === quoteMode) return readQuoteCatalog(file);
+  if (file.contentType === legacyWorkbookType) {
+    const bytes = await convertLegacyWorkbook(file.bytes, options.env);
+    const converted = {
+      ...file,
+      name: file.name.replace(/\.xls$/iu, '.xlsx'),
+      contentType: workbookType,
+      bytes,
+    };
+    const mode =
+      options.material &&
+      !file.workbookMappings &&
+      options.mode !== parameterMode &&
+      hasSupplierQuote(bytes)
+        ? quoteMode
+        : options.mode;
+    return { ...(await readDocument(converted, { ...options, mode })), convertedWorkbook: bytes };
+  }
+  if (options.material && options.mode === quoteMode)
+    return file.contentType === workbookType
+      ? readSupplierQuote(file.bytes, { suggested: options.suggestedQuoteMappings })
+      : readQuoteCatalog(file);
   if (
     options.material &&
     file.contentType === types.md &&
@@ -210,6 +232,9 @@ export class ProductDocuments {
       document_id TEXT NOT NULL, sheet TEXT NOT NULL, row_number INTEGER NOT NULL, label TEXT NOT NULL,
       data TEXT NOT NULL, PRIMARY KEY(document_id,sheet,row_number)
     ) WITHOUT ROWID;`);
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS product_converted_workbooks (document_id TEXT PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID',
+    );
     this.photos = new WorkbookPhotos(db);
   }
   draftPhotos(
@@ -286,6 +311,20 @@ export class ProductDocuments {
       extraction: row.extraction ? JSON.parse(row.extraction) : null,
     };
   }
+  workbookBytes(productId, id) {
+    const row = this.db
+      .prepare(
+        'SELECT metadata, c.bytes AS converted, CASE WHEN c.document_id IS NULL THEN d.content END AS original FROM product_documents d LEFT JOIN product_converted_workbooks c ON c.document_id=d.id WHERE d.id=? AND d.product_id=?',
+      )
+      .get(id, productId);
+    if (!row) throw fail(404, '产品原文件不存在');
+    const { contentType } = JSON.parse(row.metadata);
+    if (contentType === legacyWorkbookType && !row.converted)
+      throw fail(422, '无法转换旧版 Excel。请在 Excel 中另存为 .xlsx 后重新上传。');
+    if (![workbookType, legacyWorkbookType].includes(contentType))
+      throw fail(400, '请选择 Excel 原件。');
+    return Buffer.from(row.converted || row.original);
+  }
   upload(productId, value) {
     if (!this.db.prepare('SELECT id FROM product_knowledge WHERE id=?').get(productId))
       throw fail(404, '请先保存产品资料，再上传文件');
@@ -310,6 +349,7 @@ export class ProductDocuments {
       productId,
       name: file.name,
       ...(file.mode ? { parseMode: file.mode } : {}),
+      ...(file.supplier ? { supplier: file.supplier } : {}),
       ...(file.workbookMappings ? { workbookMappings: file.workbookMappings } : {}),
       contentType: file.contentType,
       ...(file.referencePages ? { referencePages: file.referencePages } : {}),
@@ -337,12 +377,25 @@ export class ProductDocuments {
     if (options.mode === 'asset_only') return documentExtraction(file, options);
     return this.runExtraction(file, () => documentExtraction(file, options));
   }
-  saveExtraction(id, { extraction, rows, photos, figures }, replace = false) {
+  saveExtraction(
+    id,
+    { extraction, rows, photos, figures, convertedWorkbook, photoOwners },
+    replace = false,
+    region,
+  ) {
     // Also used inside the transaction that switches the active version.
     this.db.exec('SAVEPOINT material_extraction');
     try {
-      if (replace && rows)
-        this.db.prepare('DELETE FROM product_workbook_rows WHERE document_id=?').run(id);
+      if (convertedWorkbook)
+        this.db
+          .prepare('INSERT OR REPLACE INTO product_converted_workbooks VALUES (?,?)')
+          .run(id, convertedWorkbook);
+      if (replace && rows) {
+        const from = 'DELETE FROM product_workbook_rows WHERE document_id=?';
+        if (region)
+          this.db.prepare(from + " AND json_extract(data,'$[0].quote.regionId')=?").run(id, region);
+        else this.db.prepare(from).run(id);
+      }
       if (photos) {
         const existing = this.db.prepare(
           'SELECT id,active,origin,sha FROM workbook_image_assets WHERE document_id=? AND sheet=? AND item=? AND slot=? ORDER BY rowid DESC LIMIT 1',
@@ -372,9 +425,14 @@ export class ProductDocuments {
         if (replace)
           this.db
             .prepare(
-              "UPDATE workbook_image_assets SET active=0 WHERE document_id=? AND active=1 AND origin LIKE '原件 · %' AND id NOT IN(SELECT value FROM json_each(?))",
+              "UPDATE workbook_image_assets SET active=0 WHERE document_id=? AND active=1 AND origin LIKE '原件 · %' AND id NOT IN(SELECT value FROM json_each(?)) AND (? IS NULL OR json_array(sheet,item) IN(SELECT value FROM json_each(?)))",
             )
-            .run(id, JSON.stringify([...retained]));
+            .run(
+              id,
+              JSON.stringify([...retained]),
+              photoOwners?.length ?? null,
+              JSON.stringify(photoOwners || []),
+            );
       }
       if (rows) {
         const insert = this.db.prepare(
@@ -415,7 +473,15 @@ export class ProductDocuments {
   async extract(
     productId,
     id,
-    { env, fetchImpl = fetch, material = false, onPage, mode, reparse = false },
+    {
+      env,
+      fetchImpl = fetch,
+      material = false,
+      onPage,
+      mode,
+      reparse = false,
+      suggestedQuoteMappings,
+    },
   ) {
     const file = this.get(productId, id);
     if (file.referencePages) throw fail(400, '这是用于核对的来源 PDF，可独立导入以提取参数');
@@ -437,7 +503,7 @@ export class ProductDocuments {
     const paged =
       material &&
       (structured ||
-        [workbookType, types.md, types.txt].includes(file.contentType) ||
+        [workbookType, legacyWorkbookType, types.md, types.txt].includes(file.contentType) ||
         isPagedMaterial(file.contentType) ||
         file.parseMode === 'rich_layout_recognition');
     const chosen = structured
@@ -450,7 +516,9 @@ export class ProductDocuments {
       throw fail(409, '该原件正在使用另一种方式解析，请稍后重试。');
     const visual = file.contentType === types.pdf || file.contentType.startsWith('image/');
     if (
-      (!reparse || (chosen === quoteMode && file.extraction?.sheets)) &&
+      (!reparse ||
+        file.extraction?.quoteRegions ||
+        (chosen === quoteMode && file.extraction?.sheets)) &&
       file.extraction &&
       file.extraction.model !== 'failed' &&
       !(
@@ -472,6 +540,7 @@ export class ProductDocuments {
             fetchImpl,
             onPage,
             mode: chosen,
+            suggestedQuoteMappings,
           });
           if (reparse) {
             const row = this.db

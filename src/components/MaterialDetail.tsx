@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { MaterialParseMode, modeLabel } from './MaterialParseMode';
+import { fixedCatalogSha256 } from '../domain/workbook-layout.mjs';
 import { isPagedMaterial } from '../domain/material-upload.mjs';
 import { MaterialOriginal } from './MaterialOriginal';
 import { MaterialPassages } from './MaterialPassages';
@@ -22,6 +23,7 @@ import { lazy, Suspense } from 'react';
 import { WorkbookPhotos } from './WorkbookPhotos';
 import { KnowledgeSheet } from './KnowledgeSheet';
 import { WorkbookPreview } from './WorkbookPreview';
+import { SupplierQuote } from './price-catalog/SupplierQuote';
 import { UploadedQuote } from './price-catalog/UploadedQuote';
 import {
   type ParseMode,
@@ -114,7 +116,8 @@ export function MaterialDocument({
   const [sheetName, setSheetName] = useState('');
   const sheets = doc?.extraction?.sheets || [];
   const activeSheet = sheets.find((s) => s.name === sheetName) || sheets[0];
-  const automatic = !!activeSheet?.kind;
+  const quoteRegions = doc?.extraction?.quoteRegions;
+  const automatic = !!activeSheet?.kind && (!quoteRegions?.length || workbookView === 'fields');
   const selectedSheets = automatic ? [activeSheet] : sheets;
   const showQuote = activeSheet?.kind === 'quote' || doc?.parseMode === 'quote_catalog';
   const knowledge = activeSheet?.kind === 'knowledge';
@@ -126,7 +129,7 @@ export function MaterialDocument({
     !doc?.referencePages &&
     (structured ||
       quote ||
-      doc?.contentType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+      /\.xlsx?$/iu.test(doc?.name || '') ||
       doc?.contentType === 'text/markdown' ||
       doc?.contentType === 'text/plain' ||
       isPagedMaterial(doc?.contentType) ||
@@ -566,8 +569,7 @@ export function MaterialDocument({
                     ) : doc.extraction?.model === 'manual' &&
                       !facts.some((f) => f.documentId === doc.id) ? (
                       <MaterialOriginal doc={doc} url={original} page={1} />
-                    ) : doc.sha256 ===
-                      '3e487b6ab273320260798410732d49749898c04b696b0f733ad932a2c4a8eac4' ? (
+                    ) : doc.sha256 === fixedCatalogSha256 ? (
                       <Suspense fallback={<p>正在读取价格清单…</p>}>
                         <PriceCatalog
                           key={doc.id + revision}
@@ -643,6 +645,26 @@ export function MaterialDocument({
                             figures={doc.extraction.figures?.filter((figure) => figure.reviewKey)}
                             writable={!!writable && p.documentIds?.[0] === doc.id}
                           />
+                        ) : quoteRegions?.length && workbookView !== 'fields' ? (
+                          <SupplierQuote
+                            key={doc.id + revision}
+                            product={id}
+                            doc={doc.id}
+                            file={doc.name}
+                            supplier={doc.supplier}
+                            version={p.version}
+                            regions={quoteRegions}
+                            sheets={sheets}
+                            terms={doc.extraction.terms || []}
+                            figures={doc.extraction.figures || []}
+                            edits={edits}
+                            writable={!!writable && p.documentIds?.[0] === doc.id}
+                            onSave={savePrice}
+                            onConfirm={(action) => perform(action, '区域映射已确认')}
+                            pdf={false}
+                            workbook
+                            onPage={viewOriginal}
+                          />
                         ) : showQuote && workbookView !== 'fields' ? (
                           <UploadedQuote
                             key={doc.id + '!' + activeSheet.name}
@@ -655,7 +677,7 @@ export function MaterialDocument({
                             writable={!!writable && p.documentIds?.[0] === doc.id}
                             onSave={savePrice}
                             pdf={doc.contentType === 'application/pdf'}
-                            workbook={/\.xlsx$/iu.test(doc.name)}
+                            workbook={/\.xlsx?$/iu.test(doc.name)}
                             onPage={viewOriginal}
                           />
                         ) : (

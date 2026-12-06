@@ -11,9 +11,9 @@ export async function readQuoteCatalog(file) {
     .slice(1)
     .toLowerCase()
     .replace(/^markdown$/, 'md');
-  if (!['pdf', 'docx', 'xlsx', 'md'].includes(kind))
+  if (!['pdf', 'docx', 'md'].includes(kind))
     throw fail(400, '报价清单支持 PDF、Excel、Word 和 Markdown。');
-  if (['docx', 'xlsx'].includes(kind)) checkOfficeArchive(file.bytes);
+  if (kind === 'docx') checkOfficeArchive(file.bytes);
   const data = await convertDocument(file.bytes, kind, { quote: true });
   if (data.error) throw fail(422, data.error);
   const sheets = new Map(),
