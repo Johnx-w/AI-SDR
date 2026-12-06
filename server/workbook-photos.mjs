@@ -1,3 +1,4 @@
+import { reviewedImageSheet } from './document-review.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { mentionsModel } from './model-parameters.mjs';
@@ -82,6 +83,14 @@ export class WorkbookPhotos {
       const p = this.db.prepare('SELECT data FROM product_knowledge WHERE id=?').get(product);
       const current = JSON.parse(p.data);
       if (current.status === 'archived' || current.documentIds?.[0] !== doc) throw conflict();
+      if (
+        this.db
+          .prepare(
+            "SELECT json_type(extraction,'$.review') present FROM product_documents WHERE id=?",
+          )
+          .get(doc)?.present
+      )
+        throw fail(400, '请在解析详情中审核文档配图');
     }
   }
   forItem(product, doc, sheet, item, row) {
@@ -334,7 +343,8 @@ export class WorkbookPhotos {
     GROUP BY r.document_id,r.sheet,r.label`,
       )
       .all(JSON.stringify(documents), JSON.stringify(terms));
-    if (!rows.length) return [];
+    const reviewed = this.reviewedOptions(documents, query);
+    if (!rows.length) return reviewed;
     const sheets = this.db
       .prepare(
         `SELECT r.document_id id,r.sheet,json_extract(r.data,'$[1].field') field,json_extract(r.data,'$[1].value') category
@@ -381,16 +391,64 @@ export class WorkbookPhotos {
         });
       }
     }
-    return result;
+    const all = [...result, ...reviewed];
+    for (const group of Map.groupBy(
+      all.filter((p) => p.photos.length),
+      (p) => p.item.toLowerCase(),
+    ).values())
+      if (group.length > 1 && group.some((p) => p.sheet === reviewedImageSheet))
+        group.forEach((p) => {
+          p.ambiguous = true;
+        });
+    return all;
+  }
+  reviewedOptions(documents, query) {
+    const rows = this.db
+      .prepare(
+        `SELECT a.id,a.document_id AS documentId,a.sheet,a.item,a.origin,d.product_id AS productId,
+        json_extract(r.value,'$.conditions') AS conditions
+      FROM product_documents d
+      JOIN product_knowledge p ON p.id=d.product_id
+      JOIN product_parameter_sets s ON s.id=json_extract(p.data,'$.parameterSet') AND s.document_id=d.id
+      JOIN json_each(s.data) r
+      JOIN workbook_image_assets a ON a.id=json_extract(r.value,'$.assetId') AND a.document_id=d.id
+      WHERE d.id IN (SELECT value FROM json_each(?)) AND a.sheet=? AND a.active=1
+        AND json_extract(p.data,'$.status')='approved'`,
+      )
+      .all(JSON.stringify(documents), reviewedImageSheet);
+    const eligible = rows.filter(
+      (r) => mentionsModel(query, r.item) && (!r.conditions || mentionsModel(query, r.conditions)),
+    );
+    return eligible.map((r) => ({
+      documentId: r.documentId,
+      sheet: r.sheet,
+      item: r.item,
+      ambiguous: eligible.some(
+        (other) => other.id !== r.id && other.item.toLowerCase() === r.item.toLowerCase(),
+      ),
+      photos: [{ ...r, slot: '主图' }],
+    }));
+  }
+  reviewedImageCurrent(document, asset) {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM product_documents d
+      JOIN product_knowledge p ON p.id=d.product_id
+      JOIN product_parameter_sets s ON s.id=json_extract(p.data,'$.parameterSet') AND s.document_id=d.id
+      JOIN json_each(s.data) r
+      WHERE d.id=? AND json_extract(r.value,'$.assetId')=? AND json_extract(p.data,'$.status')='approved'`,
+      )
+      .get(document, asset);
   }
   attachment(id) {
     const r = this.db
-      .prepare('SELECT item,slot,jpeg FROM workbook_image_assets WHERE id=? AND active=1')
+      .prepare('SELECT item,slot,sheet,jpeg FROM workbook_image_assets WHERE id=? AND active=1')
       .get(id);
     if (!r) throw conflict();
     return {
       id,
-      name: r.item + (r.slot === '主图' ? '' : '-' + r.slot) + '.jpg',
+      name:
+        r.item + (r.slot === '主图' || r.sheet === reviewedImageSheet ? '' : '-' + r.slot) + '.jpg',
       contentType: 'image/jpeg',
       size: r.jpeg.byteLength,
       contentBase64: Buffer.from(r.jpeg).toString('base64'),
@@ -438,7 +496,9 @@ export class WorkbookPhotos {
           (r) =>
             r.active &&
             documents.includes(r.document_id) &&
-            this.modelUnchanged(r.document_id, r.sheet, r.item) &&
+            (r.sheet === reviewedImageSheet
+              ? this.reviewedImageCurrent(r.document_id, a.id)
+              : this.modelUnchanged(r.document_id, r.sheet, r.item)) &&
             digest(Buffer.from(a.contentBase64, 'base64')) === r.sha,
         )
       )

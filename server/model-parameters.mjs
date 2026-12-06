@@ -71,7 +71,7 @@ export function workbookParameters(rows) {
 export function prepareParameters(items) {
   const grouped = new Map();
   for (const p of items) {
-    if (!clean(p.item) || !clean(p.field) || !clean(p.value))
+    if ((!clean(p.item) && !p.evidence?.length) || !clean(p.field) || !clean(p.value))
       throw fail('每个参数须包含型号、参数名和原值');
     if (dimensions.test(p.field) && /\d/u.test(p.value) && !unit.test(p.value))
       p.issue = '请在原值中补齐计量单位';

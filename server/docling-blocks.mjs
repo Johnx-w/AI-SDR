@@ -22,38 +22,58 @@ export async function officeBlocks(file) {
   const { blocks } = await convertDocument(file.bytes, markdown ? 'md' : word ? 'docx' : 'pptx');
   const results = [],
     counts = new Map();
-  for (const b of blocks) {
-    const locator = markdown ? 'Markdown 正文' : word ? 'Word 正文' : '幻灯片 ' + b.page;
-    const kind = b.picture ? '插图' : b.rows ? '表' : '段';
-    const key = locator + kind;
+  function addPicture(b, locator, tableRef) {
+    const key = locator + '插图';
     const n = (counts.get(key) ?? 0) + 1;
     counts.set(key, n);
+    const item = tableProduct(b.headers, b.row);
+    const context = b.row.length
+      ? b.row.join(' · ')
+      : [
+          b.caption,
+          ...results
+            .filter((r) => r.page === b.page && !r.picture && !word && !markdown)
+            .map((r) => r.text),
+        ]
+          .filter(Boolean)
+          .join('\n');
+    results.push({
+      ...b,
+      item,
+      text: context.slice(0, 1800),
+      ref: locator + ' · 插图 ' + n,
+      tableRef,
+    });
+  }
+  for (const b of blocks) {
+    const locator = markdown ? 'Markdown 正文' : word ? 'Word 正文' : '幻灯片 ' + b.page;
     if (b.picture) {
-      const item = tableProduct(b.headers, b.row);
-      const context = b.row.length
-        ? b.row.join(' · ')
-        : [
-            b.caption,
-            ...results
-              .filter((r) => r.page === b.page && !r.picture && !word && !markdown)
-              .map((r) => r.text),
-          ]
-            .filter(Boolean)
-            .join('\n');
-      results.push({ ...b, item, text: context.slice(0, 1800), ref: locator + ' · 插图 ' + n });
-    } else if (b.rows) {
+      addPicture(b, locator);
+      continue;
+    }
+    const key = locator + (b.rows ? '表' : '段');
+    const n = (counts.get(key) ?? 0) + 1;
+    counts.set(key, n);
+    if (b.rows) {
       const [headers, ...rows] = b.rows;
       if (!headers) continue;
       const model = headers.findIndex(hasModelHeader);
       if (!rows.length)
         results.push({ page: b.page, ref: locator + ' · 表 ' + n, text: headers.join(' | ') });
+      const tableRef = locator + ' · 表 ' + n;
+      for (const pic of b.embedded ?? [])
+        if (pic.tableRow === 1) addPicture(pic, locator, tableRef);
       for (const [index, row] of rows.entries()) {
-        const ref = locator + ' · 表 ' + n + ' 第 ' + (index + 2) + ' 行';
+        const ref = tableRef + ' 第 ' + (index + 2) + ' 行';
         const text = headers.join(' | ') + '\n' + row.join(' | ');
         const item = tableProduct(headers, row);
         const block = {
           page: b.page,
           ref,
+          tableRef,
+          tableRow: index + 2,
+          headers,
+          row,
           text,
           productFields: item
             ? row.flatMap((value, col) =>
@@ -77,6 +97,8 @@ export async function officeBlocks(file) {
           }));
         }
         results.push(block);
+        for (const pic of b.embedded ?? [])
+          if (pic.tableRow === index + 2) addPicture(pic, locator, tableRef);
       }
     } else {
       results.push({ ...b, ref: locator + ' · 第 ' + n + ' 段' });

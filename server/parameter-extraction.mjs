@@ -1,7 +1,8 @@
 import { PDFiumLibrary } from '@hyzyla/pdfium';
 import sharp from 'sharp';
 import { parseWorkbook, workbookType } from './product-workbooks.mjs';
-import { officeBlocks } from './docling-blocks.mjs';
+import { convertDocument } from './docling.mjs';
+import { officeBlocks, tableProduct } from './docling-blocks.mjs';
 import { types } from './material-formats.mjs';
 import { officialKey, request, uploadBody } from './deepseek-materials.mjs';
 import {
@@ -9,7 +10,10 @@ import {
   prepareParameters,
   workbookParameters,
   hasModelHeader,
+  mentionsModel,
+  tableParameters,
 } from './model-parameters.mjs';
+import { reviewImage } from './document-review.mjs';
 import { splitMaterialText } from './material-chunks.mjs';
 
 const fail = (message) => Object.assign(new Error(message), { status: 422 });
@@ -62,6 +66,10 @@ export async function regionImage(file, page, box, ref) {
     bytes = Buffer.from(block.image ?? '', 'base64');
   } else if (file.contentType.startsWith('image/')) bytes = file.bytes;
   else throw fail('该文件没有原图区域');
+  return cropImage(bytes, box);
+}
+
+async function cropImage(bytes, box) {
   const source = sharp(bytes, { limitInputPixels: 64 * 1024 * 1024 }).rotate();
   const normalized = await source.png().toBuffer({ resolveWithObject: true });
   const { width, height } = normalized.info;
@@ -83,27 +91,60 @@ export async function extractParameters(file, { env = {}, fetchImpl = fetch, onP
     items = [],
     warnings = [],
     pageCount = 1;
-  async function recognize(blocks, image) {
-    if (image) {
-      const layout = await request(fetchImpl, officialKey(env), '/v1/tools/ocr', {
-        method: 'POST',
-        body: uploadBody(
-          { bytes: image, contentType: 'image/png', name: 'page.png' },
-          'rich_layout_recognition',
-        ),
-      });
-      if (layout?.pages?.length !== 1 || typeof layout.pages[0].text !== 'string')
-        throw fail('图像版面识别未返回完整页面');
-      const page = layout.pages[0];
-      if (page.finish_reason !== 'stop')
-        warnings.push(blocks[0].ref + ' · OCR 结果不完整，请对照原图');
-      blocks = [{ ...blocks[0], text: [blocks[0].text, page.text].filter(Boolean).join('\n') }];
+  const format =
+    file.contentType === types.docx ? 'docx' : file.contentType === types.pdf ? 'pdf' : '';
+  const review = format && { format, images: [], blocks: [] };
+  const reviewImages = [];
+  let pictureBytes = 0;
+  async function attempt(ref, read) {
+    try {
+      return await read();
+    } catch (e) {
+      if (!review) throw e;
+      warnings.push(ref + ' · ' + e.message);
     }
+  }
+  async function addReviewImage(bytes, evidence, item) {
+    const picture = await reviewImage(bytes, evidence, item);
+    if (reviewImages.some((p) => p.key === picture.key)) return picture.key;
+    if (reviewImages.length >= 1000 || pictureBytes + picture.jpeg.length > 64 * 1024 * 1024)
+      throw fail('图片超过单份资料容量，请分册上传');
+    pictureBytes += picture.jpeg.length;
+    reviewImages.push(picture);
+    const { jpeg, sha, ...candidate } = picture;
+    review.images.push(candidate);
+    return picture.key;
+  }
+  async function ocrBlock(block, image) {
+    const layout = await request(fetchImpl, officialKey(env), '/v1/tools/ocr', {
+      method: 'POST',
+      body: uploadBody(
+        { bytes: image, contentType: 'image/png', name: 'page.png' },
+        'rich_layout_recognition',
+      ),
+    });
+    if (layout?.pages?.length !== 1 || typeof layout.pages[0].text !== 'string')
+      throw fail('图像版面识别未返回完整页面');
+    const page = layout.pages[0];
+    if (page.finish_reason !== 'stop') warnings.push(block.ref + ' · OCR 结果不完整，请对照原图');
+    return [block.text, page.text].filter(Boolean).join('\n');
+  }
+  async function recognize(blocks, image, readPictures = false) {
+    if (image && !blocks[0].ocrReady)
+      blocks = [{ ...blocks[0], text: await ocrBlock(blocks[0], image) }];
     const original = blocks.map((b, i) => ({ id: i, text: b.text, location: b.ref }));
     const content = [
       {
         type: 'text',
-        text: JSON.stringify(original) + '\n每条结果另含整数 block，指向对应输入 id。',
+        text:
+          JSON.stringify(original) +
+          '\n每条结果另含整数 block，指向对应输入 id。' +
+          (review
+            ? '可用 evidence:[{block,quote}] 标注有助于核对的其他输入 id 和逐字引文。没有明确型号但有原值的候选保留 item 空字符串。'
+            : '') +
+          (readPictures
+            ? '图片对应 id 0。仅识别 id 0 的参数；其他 id 只供引用佐证。另返回 pictures:[{item,box}]，框选真实产品配图；不清楚型号则 item 为空。不要框整页。'
+            : ''),
       },
     ];
     if (image)
@@ -139,25 +180,50 @@ export async function extractParameters(file, { env = {}, fetchImpl = fetch, onP
       const block = Number.isInteger(blockIndex) ? blocks[blockIndex] : null;
       if (
         !block ||
+        (readPictures && blockIndex !== 0) ||
         (v.conditions != null && typeof v.conditions !== 'string') ||
-        !['item', 'field', 'value', 'quote'].every(
+        typeof v.item !== 'string' ||
+        v.item.length > 160 ||
+        (!review && !v.item.trim()) ||
+        !['field', 'value', 'quote'].every(
           (k) => typeof v[k] === 'string' && v[k].trim() && v[k].length <= 2000,
         )
       ) {
         warnings.push(blocks[0].ref + ' · 缺少型号、原值或引文');
         continue;
       }
+      const imageBox = image && blockIndex === 0 && validBox(v.box) ? v.box : undefined;
       const inText = (s) => block.text?.toLowerCase().includes(s.trim().toLowerCase());
       const issue =
-        v.uncertain !== false
-          ? '原文标注待核对'
-          : image
-            ? validBox(v.box)
-              ? ''
-              : '请核对原图位置'
-            : ![v.quote, v.item, v.value, v.conditions || ''].every(inText)
-              ? '请核对原句与参数归属'
-              : '';
+        review && !v.item.trim()
+          ? '型号未归属'
+          : v.uncertain !== false
+            ? '原文标注待核对'
+            : image
+              ? validBox(v.box)
+                ? ''
+                : '请核对原图位置'
+              : ![v.quote, v.item, v.value, v.conditions || ''].every(inText)
+                ? '请核对原句与参数归属'
+                : '';
+      const evidence = review && [
+        sourceEvidence(block, v.quote, imageBox),
+        ...(Array.isArray(v.evidence)
+          ? v.evidence.slice(0, 8).flatMap((proof) => {
+              const extra = proof && Number.isInteger(proof.block) && blocks[proof.block];
+              const quote = proof?.quote;
+              if (
+                !extra ||
+                typeof quote !== 'string' ||
+                !quote.trim() ||
+                quote.length > 2000 ||
+                !containsQuote(extra.text, quote)
+              )
+                return [];
+              return [sourceEvidence(extra, quote)];
+            })
+          : []),
+      ];
       items.push({
         item: v.item.trim(),
         field: v.field.trim(),
@@ -167,9 +233,27 @@ export async function extractParameters(file, { env = {}, fetchImpl = fetch, onP
         issue,
         page: block.page,
         ref: block.ref,
-        ...(image && validBox(v.box) ? { box: v.box } : {}),
+        ...(imageBox ? { box: imageBox } : {}),
+        ...(evidence
+          ? {
+              evidence: [...new Map(evidence.map((e) => [JSON.stringify(e), e])).values()].sort(
+                (a, b) => a.page - b.page,
+              ),
+            }
+          : {}),
       });
     }
+    if (readPictures && Array.isArray(value.pictures))
+      for (const picture of value.pictures.slice(0, 150)) {
+        const box = picture?.box;
+        if (!validBox(box) || (box[2] - box[0]) * (box[3] - box[1]) > 800000) continue;
+        const item = cleanText(picture.item);
+        const owner = item.length <= 160 && mentionsModel(blocks[0].text, item) ? item : '';
+        const evidence = [{ page: blocks[0].page, ref: blocks[0].ref, box }];
+        await attempt(blocks[0].ref, async () =>
+          addReviewImage(await cropImage(image, box), evidence, owner),
+        );
+      }
   }
   async function recognizeText(blocks) {
     let batch = [],
@@ -177,14 +261,14 @@ export async function extractParameters(file, { env = {}, fetchImpl = fetch, onP
     for (const block of blocks)
       for (const text of splitMaterialText(block.text, 10000)) {
         if (batch.length && length + text.length > 12000) {
-          await recognize(batch);
+          await attempt(batch[0].ref, () => recognize(batch));
           batch = [];
           length = 0;
         }
         batch.push({ ...block, text });
         length += text.length;
       }
-    if (batch.length) await recognize(batch);
+    if (batch.length) await attempt(batch[0].ref, () => recognize(batch));
   }
   if (file.contentType === workbookType) {
     const book = await parseWorkbook(file.bytes, { material: true, env, fetchImpl });
@@ -207,20 +291,64 @@ export async function extractParameters(file, { env = {}, fetchImpl = fetch, onP
       extraction: { ...book.extraction, parameters: prepareParameters(items), mode: parameterMode },
     };
   } else if (file.contentType === types.pdf) {
+    const native = await attempt(
+      'PDF 原文',
+      async () => (await convertDocument(file.bytes, 'pdf')).pages,
+    );
     await withPdf(file.bytes, async (doc) => {
       pageCount = doc.getPageCount();
+      const blocks = [];
       for (let i = 0; i < pageCount; i++) {
-        const p = doc.getPage(i);
+        const page = i + 1,
+          p = doc.getPage(i),
+          ref = '第 ' + page + ' 页';
         try {
-          onPage?.(i + 1, pageCount);
-          const text = p.getText().trim(),
-            block = { page: i + 1, ref: '第 ' + (i + 1) + ' 页', text };
-          if (
+          onPage?.(page, pageCount);
+          const layout = native?.[page];
+          const text = p.getText().trim();
+          const scan =
             !text ||
-            Array.from(p.objects()).some((o) => ['image', 'form', 'path'].includes(o.type))
-          )
-            await recognize([block], await pdfPageImage(p));
-          else await recognizeText([block]);
+            !!layout?.scannedImage ||
+            (!layout && p.objects().some((o) => o.type === 'image'));
+          const block = { page, ref, text, lines: layout?.lines, scan, ocrReady: false };
+          blocks.push(block);
+          if (scan) {
+            const read = await attempt(ref, async () => ocrBlock(block, await pdfPageImage(p)));
+            if (read !== undefined) {
+              block.text = read;
+              block.ocrReady = true;
+            }
+          }
+          if (layout) {
+            readPdfTables(layout.tables, block, items);
+            if (layout.regions.length) {
+              const pixels = await pdfPageImage(p);
+              for (const [index, box] of layout.regions.slice(0, 150).entries()) {
+                if (!validBox(box)) continue;
+                const cell = layout.cells?.[index];
+                const item = cell && tableProduct(cell.headers, cell.row);
+                await attempt(ref, async () =>
+                  addReviewImage(await cropImage(pixels, box), [{ page, ref, box }], item),
+                );
+              }
+            }
+          }
+        } finally {
+          p.close();
+        }
+      }
+      await recognizeText(blocks.filter((b) => !b.scan && b.text));
+      for (const b of blocks.filter((b) => b.scan && b.ocrReady)) {
+        const p = doc.getPage(b.page - 1);
+        try {
+          const neighbors = blocks.filter(
+            (other) => other !== b && Math.abs(other.page - b.page) <= 2 && other.text,
+          );
+          const context = [
+            b,
+            ...neighbors.map((other) => ({ ...other, text: other.text.slice(0, 2400) })),
+          ];
+          await attempt(b.ref, async () => recognize(context, await pdfPageImage(p), true));
         } finally {
           p.close();
         }
@@ -236,8 +364,48 @@ export async function extractParameters(file, { env = {}, fetchImpl = fetch, onP
   } else if (file.contentType === types.docx || file.contentType === types.pptx) {
     const blocks = await officeBlocks(file);
     pageCount = blocks.reduce((n, b) => Math.max(n, b.page), 1);
-    for (const b of blocks) if (b.records) items.push(...b.records);
-    await recognizeText(blocks.filter((b) => b.text && !b.records));
+    for (const b of blocks)
+      if (b.records)
+        items.push(
+          ...b.records.map((p) =>
+            review ? { ...p, evidence: [{ ref: p.ref, page: b.page }] } : p,
+          ),
+        );
+    await attempt('Word 正文', () =>
+      recognizeText(blocks.filter((b) => b.text && !b.records && !b.picture)),
+    );
+    if (review)
+      for (const b of blocks) {
+        if (b.picture) {
+          const imageKey = await attempt(b.ref, () =>
+            addReviewImage(
+              Buffer.from(b.image ?? '', 'base64'),
+              [{ ref: b.ref, page: b.page }],
+              b.item,
+            ),
+          );
+          review.blocks.push({
+            ref: b.ref,
+            imageKey,
+            kind: 'image',
+            caption: b.sourceCaption,
+            tableRef: b.tableRef,
+            tableRow: b.tableRow,
+            tableColumn: b.tableColumn,
+          });
+        } else if (b.row) {
+          review.blocks.push({
+            ref: b.ref,
+            row: b.row,
+            headers: b.headers,
+            tableRef: b.tableRef,
+            tableRow: b.tableRow,
+            kind: 'row',
+          });
+        } else {
+          review.blocks.push({ ref: b.ref, text: b.text, kind: 'text' });
+        }
+      }
     for (const b of blocks.filter((b) => b.picture)) {
       let png;
       try {
@@ -252,7 +420,7 @@ export async function extractParameters(file, { env = {}, fetchImpl = fetch, onP
         warnings.push(b.ref + ' · 此插图的编码无法预览，请另存为截图导入');
         continue;
       }
-      await recognize([b], png);
+      await attempt(b.ref, () => recognize([b], png));
     }
   } else {
     const lines = file.bytes
@@ -266,20 +434,95 @@ export async function extractParameters(file, { env = {}, fetchImpl = fetch, onP
     );
   }
   if (!items.length) warnings.push('未读到明确归属型号的参数，请核对原件。');
-  const parameters = prepareParameters(items);
+  const distinct = new Map();
+  for (const p of items) {
+    if (format !== 'pdf') {
+      distinct.set(p, p);
+      continue;
+    }
+    const identity = JSON.stringify([
+      p.page,
+      p.item.toLowerCase(),
+      p.field.toLowerCase(),
+      p.value,
+      p.conditions,
+    ]);
+    const existing = distinct.get(identity);
+    if (!existing) distinct.set(identity, p);
+    else if (p.evidence?.some((e) => e.page !== p.page))
+      existing.evidence = [
+        ...existing.evidence,
+        ...p.evidence.filter((e) => e.page !== p.page),
+      ].sort((a, b) => a.page - b.page);
+  }
+  const parameters = prepareParameters([...distinct.values()]);
   if (Buffer.byteLength(JSON.stringify(parameters)) > 4 * 1024 * 1024)
     throw fail('参数内容超过单份资料容量，请按产品系列拆分导入');
+  if (review && Buffer.byteLength(JSON.stringify(review)) > 4 * 1024 * 1024)
+    throw fail('原文预览超过单份资料容量，请分册导入');
   return {
     rows,
+    ...(review ? { reviewImages } : {}),
     extraction: {
       facts: [],
       parameters,
+      ...(review ? { review } : {}),
       warnings,
       pageCount,
       mode: parameterMode,
-      model: 'DeepSeek',
+      model: review ? 'Docling + DeepSeek' : 'DeepSeek',
       extractedAt: new Date().toISOString(),
     },
   };
 }
 const cleanText = (v) => (typeof v === 'string' ? v.trim() : '');
+
+const containsQuote = (text, quote) =>
+  text
+    ?.normalize('NFKC')
+    .replace(/\s+/gu, ' ')
+    .toLowerCase()
+    .includes(quote.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase());
+
+function sourceEvidence(block, quote, box) {
+  const exact = block.lines?.filter(([text]) => containsQuote(text, quote));
+  return {
+    page: block.page,
+    ref: block.ref,
+    ...(box || (exact?.length === 1 && exact[0][2]) ? { box: box || exact[0][2] } : {}),
+  };
+}
+
+function readPdfTables(tables, { page, ref }, items) {
+  for (const [index, table] of (tables ?? []).entries()) {
+    const [header, ...rows] = table;
+    const modelColumn = header?.values.findIndex(hasModelHeader) ?? -1;
+    if (modelColumn < 0) continue;
+    for (const [r, row] of rows.entries()) {
+      if (!row.values[modelColumn]) continue;
+      const cells = row.values.flatMap((value, c) => {
+        const field = header.values[c];
+        return field && value
+          ? [
+              {
+                field,
+                value,
+                ref:
+                  ref + ' · 表 ' + (index + 1) + ' 第 ' + (r + 2) + ' 行 · 第 ' + (c + 1) + ' 列',
+                box: row.boxes[c],
+              },
+            ]
+          : [];
+      });
+      for (const p of tableParameters(cells, { page })) {
+        const box = cells.find((c) => c.ref === p.ref)?.box;
+        items.push({
+          ...p,
+          ...(validBox(box) ? { box } : {}),
+          quote: row.values.join(' | '),
+          evidence: [{ page, ref: p.ref, ...(validBox(box) ? { box } : {}) }],
+        });
+      }
+    }
+  }
+}

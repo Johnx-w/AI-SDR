@@ -27,6 +27,7 @@ export function materialType(name) {
 export function validateFile(name, type, bytes) {
   if (!name || name.length > 200 || /[\\/\x00-\x1f\x7f]/u.test(name) || !bytes.length)
     throw fail('文件名或文件内容无效');
+  if (/\.doc$/iu.test(name)) throw fail('请在 Word 中另存为 .docx，再上传原件');
   if (!type || type !== materialType(name))
     throw fail('仅支持 PDF、DOCX、PPTX、XLSX、Markdown、TXT、图片和视频');
   checkMaterialSize(name, bytes.length);

@@ -1,3 +1,4 @@
+import { confirmDocumentItem } from './document-review.mjs';
 import { createHash } from 'node:crypto';
 import { mailSite, siteAllowsProduct } from '../src/domain/mail-site.mjs';
 import { isPagedMaterial, pagedMaterialTypes } from '../src/domain/material-upload.mjs';
@@ -106,7 +107,7 @@ export class MaterialLibrary {
            WHEN json_extract(d.extraction,'$.model')='manual' THEN 'manual'
            WHEN json_array_length(d.extraction,'$.facts')=0 AND json_type(d.extraction,'$.sheets') IS NULL THEN 'pending'
            ELSE 'ready' END AS extractionStatus,
-      COALESCE(json_extract(d.extraction,'$.rowCount'),json_array_length(d.extraction,'$.parameters'),json_array_length(d.extraction,'$.facts'),0) AS extractionCount`;
+      COALESCE(json_extract(d.extraction,'$.rowCount'),json_array_length(d.extraction,'$.parameters')+COALESCE(json_array_length(d.extraction,'$.review.images'),0),json_array_length(d.extraction,'$.facts'),0) AS extractionCount`;
     const cond = ['documentId IS NOT NULL'],
       args = [];
     if (q) {
@@ -203,8 +204,13 @@ export class MaterialLibrary {
       if (doc.extraction?.parameters)
         doc.extraction.parameters = doc.extraction.parameters.map((c) => linkParameter(c, linked));
     }
+    const confirmedImages =
+      p.parameterSet && linked.some((d) => d.extraction?.review)
+        ? this.k.documents.sealedRecords(p.parameterSet).filter((r) => r.kind === 'image')
+        : [];
     return {
       product: p,
+      ...(confirmedImages.length ? { confirmedImages } : {}),
       confirmedParameters: p.parameterSet ? this.k.documents.parameterRecords(p.parameterSet) : [],
       sites: scoped(p, this.sites),
       siteOptions: this.sites,
@@ -307,7 +313,7 @@ export class MaterialLibrary {
         mode: chosen,
       });
     }
-    if (prepared?.extraction.parameters?.length === 0)
+    if (prepared?.extraction.parameters?.length === 0 && !prepared.extraction.review?.images.length)
       throw fail(422, '新版没有可确认的参数，当前版本继续可用');
     const record = transaction(this.db, () => {
       const prior = findRequest.get(key);
@@ -466,6 +472,28 @@ export class MaterialLibrary {
     });
   }
   edit(id, value) {
+    if (value && Object.hasOwn(value, 'documentItem'))
+      return transaction(this.db, () => {
+        const p = this.get(id);
+        if (p.version !== value.version || p.status === 'archived')
+          throw fail(409, '资料已变化，请刷新');
+        const reviewer = typeof value.approvedBy === 'string' ? value.approvedBy.trim() : '';
+        if (!reviewer || reviewer.length > 100 || !value.documentItem)
+          throw fail(400, '请填写审核人姓名并选择要确认的条目');
+        const doc = this.k.documents.list(id).find((d) => d.id === p.documentIds?.[0]);
+        if (!doc) throw fail(404, '原件不存在');
+        const records = confirmDocumentItem(this.k, p, doc, value.documentItem, reviewer);
+        const parameterSet = this.k.documents.sealParameters(doc.id, records);
+        return this.k.save(
+          {
+            ...p,
+            parameterSet,
+            status: records.length ? 'approved' : 'draft',
+            approvedBy: reviewer,
+          },
+          { expectedVersion: p.version, reviewedDocumentItems: true },
+        );
+      });
     if (value && Object.hasOwn(value, 'parameterKeys'))
       return transaction(this.db, () => {
         const p = this.get(id);
@@ -473,6 +501,7 @@ export class MaterialLibrary {
           throw fail(409, '资料已变化，请刷新');
         const docs = this.k.documents.list(id).filter((d) => p.documentIds?.includes(d.id));
         const doc = docs.find((d) => d.id === p.documentIds[0]);
+        if (doc?.extraction?.review) throw fail(400, '请在解析详情中分别确认条目');
         const candidates = doc?.extraction?.parameters;
         const { parameterKeys, ...rest } = value;
         if (!candidates || !Array.isArray(parameterKeys) || !parameterKeys.length)
@@ -515,6 +544,11 @@ export class MaterialLibrary {
     ]);
     if (Object.keys(value).some((k) => !allowed.has(k))) throw fail(400, '素材编辑字段无效');
     const updates = set ? { parameterSet: set } : {};
+    if (
+      value.status === 'approved' &&
+      this.k.documents.list(id).some((d) => d.id === p.documentIds?.[0] && d.extraction?.review)
+    )
+      throw fail(400, '请在解析详情中分别确认条目');
     if (
       value.status === 'approved' &&
       !set &&

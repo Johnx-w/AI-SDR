@@ -1,3 +1,4 @@
+import { DocumentReview } from './DocumentReview';
 import { MaterialModels } from './MaterialModels';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -120,7 +121,9 @@ export function MaterialDocument({
   const knowledge = activeSheet?.kind === 'knowledge';
   const structured = doc?.parseMode === 'model_parameters';
   const quote = doc?.parseMode === 'quote_catalog';
-  const parameterReview = structured && !(!doc?.extraction?.parameters && doc?.extraction?.sheets);
+  const documentReview = doc?.extraction?.review;
+  const parameterReview =
+    structured && !documentReview && !(!doc?.extraction?.parameters && doc?.extraction?.sheets);
   const visual =
     doc?.parseMode !== 'asset_only' &&
     !doc?.referencePages &&
@@ -309,7 +312,7 @@ export function MaterialDocument({
               <FileText size={23} />
             </span>
             <h1>{doc?.name || p.name}</h1>
-            {doc && !doc.extraction?.sheets && (
+            {doc && !documentReview && !doc.extraction?.sheets && (
               <button
                 className="kb-secondary"
                 onClick={() => {
@@ -530,7 +533,7 @@ export function MaterialDocument({
                         </button>
                       )
                     )}
-                    {!!modelFields.length && (
+                    {!documentReview && !!modelFields.length && (
                       <MaterialModels
                         key={doc.id + revision}
                         fields={modelFields}
@@ -541,6 +544,25 @@ export function MaterialDocument({
                     )}
                     {doc.referencePages ? (
                       <MaterialOriginal doc={doc} url={original} page={sourcePage} />
+                    ) : documentReview ? (
+                      <DocumentReview
+                        key={doc.id + revision}
+                        document={doc}
+                        original={original}
+                        version={p.version}
+                        initialKey={initialParameter}
+                        editable={!!writable && !initialParameter}
+                        historical={!active || !!initialParameter}
+                        confirmedParameters={data.confirmedParameters ?? []}
+                        confirmedImages={data.confirmedImages ?? []}
+                        approvedBy={p.approvedBy}
+                        onSave={(documentItem, approvedBy) =>
+                          save(
+                            { documentItem, approvedBy },
+                            documentItem.remove ? '已撤销确认' : '已保存确认',
+                          )
+                        }
+                      />
                     ) : structured && doc.extraction?.parameters ? (
                       <ParameterReview
                         key={doc.id + revision}
@@ -833,7 +855,14 @@ export function MaterialDocument({
                   <dt>官网</dt>
                   <dd>{data.sites.join('、') || '未分配'}</dd>
                   <dt>审核状态</dt>
-                  <dd>{statusName(p.status)}</dd>
+                  <dd>
+                    {documentReview && p.status === 'approved'
+                      ? '已确认 ' +
+                        ((data.confirmedParameters?.length ?? 0) +
+                          (data.confirmedImages?.length ?? 0)) +
+                        ' 项'
+                      : statusName(p.status)}
+                  </dd>
                 </dl>
                 {doc?.extraction?.mode && (
                   <p>
@@ -892,15 +921,25 @@ export function MaterialDocument({
                             type="button"
                             disabled={busy || !!ocrDocument}
                             onClick={() =>
-                              void perform(async () => {
-                                setNotice(quote ? '正在读取报价行与配图…' : '正在解析原文件…');
-                                return materialsRequest(
-                                  '/' + id + '/extract/' + doc.id + '?reparse=1&mode=' + parseMode,
-                                  { method: 'POST', headers: { Prefer: 'respond-async' } },
-                                  (n, total) =>
-                                    setNotice('正在解析第 ' + n + ' / ' + total + ' 页'),
-                                );
-                              }, '解析结果已更新，请核对片段')
+                              void perform(
+                                async () => {
+                                  setNotice(quote ? '正在读取报价行与配图…' : '正在解析原文件…');
+                                  return materialsRequest(
+                                    '/' +
+                                      id +
+                                      '/extract/' +
+                                      doc.id +
+                                      '?reparse=1&mode=' +
+                                      parseMode,
+                                    { method: 'POST', headers: { Prefer: 'respond-async' } },
+                                    (n, total) =>
+                                      setNotice('正在解析第 ' + n + ' / ' + total + ' 页'),
+                                  );
+                                },
+                                documentReview
+                                  ? '解析结果已更新，请核对条目'
+                                  : '解析结果已更新，请核对片段',
+                              )
                             }
                           >
                             重新解析
@@ -935,7 +974,7 @@ export function MaterialDocument({
                         上传新版本
                       </button>
                     )}
-                    {p.status === 'draft' && (
+                    {p.status === 'draft' && !documentReview && (
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
@@ -976,7 +1015,7 @@ export function MaterialDocument({
                         </button>
                       </form>
                     )}
-                    {structured && p.status === 'approved' && (
+                    {parameterReview && p.status === 'approved' && (
                       <button
                         disabled={busy || !parameterKeys.length}
                         onClick={() =>
