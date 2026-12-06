@@ -116,15 +116,13 @@ function extracted(data, contentType) {
 }
 
 async function documentExtraction(file, options) {
-  if (file.parseMode === 'asset_only' || options.mode === 'asset_only')
+  if (
+    file.contentType === types.mp4 ||
+    file.parseMode === 'asset_only' ||
+    options.mode === 'asset_only'
+  )
     return {
-      extraction: {
-        facts: [],
-        warnings: [],
-        model: 'manual',
-        mode: 'asset_only',
-        extractedAt: new Date().toISOString(),
-      },
+      extraction: { ...originalOnlyExtraction(), extractedAt: new Date().toISOString() },
     };
   const result = await readDocument(file, options);
   const data = result.extraction;
@@ -187,6 +185,20 @@ async function readDocument(file, options) {
   return { extraction };
 }
 
+const originalOnlyExtraction = () => ({
+  facts: [],
+  warnings: [],
+  model: 'manual',
+  mode: 'asset_only',
+});
+
+function documentView(row) {
+  const file = JSON.parse(row.metadata);
+  if (file.contentType === types.mp4)
+    return { ...file, parseMode: 'asset_only', extraction: originalOnlyExtraction() };
+  return { ...file, extraction: row.extraction ? JSON.parse(row.extraction) : null };
+}
+
 export class ProductDocuments {
   constructor(db) {
     this.db = db;
@@ -202,6 +214,9 @@ export class ProductDocuments {
     CREATE TABLE IF NOT EXISTS product_review_images(
       document_id TEXT NOT NULL, id TEXT NOT NULL, sha TEXT NOT NULL, jpeg BLOB NOT NULL,
       PRIMARY KEY(document_id,id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS material_external_videos(
+      product_id TEXT PRIMARY KEY, document_id TEXT NOT NULL
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS product_parameter_sets(id TEXT PRIMARY KEY, document_id TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS product_quote_figures(document_id TEXT NOT NULL, idx INTEGER NOT NULL, jpeg BLOB NOT NULL, PRIMARY KEY(document_id,idx)) WITHOUT ROWID;
@@ -235,7 +250,12 @@ export class ProductDocuments {
     return row ? JSON.parse(row.data) : [];
   }
   parameterRecords(id) {
-    return this.sealedRecords(id).filter((p) => p.kind !== 'image');
+    const row = this.db
+      .prepare(
+        "SELECT 1 FROM product_parameter_sets s JOIN product_documents d ON d.id=s.document_id WHERE s.id=? AND json_extract(d.metadata,'$.contentType')=?",
+      )
+      .get(id, types.mp4);
+    return row ? [] : this.sealedRecords(id).filter((p) => p.kind !== 'image');
   }
   matchParameters(id, question) {
     let index = this.parameterIndexes.get(id);
@@ -277,10 +297,7 @@ export class ProductDocuments {
         'SELECT metadata, extraction FROM product_documents WHERE product_id=? ORDER BY rowid',
       )
       .all(productId)
-      .map((row) => ({
-        ...JSON.parse(row.metadata),
-        extraction: row.extraction ? JSON.parse(row.extraction) : null,
-      }));
+      .map(documentView);
   }
   get(productId, id) {
     const row = this.db
@@ -288,9 +305,8 @@ export class ProductDocuments {
       .get(id, productId);
     if (!row) throw fail(404, '产品原文件不存在');
     return {
-      ...JSON.parse(row.metadata),
+      ...documentView(row),
       bytes: Buffer.from(row.content),
-      extraction: row.extraction ? JSON.parse(row.extraction) : null,
     };
   }
   upload(productId, value) {
@@ -316,10 +332,15 @@ export class ProductDocuments {
       id,
       productId,
       name: file.name,
-      ...(file.mode ? { parseMode: file.mode } : {}),
+      ...(file.contentType === types.mp4
+        ? { parseMode: 'asset_only' }
+        : file.mode
+          ? { parseMode: file.mode }
+          : {}),
       ...(file.workbookMappings ? { workbookMappings: file.workbookMappings } : {}),
       contentType: file.contentType,
       ...(file.referencePages ? { referencePages: file.referencePages } : {}),
+      ...(file.markdownImageFor ? { markdownImageFor: file.markdownImageFor } : {}),
       size: file.bytes.length,
       sha256,
       createdAt: new Date().toISOString(),
@@ -341,6 +362,7 @@ export class ProductDocuments {
     }
   }
   prepareReplacement(file, options) {
+    if (file.contentType === types.mp4) return { extraction: originalOnlyExtraction() };
     if (options.mode === 'asset_only') return documentExtraction(file, options);
     return this.runExtraction(file, () => documentExtraction(file, options));
   }
@@ -431,7 +453,9 @@ export class ProductDocuments {
     { env, fetchImpl = fetch, material = false, onPage, mode, reparse = false },
   ) {
     const file = this.get(productId, id);
-    if (file.referencePages) throw fail(400, '这是用于核对的来源 PDF，可独立导入以提取参数');
+    if (file.contentType === types.mp4) throw fail(400, 'MP4 仅保存原件，无需解析。');
+    if (file.referencePages || file.markdownImageFor)
+      throw fail(400, '这是关联的来源原件，可独立导入以提取参数');
     if (file.parseMode === 'asset_only') {
       if (reparse || (mode && mode !== 'asset_only'))
         throw fail(400, '请按需要的解析方式另行导入原件');
@@ -479,12 +503,19 @@ export class ProductDocuments {
       if (paged) this.runningModes.set(id, chosen);
       try {
         if (material || !visual) {
+          const related =
+            file.contentType === types.md &&
+            this.list(productId).filter((d) => d.markdownImageFor === id);
           const result = await documentExtraction(file, {
             material,
             env,
             fetchImpl,
             onPage,
             mode: chosen,
+            relatedImage: (name) => {
+              const picture = related && related.find((entry) => entry.name === name);
+              return picture ? this.get(productId, picture.id) : undefined;
+            },
           });
           if (reparse) {
             const row = this.db

@@ -1,4 +1,4 @@
-import { confirmDocumentItem } from './document-review.mjs';
+import { confirmDocumentItem, reviewImage } from './document-review.mjs';
 import { createHash } from 'node:crypto';
 import { mailSite, siteAllowsProduct } from '../src/domain/mail-site.mjs';
 import { isPagedMaterial, pagedMaterialTypes } from '../src/domain/material-upload.mjs';
@@ -8,7 +8,8 @@ import { workbookType } from './product-workbooks.mjs';
 import { pdfCount } from './parameter-extraction.mjs';
 import { materialMode } from './deepseek-materials.mjs';
 import { quoteMode, carryQuoteEdits } from './quote-catalog.mjs';
-import { materialType, validateFile } from './material-formats.mjs';
+import { materialType, types, validateFile } from './material-formats.mjs';
+import { textReview } from './material-text-review.mjs';
 
 const fail = (status, msg) => Object.assign(new Error(msg), { status });
 const collectionOrders = new Map([
@@ -100,14 +101,15 @@ export class MaterialLibrary {
     const fields = `p.id,json_extract(p.data,'$.name') AS name,json_extract(p.data,'$.version') AS version,json_extract(p.data,'$.status') AS status,
       json_extract(p.data,'$.updatedAt') AS updatedAt,COALESCE(json_extract(p.data,'$.materialCategory'),'未分类') AS category,
       COALESCE(json_extract(p.data,'$.keywords'),'[]') AS keywords, json_extract(p.data,'$.sourceUrl') AS sourceUrl, json_extract(p.data,'$.brands') AS brands,
-      d.id AS documentId,json_extract(d.metadata,'$.name') AS fileName,json_extract(d.metadata,'$.parseMode') AS parseMode,json_extract(d.metadata,'$.contentType') AS contentType,COALESCE(json_extract(d.metadata,'$.size'),0) AS size,asset_format(json_extract(d.metadata,'$.contentType')) AS format,
-      CASE WHEN d.extraction IS NULL THEN 'pending'
+      d.id AS documentId,json_extract(d.metadata,'$.name') AS fileName,CASE WHEN json_extract(d.metadata,'$.contentType')='video/mp4' THEN 'asset_only' ELSE json_extract(d.metadata,'$.parseMode') END AS parseMode,json_extract(d.metadata,'$.contentType') AS contentType,COALESCE(json_extract(d.metadata,'$.size'),0) AS size,asset_format(json_extract(d.metadata,'$.contentType')) AS format,
+      CASE WHEN json_extract(d.metadata,'$.contentType')='video/mp4' THEN 'manual'
+           WHEN d.extraction IS NULL THEN 'pending'
            WHEN json_extract(d.extraction,'$.model')='failed' THEN 'failed'
            WHEN json_type(d.extraction,'$.parameters')='array' THEN 'ready'
            WHEN json_extract(d.extraction,'$.model')='manual' THEN 'manual'
            WHEN json_array_length(d.extraction,'$.facts')=0 AND json_type(d.extraction,'$.sheets') IS NULL THEN 'pending'
            ELSE 'ready' END AS extractionStatus,
-      COALESCE(json_extract(d.extraction,'$.rowCount'),json_array_length(d.extraction,'$.parameters')+COALESCE(json_array_length(d.extraction,'$.review.images'),0),json_array_length(d.extraction,'$.facts'),0) AS extractionCount`;
+      CASE WHEN json_extract(d.metadata,'$.contentType')='video/mp4' THEN 0 ELSE COALESCE(json_extract(d.extraction,'$.rowCount'),json_array_length(d.extraction,'$.parameters')+COALESCE(json_array_length(d.extraction,'$.review.images'),0),json_array_length(d.extraction,'$.facts'),0) END AS extractionCount`;
     const cond = ['documentId IS NOT NULL'],
       args = [];
     if (q) {
@@ -210,6 +212,14 @@ export class MaterialLibrary {
         : [];
     return {
       product: p,
+      ...(linked[0]?.contentType === types.mp4 && {
+        externalOriginalAllowed:
+          p === current &&
+          p.status !== 'archived' &&
+          !!this.db
+            .prepare('SELECT 1 FROM material_external_videos WHERE product_id=? AND document_id=?')
+            .get(id, linked[0].id),
+      }),
       ...(confirmedImages.length ? { confirmedImages } : {}),
       confirmedParameters: p.parameterSet ? this.k.documents.parameterRecords(p.parameterSet) : [],
       sites: scoped(p, this.sites),
@@ -252,6 +262,7 @@ export class MaterialLibrary {
       const current = this.get(id);
       mode = this.k.documents.list(id).find((d) => d.id === current.documentIds?.[0])?.parseMode;
     }
+    if (contentType === types.mp4) mode = 'asset_only';
     if (mode === quoteMode && !/\.(?:pdf|docx|xlsx|md|markdown)$/iu.test(name))
       throw fail(
         400,
@@ -332,7 +343,8 @@ export class MaterialLibrary {
           const p = this.get(d.product_id),
             sites = scoped(p, this.sites);
           if (
-            (chosen === 'asset_only') !== (d.parseMode === 'asset_only') ||
+            (contentType !== types.mp4 &&
+              (chosen === 'asset_only') !== (d.parseMode === 'asset_only')) ||
             (d.mappings ?? null) !== (workbookMappings ? JSON.stringify(workbookMappings) : null) ||
             ((chosen === parameterMode) !== (d.parseMode === parameterMode) &&
               !(formats[contentType] === 'Excel' && d.model === 'failed')) ||
@@ -383,6 +395,7 @@ export class MaterialLibrary {
       const documentIds = [...new Set([document.id, ...ids.slice(1)])];
       let reviewNote = '';
       if (document.id !== ids[0]) {
+        this.db.prepare('DELETE FROM material_external_videos WHERE product_id=?').run(product.id);
         const carried = carryQuoteEdits(this.db, product, ids[0], document.id);
         if ((chosen === quoteMode || contentType === workbookType) && id) {
           const count = (product.cellEdits || []).filter((e) => e.documentId === ids[0]).length;
@@ -421,7 +434,7 @@ export class MaterialLibrary {
     const { reviewNote = '', ...result } = record;
     let warning = reviewNote;
     try {
-      if (!prepared)
+      if (!prepared && contentType !== types.mp4)
         await this.k.documents.extract(record.id, record.documentId, {
           env,
           fetchImpl,
@@ -437,6 +450,10 @@ export class MaterialLibrary {
     return { ...result, warning };
   }
   async attachEvidence(id, { name, bytes, version }) {
+    const product = this.get(id);
+    const primary = this.k.documents.list(id).find((d) => d.id === product.documentIds?.[0]);
+    if (primary?.extraction?.review?.format === 'markdown')
+      return this.attachMarkdownImage(product, primary, { name, bytes, version });
     if (materialType(name) !== 'application/pdf') throw fail(400, '请上传来源 PDF');
     validateFile(name, 'application/pdf', bytes);
     let pages;
@@ -471,7 +488,93 @@ export class MaterialLibrary {
       return { id, documentId: d.id, version: next.version };
     });
   }
+  async attachMarkdownImage(product, primary, { name, bytes, version }) {
+    if (version !== product.version || product.status === 'archived')
+      throw fail(409, '资料状态已变化，请刷新');
+    const type = materialType(name);
+    if (!type?.startsWith('image/')) throw fail(400, '请选择 Markdown 中引用的本地图片');
+    validateFile(name, type, bytes);
+    const { extraction } = primary;
+    const original = this.k.documents.get(product.id, primary.id);
+    const links = textReview(original.bytes, true).pictures.filter(
+      (p) => p.image && p.name === name,
+    );
+    if (!links.length) throw fail(400, '图片文件名必须与 Markdown 中的本地引用一致');
+    const pictures = await Promise.all(
+      links.map(({ ref }) => reviewImage(bytes, [{ ref, page: 1 }])),
+    );
+    return transaction(this.db, () => {
+      const p = this.get(product.id);
+      if (
+        p.version !== version ||
+        p.status === 'archived' ||
+        this.k.documents.running.has(primary.id) ||
+        JSON.stringify(this.k.documents.list(p.id).find((d) => d.id === primary.id)?.extraction) !==
+          JSON.stringify(extraction)
+      )
+        throw fail(409, '资料状态已变化，请刷新');
+      const docs = this.k.documents.list(p.id);
+      const existing = docs.find((d) => d.markdownImageFor === primary.id && d.name === name);
+      if (existing) {
+        if (existing.sha256 !== createHash('sha256').update(bytes).digest('hex'))
+          throw fail(409, '此版本已关联同名图片，请在新版本中换图后再核对');
+        return { id: p.id, documentId: existing.id, version };
+      }
+      const d = this.k.documents.store(p.id, {
+        name,
+        contentType: type,
+        bytes,
+        markdownImageFor: primary.id,
+      });
+      if (d.markdownImageFor !== primary.id || d.name !== name)
+        throw fail(409, '该原图已以其他名称上传，请核对引用名');
+      const indexed = new Map(pictures.map((picture) => [picture.evidence[0].ref, picture.key]));
+      for (const block of extraction.review.blocks) {
+        const key = indexed.get(block.ref);
+        if (!key) continue;
+        block.imageKey = key;
+        delete block.issue;
+      }
+      extraction.warnings = extraction.warnings.filter(
+        (w) => !links.some(({ ref }) => w.startsWith(ref + ' · ') && w.includes('缺少本地配图')),
+      );
+      extraction.review.images.push(
+        ...pictures.map(({ key, item, evidence }) => ({
+          key,
+          item,
+          evidence,
+          relatedDocumentId: d.id,
+        })),
+      );
+      this.k.documents.saveExtraction(primary.id, { extraction, reviewImages: pictures }, true);
+      const next = this.k.save(
+        { ...p, documentIds: [...p.documentIds, d.id] },
+        { reviewedDocumentItems: true },
+      );
+      return { id: p.id, documentId: d.id, version: next.version };
+    });
+  }
   edit(id, value) {
+    if (value && Object.hasOwn(value, 'allowExternalOriginal'))
+      return transaction(this.db, () => {
+        const p = this.get(id);
+        if (p.version !== value.version || p.status === 'archived')
+          throw fail(409, '素材已变更，请刷新后重试');
+        const doc = this.k.documents.list(id).find((d) => d.id === p.documentIds?.[0]);
+        const { allowExternalOriginal, ...rest } = value;
+        if (
+          !p.materialOnly ||
+          doc?.contentType !== types.mp4 ||
+          typeof allowExternalOriginal !== 'boolean'
+        )
+          throw fail(400, '只可设置当前 MP4 原片的外发许可');
+        if (allowExternalOriginal)
+          this.db
+            .prepare('INSERT OR REPLACE INTO material_external_videos VALUES(?,?)')
+            .run(id, doc.id);
+        else this.db.prepare('DELETE FROM material_external_videos WHERE product_id=?').run(id);
+        return this.editFields(id, rest);
+      });
     if (value && Object.hasOwn(value, 'documentItem'))
       return transaction(this.db, () => {
         const p = this.get(id);

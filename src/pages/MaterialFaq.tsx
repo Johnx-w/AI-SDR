@@ -302,6 +302,7 @@ function Editor({ row, close, saved }: { row: Faq; close: () => void; saved: () 
     const errors = [];
     for (const f of files) {
       try {
+        if (/\.mp4$/iu.test(f.name)) throw new Error('MP4 原片请在客户原邮件中手动选择。');
         const r = await uploadMaterial(f, { mode: 'asset_only' }, crypto.randomUUID());
         const d = await materialsRequest<MaterialDetail>('/' + r.id);
         const doc = d.documents.find((x) => x.id === r.documentId)!;
@@ -419,7 +420,7 @@ function Editor({ row, close, saved }: { row: Faq; close: () => void; saved: () 
             aria-label="上传 FAQ 附件"
             type="file"
             multiple
-            accept={acceptMaterials}
+            accept={acceptMaterials.replace(',.mp4', '')}
             ref={input}
             onChange={(e) => {
               void upload(Array.from(e.target.files || []));
