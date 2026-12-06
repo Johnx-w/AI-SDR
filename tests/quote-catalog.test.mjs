@@ -450,3 +450,45 @@ test('网页报价模板只有一个对客参考价字段，填入带前导零�
   assert.equal(row.cells[0].value, '00061');
   assert.equal(row.cells.find((c) => c.field === '参考价格').value, '6.3');
 });
+
+test('旧版 XLS 转换失败保留原件，提示另存为 XLSX', async (t) => {
+  const { k, lib, upload } = setup(t);
+  const original = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(64)]);
+  const { id, documentId, warning } = await upload('无法转换.xls', original, {
+    env: { XLS_CONVERTER: 'nonexistent-test-office-converter' },
+  });
+  assert.match(warning, /请在 Excel 中另存为 .xlsx 后重新上传/u);
+  const document = lib.detail(id).documents[0];
+  assert.equal(document.name, '无法转换.xls');
+  assert.equal(document.contentType, 'application/vnd.ms-excel');
+  assert.equal(document.extraction.model, 'failed');
+  assert.deepEqual(k.documents.get(id, documentId).bytes, original);
+});
+
+test(
+  '旧版 XLS 转换后保留公式结果、同行嵌图和上传的原件',
+  { skip: !process.env.XLS_CONVERTER },
+  async (t) => {
+    const { k, lib, upload } = setup(t);
+    const original = readFileSync(new URL('./fixtures/legacy-supplier-quote.xls', import.meta.url));
+    const { id, documentId, warning } = await upload('旧报价.xls', original);
+    assert.equal(warning, '');
+    assert.deepEqual(k.documents.get(id, documentId).bytes, original);
+    const [manual, motor] = workbookPage(k.db, id, documentId, { sheet: '旧表' }).rows;
+    const expectations = [
+      [manual, 'LX-001', 'D2', '11/4', 2.75, 'C2', 0],
+      [motor, 'LX-002', 'D3', '9/2', 4.5, 'C3', 2],
+    ];
+    for (const [row, model, ref, formula, amount, anchor, dominantChannel] of expectations) {
+      assert.equal(row.cells[0].value, model);
+      assert.equal(row.quote.evidence.price.ref, ref);
+      assert.equal(row.quote.evidence.price.formula, formula);
+      assert.equal(Number(row.cells.find((c) => c.field === '参考价格').value), amount);
+      assert.equal(row.photos.length, 1);
+      assert.equal(row.photos[0].origin, '原件 · 旧表!' + anchor);
+      const jpeg = k.documents.photos.image(id, documentId, row.photos[0].id);
+      const means = (await sharp(jpeg).stats()).channels.map((channel) => channel.mean);
+      assert.equal(means[dominantChannel], Math.max(...means));
+    }
+  },
+);

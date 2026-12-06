@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { generateMailDraft } from '../server/mail-assisted-draft.mjs';
 import { mailDraftModel } from '../server/mail-draft-model.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
+import { mapQuoteRegion } from '../server/quote-mapping.mjs';
 import { MaterialLibrary } from '../server/materials.mjs';
 import { ProductKnowledge } from '../server/product-knowledge.mjs';
 import { answerMailQuestion, replyAttachmentFilter } from '../server/mail-knowledge.mjs';
@@ -38,6 +39,10 @@ test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮�
     bytes: readFileSync(new URL('./fixtures/quote-table.xlsx', import.meta.url)),
   });
   assert.equal(warning, '');
+  const [region] = lib.detail(id).documents[0].extraction.quoteRegions;
+  const request = { version: lib.get(id).version, region: region.id, mapping: region.mapping };
+  const { token } = await mapQuoteRegion(lib, id, documentId, request);
+  await mapQuoteRegion(lib, id, documentId, { ...request, token });
   const edit = lib.edit(id, {
     version: lib.get(id).version,
     cellEdits: [{ documentId, sheet: 'Supplier', ref: 'E3', value: '3.125' }],

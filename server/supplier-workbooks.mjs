@@ -59,13 +59,18 @@ const originalAt = (sheet, r, c) => {
 };
 function openWorkbook(bytes) {
   checkOfficeArchive(bytes);
-  const book = XLSX.read(bytes, {
-    type: 'buffer',
-    dense: true,
-    cellStyles: true,
-    cellNF: true,
-    cellFormula: true,
-  });
+  let book;
+  try {
+    book = XLSX.read(bytes, {
+      type: 'buffer',
+      dense: true,
+      cellStyles: true,
+      cellNF: true,
+      cellFormula: true,
+    });
+  } catch (cause) {
+    throw Object.assign(fail(422, '无法读取 XLSX 工作簿，请检查原件。'), { cause });
+  }
   if (book.SheetNames.length > 150) throw fail(413, '工作簿最多 150 张工作表');
   for (const sheet of Object.values(book.Sheets)) {
     const { e } = sheetRange(sheet);
@@ -107,6 +112,7 @@ function headerBlocks(sheet) {
         r,
         start: split ? cols[0].column : s.c,
         end: split ? cols.at(-1).column : e.c,
+        hasPriceRole: cols.some((column) => column.role === 'price'),
       });
     }
   }
@@ -114,7 +120,13 @@ function headerBlocks(sheet) {
 }
 
 export function hasSupplierQuote(bytes) {
-  const book = openWorkbook(bytes);
+  let book;
+  try {
+    book = openWorkbook(bytes);
+  } catch (error) {
+    if (error.status >= 400 && error.status < 500) return false;
+    throw error;
+  }
   const sheets = book.SheetNames.flatMap((name, index) =>
     book.Workbook?.Sheets?.[index]?.Hidden ? [] : [book.Sheets[name]],
   );
@@ -130,7 +142,7 @@ export function hasSupplierQuote(bytes) {
     )
   )
     return false;
-  return sheets.some((sheet) => headerBlocks(sheet).length);
+  return sheets.some((sheet) => headerBlocks(sheet).some((block) => block.hasPriceRole));
 }
 
 function columnsFor(sheet, mapping, bounds) {
@@ -365,7 +377,6 @@ function rowEntry(sheet, region, row, scopedNotes) {
     !/^\d+(?:\.\d+)?(?:\s*[\p{Script=Han}a-z]+)?$/iu.test(get('minimum').text)
   )
     issues.push('起订量需要核对');
-  if (fields.configuration && !get('configuration')?.text) issues.push('缺少配置');
   cells[0].quote = { regionId: id, mappingStatus: status, issues, conflicts, evidence };
   cells.push({
     field: '来源',
@@ -564,6 +575,19 @@ export async function readSupplierQuote(bytes, { known = [], suggested = [], upd
         fields: subset.some((reg) => reg.mapping.fields.photo) ? { photo: '配图' } : {},
       });
     }
+  }
+  const keyForRow = (row) => row.cells[0].quote.regionId + '\0' + row.cells[0].value.toLowerCase();
+  const occurrences = new Map();
+  for (const row of rows) {
+    const model = keyForRow(row);
+    occurrences.set(model, (occurrences.get(model) || 0) + 1);
+  }
+  for (const row of rows) {
+    if (
+      occurrences.get(keyForRow(row)) > 1 &&
+      !row.cells.some((cell) => cell.field === labels.configuration && cell.value)
+    )
+      row.cells[0].quote.issues.push('缺少区分重复型号的配置');
   }
   if (update && !regions.some((r) => r.id === update.region)) throw fail(404, '报价区域不存在');
   if (!regions.length) throw fail(422, '没有可预览的工作表，请核对原件。');
