@@ -78,6 +78,7 @@ export function SupplierRevision({
       version: number;
       newRef?: string;
       newValue?: string;
+      resolved?: { reviewer: string; at: string };
     })[];
   }>();
   const [page, setPage] = useState(1);
@@ -157,14 +158,6 @@ export function SupplierRevision({
   const action = (change: QuoteReviewChange) => {
     void onReview(change);
   };
-  const visibleCarry =
-    result?.entries.filter(({ kind, decision }) => kind === 'carry' && !decision) || [];
-  const byRegion = new Map<string, QuoteRevisionEntry[]>();
-  for (const entry of visibleCarry) {
-    const candidate = entry.candidates[0];
-    const region = candidate && isRow(candidate) ? candidate.regionId : '';
-    byRegion.set(region, [...(byRegion.get(region) || []), entry]);
-  }
   const current = { documentId: document.id, file: document.name };
 
   return (
@@ -233,7 +226,8 @@ export function SupplierRevision({
             {result?.rechecks.map((edit) => (
               <details key={edit.version + edit.sheet + edit.ref} className="supplier-panel">
                 <summary>
-                  {edit.model} · {edit.field}原校对待复核
+                  {edit.model} · {edit.field}
+                  {edit.resolved ? '原校对已复核' : '原校对待复核'}
                 </summary>
                 <dl>
                   <div>
@@ -258,23 +252,27 @@ export function SupplierRevision({
                 </a>
               </details>
             ))}
-            {writable &&
-              status.phase === 'ready' &&
-              [...byRegion]
-                .filter(([, entries]) => entries.length > 1)
-                .map(([region, entries]) => (
-                  <button
-                    type="button"
-                    key={region}
-                    className="kb-secondary"
-                    disabled={!reviewer.trim()}
-                    onClick={() =>
-                      action({ action: 'carry', keys: entries.map(({ id }) => id), reviewer })
-                    }
-                  >
-                    沿用本页{region ? '同区域' : '已核归属'}的 {entries.length} 项
-                  </button>
-                ))}
+            {writable && status.phase === 'ready' && status.carryRegions.length > 0 && (
+              <div className="supplier-actions">
+                {status.carryRegions.map(({ id, count }) => {
+                  const region = document.extraction?.quoteRegions?.find(
+                    (region) => region.id === id,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      key={id}
+                      className="kb-secondary"
+                      disabled={!reviewer.trim()}
+                      onClick={() => action({ action: 'carry', region: id, reviewer })}
+                    >
+                      沿用{region?.title || (region ? region.sheet + '区域 ' + region.index : id)}的{' '}
+                      {count} 项
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {result?.entries.map((entry) => (
               <details className="supplier-panel supplier-difference" key={entry.id}>
                 <summary>

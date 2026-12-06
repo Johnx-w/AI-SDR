@@ -637,10 +637,18 @@ test('换版待审时原价可回看，只有无冲突的旧审核价继续用�
   const standard = ['WT-007', '标准款', '2.75', 'USD', '件'];
   const changed = ['WT-007-H', '加强款', '3.40', 'USD', '套'];
   const retired = ['WT-010', '备选款', '7.20', 'USD', '件'];
-  const first = await original([standard, changed, retired]);
+  const extra = Array.from({ length: 15 }, (_, i) => [
+    'EX-' + (i + 10),
+    '备用款',
+    '1.20',
+    'USD',
+    '件',
+  ]);
+  const first = await original([standard, changed, retired, ...extra]);
   const second = await original([
     ['WT-007-H', '加强款', '3.90', 'USD', '盒'],
     ['WT-007', '标准款', '2.750', 'USD', '件'],
+    ...extra,
   ]);
   const { id, documentId } = await upload('第一版.xlsx', first, { supplier: '供应商 S' });
   const map = async (documentId) => {
@@ -663,7 +671,12 @@ test('换版待审时原价可回看，只有无冲突的旧审核价继续用�
   });
   change(documentId, {
     action: 'approve',
-    keys: ['["供方",2]', '["供方",3]', '["供方",4]'],
+    keys: [
+      '["供方",2]',
+      '["供方",3]',
+      '["供方",4]',
+      ...extra.map((_, i) => JSON.stringify(['供方', i + 5])),
+    ],
     reviewer: 'QA',
   });
   const old = lib.get(id).version;
@@ -704,7 +717,14 @@ test('换版待审时原价可回看，只有无冲突的旧审核价继续用�
   assert.equal(duplicate.documentId, documentId);
   assert.equal(lib.get(id).version, version);
   assert.equal(lib.get(id).documentIds[0], next.documentId);
-  change(next.documentId, { action: 'carry', keys: [carry.id], reviewer: 'QA' });
+  assert.deepEqual(lib.detail(id).quoteRevision.carryRegions, [
+    { id: carry.candidates[0].regionId, count: 16 },
+  ]);
+  change(next.documentId, {
+    action: 'carry',
+    region: carry.candidates[0].regionId,
+    reviewer: 'QA',
+  });
   assert.throws(
     () =>
       lib.edit(id, {
@@ -744,8 +764,16 @@ test('换版待审时原价可回看，只有无冲突的旧审核价继续用�
   assert.match(ask([id], 'WT-007-H 加强款报价？').body, /USD 3\.90 \/ 盒/u);
   assert.doesNotMatch(ask([id], 'WT-010 备选款报价？').body, /7\.20/u);
   const effective = effectiveSupplierQuote(k.db, lib.get(id));
+  assert.equal(
+    effective.rows.filter(
+      ({ row, documentId }) => row.model.startsWith('EX-') && documentId === next.documentId,
+    ).length,
+    15,
+  );
   assert.deepEqual(
-    effective.rows.map(({ row, documentId }) => [row.model, documentId]),
+    effective.rows
+      .filter(({ row }) => row.model.startsWith('WT-'))
+      .map(({ row, documentId }) => [row.model, documentId]),
     [
       ['WT-007-H', next.documentId],
       ['WT-007', next.documentId],
