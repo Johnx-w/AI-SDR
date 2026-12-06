@@ -1,4 +1,9 @@
 import { confirmDocumentItem } from './document-review.mjs';
+import {
+  changeSupplierQuote,
+  supplierQuotePictures,
+  supplierQuoteSummary,
+} from './supplier-quote-review.mjs';
 import { hasSupplierQuote } from './supplier-workbooks.mjs';
 import { legacyWorkbookType } from './legacy-workbooks.mjs';
 import { createHash } from 'node:crypto';
@@ -206,13 +211,19 @@ export class MaterialLibrary {
       }
       if (doc.extraction?.parameters)
         doc.extraction.parameters = doc.extraction.parameters.map((c) => linkParameter(c, linked));
+      if (doc.extraction?.quoteRegions)
+        doc.extraction.figures = supplierQuotePictures(this.db, p, doc.id, undefined, {
+          historical: p !== current,
+        });
     }
     const confirmedImages =
       p.parameterSet && linked.some((d) => d.extraction?.review)
         ? this.k.documents.sealedRecords(p.parameterSet).filter((r) => r.kind === 'image')
         : [];
+    const supplierQuote = linked.find((doc) => doc.extraction?.quoteRegions);
     return {
       product: p,
+      ...(supplierQuote && { quoteReview: supplierQuoteSummary(this.db, p, supplierQuote) }),
       ...(confirmedImages.length ? { confirmedImages } : {}),
       confirmedParameters: p.parameterSet ? this.k.documents.parameterRecords(p.parameterSet) : [],
       sites: scoped(p, this.sites),
@@ -518,6 +529,20 @@ export class MaterialLibrary {
     });
   }
   edit(id, value) {
+    if (value && Object.hasOwn(value, 'quoteReview'))
+      return transaction(this.db, () => {
+        const p = this.get(id);
+        const request = value.quoteReview;
+        if (
+          value.version !== p.version ||
+          p.status === 'archived' ||
+          request?.documentId !== p.documentIds?.[0]
+        )
+          throw fail(409, '素材版本已变更，请重新打开当前版本。');
+        const doc = this.k.documents.list(id).find((d) => d.id === request.documentId);
+        if (!doc?.extraction?.quoteRegions) throw fail(400, '请选择供应商报价原件');
+        return changeSupplierQuote(this, p, doc, request);
+      });
     if (value && Object.hasOwn(value, 'documentItem'))
       return transaction(this.db, () => {
         const p = this.get(id);
@@ -590,6 +615,18 @@ export class MaterialLibrary {
     ]);
     if (Object.keys(value).some((k) => !allowed.has(k))) throw fail(400, '素材编辑字段无效');
     const updates = set ? { parameterSet: set } : {};
+    const supplierQuote = this.k.documents
+      .list(id)
+      .find((doc) => doc.id === p.documentIds?.[0] && doc.extraction?.quoteRegions);
+    if (supplierQuote && value.status === 'approved')
+      throw fail(400, '请在图文清单中分别审核报价及配图');
+    if (supplierQuote && value.status === 'draft') updates.quoteReviewSet = undefined;
+    if (supplierQuote && Object.hasOwn(value, 'cellEdits')) {
+      const linked = (edits) =>
+        (edits || []).filter((edit) => edit.documentId === supplierQuote.id);
+      if (JSON.stringify(linked(value.cellEdits)) !== JSON.stringify(linked(p.cellEdits)))
+        throw fail(400, '请在图文清单中校对供应商报价');
+    }
     if (
       value.status === 'approved' &&
       this.k.documents.list(id).some((d) => d.id === p.documentIds?.[0] && d.extraction?.review)
@@ -647,7 +684,7 @@ export class MaterialLibrary {
       )
     )
       throw fail(400, '需要有可核对的来源');
-    return this.k.save({ ...p, ...updates });
+    return this.k.save({ ...p, ...updates }, { reviewedDocumentItems: !!supplierQuote });
   }
   bulk(value) {
     if (

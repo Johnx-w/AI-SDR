@@ -21,6 +21,71 @@ function setup(t) {
     lib.upload({ name, bytes, mode, site: 'honeybadgerblinds.com', key: randomUUID(), ...extra });
   return { k, lib, upload };
 }
+test('供应商报价分别审核金额和配图，校对保留原始单元格及操作用途', async (t) => {
+  const { k, lib, upload } = setup(t);
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet('供方');
+  sheet.addRows([
+    ['完整型号', '配置', '对客参考价', '币种', '计价单位'],
+    ['WT-007', '标准款', '2.75', 'USD', '件'],
+    ['WT-007', '电动款', '4.75', 'USD', '套'],
+    ['WT-008', '箱装款', '5.15', 'EUR', ''],
+  ]);
+  const { id, documentId } = await upload(
+    '逐项核对.xlsx',
+    Buffer.from(await book.xlsx.writeBuffer()),
+  );
+  const [region] = lib.detail(id).documents[0].extraction.quoteRegions;
+  const mapping = { version: lib.get(id).version, region: region.id, mapping: region.mapping };
+  const { token } = await mapQuoteRegion(lib, id, documentId, mapping);
+  await mapQuoteRegion(lib, id, documentId, { ...mapping, token });
+  const change = (quoteReview) =>
+    lib.edit(id, { version: lib.get(id).version, quoteReview: { documentId, ...quoteReview } });
+  const read = () => workbookPage(k.db, id, documentId, { sheet: '供方', region: region.id }).rows;
+  const standard = '["供方",2]';
+  const motor = '["供方",3]';
+  const missing = '["供方",4]';
+  assert.throws(() => change({ action: 'approve', keys: [missing], reviewer: 'QA' }), {
+    status: 400,
+  });
+  change({ action: 'approve', keys: [standard, motor], reviewer: 'QA' });
+  change({ action: 'edit', key: standard, ref: 'C2', value: '2.80', kind: 'adjustment' });
+  const [a, b, c] = read();
+  assert.equal(a.review.eligible, false);
+  assert.equal(b.review.eligible, true);
+  assert.equal(c.review.eligible, false);
+  const price = a.review.cells.find(({ field }) => field === '参考价格');
+  assert.deepEqual(
+    [price.raw, price.candidate, price.value, price.edit.kind, price.sourceRef],
+    ['2.75', '2.75', '2.80', 'adjustment', 'C2'],
+  );
+  assert.equal(lib.detail(id).quoteReview.status, 'partial');
+  change({ action: 'approve', keys: [standard], reviewer: 'QA' });
+  assert.deepEqual(
+    read().map(({ review }) => review.eligible),
+    [true, true, false],
+  );
+  lib.edit(id, { version: lib.get(id).version, name: '已校对的供应商表' });
+  const ask = (ids, question) =>
+    answerMailQuestion(k, { ...box, knowledgeProductIds: ids }, question);
+  assert.match(ask([id], 'WT-007 标准款报价？').body, /USD 2\.80 \/ 件/u);
+  assert.match(ask([id], 'WT-007 电动款报价？').body, /USD 4\.75 \/ 套/u);
+  assert.doesNotMatch(ask([id], 'WT-007 报价？').body, /2\.80|4\.75/u);
+  assert.doesNotMatch(ask([], 'WT-007 标准款报价？').body, /2\.80/u);
+  assert.doesNotMatch(ask([id], 'WT-008 箱装款报价？').body, /5\.15/u);
+  change({
+    action: 'edit',
+    key: standard,
+    ref: 'C2',
+    value: '2.75',
+    kind: 'correction',
+    sourceRef: 'C2',
+  });
+  assert.equal(
+    read()[0].review.cells.find(({ field }) => field === '参考价格').edit.kind,
+    'correction',
+  );
+});
 test('单图可仅登记名字、品类与关键词，全程不调用模型', async (t) => {
   const { lib, upload } = setup(t);
   const bytes = await sharp({ create: { width: 30, height: 20, channels: 3, background: 'white' } })
@@ -68,8 +133,13 @@ for (const ext of ['pdf', 'docx', 'xlsx'])
       单位: 'PC',
       币种: 'USD',
     });
-    assert.equal(row.photos.length, 1);
-    const bytes = k.documents.photos.image(result.id, result.documentId, row.photos[0].id);
+    assert.equal(row.photos.length, ext === 'xlsx' ? 0 : 1);
+    const asset = ext === 'xlsx' ? extraction.figures[0].assetId : row.photos[0].id;
+    if (ext === 'xlsx') {
+      assert.equal(extraction.figures[0].purpose, 'pending');
+      assert.equal(extraction.figures[0].candidates[0].model, 'QF-019');
+    }
+    const bytes = k.documents.photos.image(result.id, result.documentId, asset);
     assert.equal((await sharp(bytes).metadata()).format, 'jpeg');
   });
 
@@ -120,7 +190,7 @@ test('普通 Excel 即使没有价格，完整同行图也可按型号预览并�
   assert.deepEqual(draft('SL-203'), []);
 });
 
-test('跨行原图只关联人工选中的款式，且共用图不替代邮件主图', async (t) => {
+test('跨行图按明确图注给候选，须逐配置确认，共用图不替代邮件主图', async (t) => {
   const { k, lib, upload } = setup(t);
   const workbook = new ExcelJS.Workbook();
   const hand = workbook.addWorksheet('手动款');
@@ -128,14 +198,17 @@ test('跨行原图只关联人工选中的款式，且共用图不替代邮件�
   const headers = ['型号', '配置', '图片', 'Unit Price (USD)', '单位', '说明'];
   hand.addRows([
     headers,
-    ['QF-019', '标准版', null, 2.75, '件', '使用系列安装说明'],
+    ['QF-019', '标准版', null, 2.75, '件', '标准版修订'],
     ['QF-019-H', '加强版', null, 3.1, '件', '使用系列安装说明'],
     ['QF-020', '入门版', null, 2.1, '件', '无图片'],
+    ['QF-019', '室外版', null, 6.3, '件', '同表同号配置对照'],
   ]);
+  hand.getCell('C4').value = '共用图：QF-019（标准版）及 QF-019-H（加强版）安装示意';
   motor.addRows([headers, ['QF-019', '电动版', null, 4.2, '件']]);
-  for (const [color, end] of [
-    ['red', 2],
-    ['green', 3],
+  for (const [color, start, end] of [
+    ['red', 1, 2],
+    ['green', 1, 3],
+    ['blue', 3, 5],
   ]) {
     const buffer = await sharp({
       create: { width: 20, height: 20, channels: 3, background: color },
@@ -143,7 +216,7 @@ test('跨行原图只关联人工选中的款式，且共用图不替代邮件�
       .png()
       .toBuffer();
     hand.addImage(workbook.addImage({ buffer, extension: 'png' }), {
-      tl: { col: 2, row: 1 },
+      tl: { col: 2, row: start },
       br: { col: 3, row: end },
     });
   }
@@ -152,58 +225,90 @@ test('跨行原图只关联人工选中的款式，且共用图不替代邮件�
     '供应商配图.xlsx',
     Buffer.from(await workbook.xlsx.writeBuffer()),
   );
-  const [source] = lib.detail(id).documents[0].extraction.figures;
+  for (const region of lib.detail(id).documents[0].extraction.quoteRegions) {
+    const mapping = { region: region.id, version: lib.get(id).version, mapping: region.mapping };
+    const { token } = await mapQuoteRegion(lib, id, documentId, mapping);
+    await mapQuoteRegion(lib, id, documentId, { ...mapping, token });
+  }
+  const figures = lib.detail(id).documents[0].extraction.figures;
+  const source = figures.find((f) => f.source === '手动款!C2:C3');
+  const main = figures.find((f) => f.source === '手动款!C2');
+  const unexplained = figures.find((f) => f.source === '手动款!C4:C5');
   assert.equal(source.source, '手动款!C2:C3');
-  assert.ok(source.reviewKey);
+  assert.deepEqual(
+    source.candidates.map((candidate) => candidate.configuration),
+    ['标准版', '加强版'],
+  );
+  assert.deepEqual(unexplained.candidates, []);
+  assert.deepEqual(
+    main.candidates.map((candidate) => candidate.configuration),
+    ['标准版'],
+  );
+  assert.deepEqual(
+    lib.detail(id).documents[0].extraction.figures.map((figure) => figure.purpose),
+    ['pending', 'pending', 'pending'],
+  );
   const photos = k.documents.photos;
-  assert.deepEqual(
-    photos.list(id, documentId, {}).rows.map((row) => row.variant),
-    ['标准版', '加强版', '入门版', '电动版'],
-  );
   const read = (sheet) => workbookPage(k.db, id, documentId, { sheet }).rows;
-  assert.deepEqual(
-    read('手动款').map((row) => row.photos.map((photo) => photo.slot)),
-    [['主图'], [], []],
-  );
-
-  const use = (item, key = source.reviewKey) =>
-    photos.change(id, documentId, {
-      sheet: '手动款',
-      item,
-      slot: '共用图',
-      expectedId: null,
-      figure: { index: source.index, key },
+  const standard = '["手动款",2]';
+  const reinforced = '["手动款",3]';
+  const use = (key, purpose, keys) =>
+    lib.edit(id, {
+      version: lib.get(id).version,
+      quoteReview: {
+        documentId,
+        action: 'picture',
+        reviewer: 'QA',
+        key,
+        purpose,
+        keys,
+        allowAttachment: true,
+      },
     });
-  await assert.rejects(use('QF-019', '0'.repeat(64)), { status: 409 });
-  await use('QF-019');
-  await use('QF-019-H');
+  const attach = (query) => photos.automatically(photos.options([documentId], query), query);
+  assert.deepEqual(attach('QF-019 标准版'), []);
+  use(main.reviewKey, 'main', [standard]);
+  use(source.reviewKey, 'shared', [standard, reinforced]);
   assert.deepEqual(
     read('手动款').map((row) => row.photos.map((photo) => photo.slot)),
-    [['主图', '共用图'], ['共用图'], []],
+    [['主图', '共用图'], ['共用图'], [], []],
   );
   assert.ok(read('手动款')[1].photos[0].origin.includes('手动款!C2:C3'));
   assert.deepEqual(read('电动款')[0].photos, []);
-  lib.edit(id, { version: lib.get(id).version, status: 'approved', approvedBy: 'QA' });
-
-  const attach = (query) => photos.automatically(photos.options([documentId], query), query);
   assert.deepEqual(
-    attach('手动款 QF-019').map((image) => image.name),
+    attach('手动款 QF-019 标准版').map((image) => image.name),
     ['QF-019.jpg'],
   );
-  assert.deepEqual(attach('手动款 QF-019-H'), []);
-  const shared = read('手动款')[0].photos.find((photo) => photo.slot === '共用图');
-  await photos.change(id, documentId, {
-    sheet: '手动款',
-    item: 'QF-019',
-    slot: '共用图',
-    expectedId: shared.id,
-    remove: true,
+  for (const query of [
+    'QF-019',
+    'QF-019-H 加强版',
+    'QF-019 室外版',
+    'QF-019 电动版',
+    'QF-019 标准版 不要图片',
+  ])
+    assert.deepEqual(attach(query), []);
+  const prior = lib.get(id).version;
+  lib.edit(id, {
+    version: prior,
+    quoteReview: {
+      documentId,
+      action: 'edit',
+      key: standard,
+      ref: 'B2',
+      sourceRef: 'F2',
+      value: '标准版修订',
+      kind: 'correction',
+    },
   });
-  assert.deepEqual(
-    read('手动款')[0].photos.map((photo) => photo.slot),
-    ['主图'],
-  );
+  assert.deepEqual(read('手动款')[0].photos, []);
   assert.ok(read('手动款')[1].photos[0].origin.includes('手动款!C2:C3'));
+  const historic = lib
+    .detail(id, prior)
+    .documents[0].extraction.figures.find((figure) => figure.reviewKey === source.reviewKey);
+  assert.deepEqual(
+    historic.bindings.map(({ key }) => key),
+    [standard, reinforced],
+  );
 });
 
 test('Markdown 清单保存多图、原位改价、版本校对及历史，重复型号与外链保留人工确认', async (t) => {
@@ -369,8 +474,18 @@ test('陌生工作簿按区域解释合并表头、冲突和缺值，并保留�
     sheet: '供应商原表',
     region: regions[1].id,
   }).rows;
-  const correction = { documentId, sheet: '供应商原表', ref: 'D7', value: '2.80' };
-  const product = lib.edit(id, { version: lib.get(id).version, cellEdits: [correction] });
+  const product = lib.edit(id, {
+    version: lib.get(id).version,
+    quoteReview: {
+      documentId,
+      action: 'edit',
+      key: '["供应商原表",7]',
+      ref: 'D7',
+      value: '2.80',
+      kind: 'adjustment',
+    },
+  });
+  const correction = product.cellEdits[0];
   const mapping = {
     ...regions[0].mapping,
     fields: { ...regions[0].mapping.fields, minimum: 4, price: 5 },
@@ -478,6 +593,7 @@ test(
     const { id, documentId, warning } = await upload('旧报价.xls', original);
     assert.equal(warning, '');
     assert.deepEqual(k.documents.get(id, documentId).bytes, original);
+    const { figures } = lib.detail(id).documents[0].extraction;
     const [manual, motor] = workbookPage(k.db, id, documentId, { sheet: '旧表' }).rows;
     const expectations = [
       [manual, 'LX-001', 'D2', '11/4', 2.75, 'C2', 0],
@@ -488,9 +604,9 @@ test(
       assert.equal(row.quote.evidence.price.ref, ref);
       assert.equal(row.quote.evidence.price.formula, formula);
       assert.equal(Number(row.cells.find((c) => c.field === '参考价格').value), amount);
-      assert.equal(row.photos.length, 1);
-      assert.equal(row.photos[0].origin, '原件 · 旧表!' + anchor);
-      const jpeg = k.documents.photos.image(id, documentId, row.photos[0].id);
+      assert.equal(row.photos.length, 0);
+      const picture = figures.find((f) => f.source === '旧表!' + anchor);
+      const jpeg = k.documents.photos.image(id, documentId, picture.assetId);
       const means = (await sharp(jpeg).stats()).channels.map((channel) => channel.mean);
       assert.equal(means[dominantChannel], Math.max(...means));
     }

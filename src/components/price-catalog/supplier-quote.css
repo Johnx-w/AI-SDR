@@ -113,3 +113,52 @@
 .supplier-issues {
   padding-inline-start: 1.1rem;
 }
+
+.supplier-review-layout,
+.supplier-workspace {
+  min-width: 0;
+}
+
+@media (min-width: 1160px) {
+  .supplier-with-source {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(14rem, 0.7fr);
+    align-items: start;
+    gap: 0.8rem;
+  }
+}
+
+.supplier-row-review,
+.supplier-cell-audit,
+.supplier-picture-description,
+.supplier-picture-targets {
+  display: grid;
+  gap: 0.35rem;
+  overflow-wrap: anywhere;
+}
+
+.supplier-row-review > *,
+.supplier-picture-description > *,
+.supplier-picture-targets label > *,
+.supplier-cell-audit input,
+.supplier-cell-audit select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.supplier-picture-targets label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.supplier-picture-list .photo-candidate {
+  flex-wrap: wrap;
+}
+
+.supplier-panel > a > img {
+  display: block;
+  max-width: min(100%, 15rem);
+  max-height: 13rem;
+  object-fit: contain;
+}

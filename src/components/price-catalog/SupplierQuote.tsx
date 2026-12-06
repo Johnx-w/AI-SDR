@@ -1,13 +1,15 @@
-import { useEffect, useState, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import {
   materialsRequest,
   messageOf,
   sendJson,
   type QuoteMapping,
+  type QuoteReviewChange,
   type QuoteRegion,
   type QuoteSource,
 } from '../../services/materials';
 import { UploadedQuote } from './UploadedQuote';
+import { SupplierPictures } from './SupplierPictures';
 import './supplier-quote.css';
 
 const fields = {
@@ -61,6 +63,10 @@ function OriginalRows({
   );
   const [data, setData] = useState<Originals>();
   const [error, setError] = useState('');
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (window.innerWidth < 1160) panel.current?.scrollIntoView({ block: 'nearest' });
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     setData(undefined);
@@ -84,7 +90,7 @@ function OriginalRows({
     return () => controller.abort();
   }, [path, region.sheet, start, focus]);
   return (
-    <section className="supplier-panel" aria-label="工作表原文">
+    <section className="supplier-panel" aria-label="工作表原文" ref={panel}>
       <header className="supplier-actions">
         <h3>{region.sheet} · 原表</h3>
         <button className="kb-text" onClick={onClose}>
@@ -334,6 +340,9 @@ export function SupplierQuote({
   supplier,
   version,
   onConfirm,
+  onReview,
+  photosOnly,
+  canReview,
   ...props
 }: Omit<ComponentProps<typeof UploadedQuote>, 'region' | 'onSource' | 'version'> & {
   regions: QuoteRegion[];
@@ -341,80 +350,131 @@ export function SupplierQuote({
   supplier?: string;
   version: number;
   onConfirm: (action: () => Promise<unknown>) => Promise<boolean>;
+  onReview: (change: QuoteReviewChange) => Promise<boolean>;
+  photosOnly: boolean;
+  canReview: boolean;
 }) {
   const [selected, setSelected] = useState(regions[0].id);
   const [editing, setEditing] = useState(false);
-  const [source, setSource] = useState<string[]>();
+  const [source, setSource] = useState<{ region: QuoteRegion; refs: string[] }>();
+  const [reviewer, setReviewer] = useState('');
   const region = regions.find((candidate) => candidate.id === selected) || regions[0];
   const path = '/' + props.product + '/document/' + props.doc;
   const sheet = region.rowSheet || region.sheet;
   return (
     <section aria-label="供应商报价区域">
       {supplier && <p>供应商：{supplier}</p>}
-      <div className="supplier-actions">
-        <label>
-          报价区域
-          <select
-            value={region.id}
-            onChange={(e) => {
-              setSelected(e.target.value);
-              setEditing(false);
-              setSource(undefined);
-            }}
-          >
-            {regions.map((region) => (
-              <option key={region.id} value={region.id}>
-                {region.sheet} · {region.title || '区域 ' + region.index}
-                {region.status === 'confirmed' ? ' · 已确认' : ' · 待确认'}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button className="kb-text" onClick={() => setSource([])}>
-          查看原表
-        </button>
-        {props.writable && (
-          <button className="kb-text" onClick={() => setEditing(!editing)}>
-            {region.status === 'confirmed' ? '调整区域映射' : '确认区域映射'}
-          </button>
+      {canReview && (
+        <div className="supplier-actions">
+          <label>
+            审核人
+            <input
+              value={reviewer}
+              maxLength={100}
+              disabled={!props.writable}
+              onChange={(event) => setReviewer(event.target.value)}
+            />
+          </label>
+        </div>
+      )}
+      <div className={'supplier-review-layout' + (source ? ' supplier-with-source' : '')}>
+        <div className="supplier-workspace">
+          {photosOnly ? (
+            <SupplierPictures
+              product={props.product}
+              doc={props.doc}
+              figures={props.figures}
+              version={version}
+              writable={props.writable}
+              reviewer={reviewer}
+              onChange={onReview}
+              onSource={(picture) => {
+                const origin =
+                  regions.find((region) => region.sheet === picture.sheet) ||
+                  regions.find((region) => picture.source.startsWith(region.sheet + '!'));
+                if (origin)
+                  setSource({
+                    region: origin,
+                    refs: [
+                      ...(picture.range?.split(':') || []),
+                      ...(picture.captionRef ? [picture.captionRef] : []),
+                    ],
+                  });
+              }}
+            />
+          ) : (
+            <>
+              <div className="supplier-actions">
+                <label>
+                  报价区域
+                  <select
+                    value={region.id}
+                    onChange={(e) => {
+                      setSelected(e.target.value);
+                      setEditing(false);
+                      setSource(undefined);
+                    }}
+                  >
+                    {regions.map((region) => (
+                      <option key={region.id} value={region.id}>
+                        {region.sheet} · {region.title || '区域 ' + region.index}
+                        {region.status === 'confirmed' ? ' · 已确认' : ' · 待确认'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button className="kb-text" onClick={() => setSource({ region, refs: [] })}>
+                  查看原表
+                </button>
+                {props.writable && (
+                  <button className="kb-text" onClick={() => setEditing(!editing)}>
+                    {region.status === 'confirmed' ? '调整区域映射' : '确认区域映射'}
+                  </button>
+                )}
+              </div>
+              {region.historical && region.status !== 'confirmed' && (
+                <p>已按同一供应商的已确认表头建议列映射。请预览后确认。</p>
+              )}
+              <SavedEdits edits={region.reviewEdits} />
+              {editing && props.writable && (
+                <MappingEditor
+                  key={region.id + version}
+                  region={region}
+                  path={path}
+                  version={version}
+                  onConfirm={onConfirm}
+                  onClose={() => setEditing(false)}
+                />
+              )}
+              {region.status === 'unmapped' ? (
+                <p>请从原表核对表头和单价列，再确认区域映射。</p>
+              ) : (
+                <UploadedQuote
+                  key={region.id}
+                  {...props}
+                  region={region.id}
+                  version={version}
+                  figures={[]}
+                  sheets={props.sheets.filter((candidate) => candidate.name === sheet)}
+                  onSource={(refs) => setSource({ region, refs })}
+                  reviewer={reviewer}
+                  onReview={onReview}
+                />
+              )}
+            </>
+          )}
+        </div>
+        {source && (
+          <OriginalRows
+            key={source.region.id + source.refs.join(',')}
+            path={path}
+            name={file}
+            region={source.region}
+            focus={source.refs}
+            onClose={() => setSource(undefined)}
+          />
         )}
       </div>
-      {region.historical && region.status !== 'confirmed' && (
-        <p>已按同一供应商的已确认表头建议列映射。请预览后确认。</p>
-      )}
-      <SavedEdits edits={region.reviewEdits} />
-      {source && (
-        <OriginalRows
-          key={region.id + source.join(',')}
-          path={path}
-          name={file}
-          region={region}
-          focus={source}
-          onClose={() => setSource(undefined)}
-        />
-      )}
-      {editing && props.writable && (
-        <MappingEditor
-          key={region.id + version}
-          region={region}
-          path={path}
-          version={version}
-          onConfirm={onConfirm}
-          onClose={() => setEditing(false)}
-        />
-      )}
-      {region.status === 'unmapped' ? (
-        <p>请从原表核对表头和单价列，再确认区域映射。</p>
-      ) : (
-        <UploadedQuote
-          key={region.id}
-          {...props}
-          region={region.id}
-          version={version}
-          sheets={props.sheets.filter((candidate) => candidate.name === sheet)}
-          onSource={setSource}
-        />
-      )}
     </section>
   );
 }

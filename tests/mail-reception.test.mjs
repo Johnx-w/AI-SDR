@@ -43,11 +43,22 @@ test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮�
   const request = { version: lib.get(id).version, region: region.id, mapping: region.mapping };
   const { token } = await mapQuoteRegion(lib, id, documentId, request);
   await mapQuoteRegion(lib, id, documentId, { ...request, token });
-  const edit = lib.edit(id, {
-    version: lib.get(id).version,
-    cellEdits: [{ documentId, sheet: 'Supplier', ref: 'E3', value: '3.125' }],
+  const change = (fields) =>
+    lib.edit(id, {
+      version: lib.get(id).version,
+      quoteReview: { documentId, reviewer: 'QA', ...fields },
+    });
+  const key = '["Supplier",3]';
+  change({ action: 'edit', key, ref: 'E3', kind: 'adjustment', value: '3.125' });
+  change({ action: 'approve', keys: [key] });
+  const [figure] = lib.detail(id).documents[0].extraction.figures;
+  change({
+    action: 'picture',
+    key: figure.reviewKey,
+    purpose: 'main',
+    keys: [key],
+    allowAttachment: true,
   });
-  lib.edit(id, { version: edit.version, status: 'approved', approvedBy: 'QA' });
   box.knowledgeProductIds = [id];
   h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
   h.s.draftPhotos = (sources, q) => k.documents.draftPhotos(sources, q);

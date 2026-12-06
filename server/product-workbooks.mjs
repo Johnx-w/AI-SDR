@@ -4,6 +4,12 @@ import { hasModelHeader } from './model-parameters.mjs';
 import { convertDocument } from './docling.mjs';
 import * as XLSX from 'xlsx/xlsx.mjs';
 import { sheetLayout, workbookHeader } from '../src/domain/workbook-layout.mjs';
+import {
+  loadSupplierQuoteState,
+  quotePicturesForRow,
+  supplierQuotePictures,
+  supplierQuoteRow,
+} from './supplier-quote-review.mjs';
 
 export const workbookType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -295,7 +301,7 @@ export function workbookPage(
   db,
   productId,
   documentId,
-  { sheet, page = 1, q = '', region = '', material = false },
+  { sheet, page = 1, q = '', region = '', material = false, revision, review = '' },
 ) {
   page = Number(page);
   if (
@@ -307,20 +313,48 @@ export function workbookPage(
     typeof q !== 'string' ||
     q.length > 200 ||
     typeof region !== 'string' ||
-    region.length > 200
+    region.length > 200 ||
+    !['', 'pending', 'approved'].includes(review)
   )
     throw fail(400, '工作表或页码无效');
   const document = db
     .prepare(
-      "SELECT json_extract(extraction,'$.mode') AS mode FROM product_documents WHERE id=? AND product_id=?",
+      "SELECT json_extract(extraction,'$.mode') AS mode, json_type(extraction,'$.quoteRegions') AS supplier FROM product_documents WHERE id=? AND product_id=?",
     )
     .get(documentId, productId);
   if (!document) throw fail(404, '产品原文件不存在');
+  let product,
+    state,
+    historical = false;
+  if (document.supplier) {
+    product = JSON.parse(
+      db.prepare('SELECT data FROM product_knowledge WHERE id=?').get(productId).data,
+    );
+    if (revision && Number(revision) !== product.version) {
+      const stored = db
+        .prepare('SELECT data FROM material_versions WHERE product_id=? AND revision=?')
+        .get(productId, Number(revision));
+      if (!stored) throw fail(404, '此素材版本不存在');
+      product = JSON.parse(stored.data);
+      historical = true;
+    }
+    if (!product.documentIds?.includes(documentId)) throw fail(404, '此版本没有该报价原件');
+    state = loadSupplierQuoteState(db, product, documentId);
+  }
   const where =
     'WHERE document_id=? AND sheet=?' +
     (q ? ' AND instr(lower(label), lower(?))>0' : '') +
-    (region ? " AND json_extract(data,'$[0].quote.regionId')=?" : '');
-  const args = [documentId, sheet, ...(q ? [q] : []), ...(region ? [region] : [])];
+    (region ? " AND json_extract(data,'$[0].quote.regionId')=?" : '') +
+    (review && state
+      ? ` AND json_array(sheet,row_number) ${review === 'pending' ? 'NOT ' : ''}IN (SELECT value FROM json_each(?))`
+      : '');
+  const args = [
+    documentId,
+    sheet,
+    ...(q ? [q] : []),
+    ...(region ? [region] : []),
+    ...(review && state ? [JSON.stringify(Object.keys(state.rows))] : []),
+  ];
   const { total } = db
     .prepare('SELECT count(*) AS total FROM product_workbook_rows ' + where)
     .get(...args);
@@ -334,9 +368,25 @@ export function workbookPage(
     .map((row) => {
       const cells = JSON.parse(row.data);
       const quote = cells[0]?.quote;
-      return { number: row.row_number, cells, ...(quote && { quote }) };
+      const current =
+        quote && supplierQuoteRow(documentId, sheet, row.row_number, cells, product, state);
+      const sealed = historical && state?.rows[current?.key];
+      return {
+        number: row.row_number,
+        cells,
+        ...(quote && {
+          quote,
+          review: sealed
+            ? { ...sealed.row, eligible: true, reviewer: sealed.reviewer, approvedAt: sealed.at }
+            : current,
+        }),
+      };
     });
-  if (material || document.mode === 'quote_catalog') {
+  if (document.supplier) {
+    const pictures = supplierQuotePictures(db, product, documentId, undefined, { historical });
+    for (const row of rows)
+      row.photos = row.review ? quotePicturesForRow(pictures, row.review.key) : [];
+  } else if (material || document.mode === 'quote_catalog') {
     const photos = db
       .prepare(
         "SELECT item,id,slot,origin FROM workbook_image_assets WHERE document_id=? AND sheet=? AND active=1 AND item IN (SELECT value FROM json_each(?)) ORDER BY slot!='主图',slot",

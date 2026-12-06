@@ -17,6 +17,11 @@ import { parseWorkbook, workbookType } from './product-workbooks.mjs';
 import { convertLegacyWorkbook, legacyWorkbookType } from './legacy-workbooks.mjs';
 import { hasSupplierQuote, readSupplierQuote } from './supplier-workbooks.mjs';
 import { quoteMode, readQuoteCatalog } from './quote-catalog.mjs';
+import {
+  initSupplierQuoteReviews,
+  supplierPictureId,
+  supplierPictureSheet,
+} from './supplier-quote-review.mjs';
 
 // The product JSON endpoint accepts Base64; the material library uploads original bytes.
 export const MAX_PRODUCT_DOCUMENT_BYTES = 10 * 1024 * 1024;
@@ -240,6 +245,7 @@ export class ProductDocuments {
       'CREATE TABLE IF NOT EXISTS product_converted_workbooks (document_id TEXT PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID',
     );
     this.photos = new WorkbookPhotos(db);
+    initSupplierQuoteReviews(db);
   }
   draftPhotos(
     sources,
@@ -456,7 +462,23 @@ export class ProductDocuments {
       if (figures) {
         this.db.prepare('DELETE FROM product_quote_figures WHERE document_id=?').run(id);
         const insert = this.db.prepare('INSERT INTO product_quote_figures VALUES(?,?,?)');
-        figures.forEach((f, i) => insert.run(id, i, f.jpeg));
+        const saveImage = this.db.prepare(
+          'INSERT OR IGNORE INTO workbook_image_assets(id,document_id,sheet,item,slot,origin,sha,jpeg) VALUES(?,?,?,?,?,?,?,?)',
+        );
+        figures.forEach((f, i) => {
+          if (extraction.quoteRegions && f.sha)
+            saveImage.run(
+              supplierPictureId(id, f.reviewKey),
+              id,
+              supplierPictureSheet,
+              f.reviewKey,
+              '原表图片',
+              f.source,
+              f.sha,
+              f.jpeg,
+            );
+          else insert.run(id, i, f.jpeg);
+        });
       }
       this.db
         .prepare(

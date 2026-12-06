@@ -22,7 +22,18 @@ export const acceptMaterials =
   '.pdf,.docx,.doc,.pptx,.xlsx,.xls,.md,.markdown,.txt,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov';
 export type Site = { site: string; brand: string };
 export type Reference = { documentId: string; location: string; text: string };
-export type Correction = { documentId: string; sheet: string; ref: string; value: string };
+export type Correction = {
+  documentId: string;
+  sheet: string;
+  ref: string;
+  value: string;
+  kind?: 'correction' | 'adjustment';
+  raw?: string;
+  candidate?: string;
+  sourceRef?: string;
+  sourceText?: string;
+  changedAt?: string;
+};
 export type Material = {
   id: string;
   name: string;
@@ -112,7 +123,51 @@ export type ProductField = {
   sheet?: string;
   ownerRef?: string;
 };
-export type QuoteFigure = { label: string; source: string; index: number; reviewKey?: string };
+export type QuoteTarget = {
+  key: string;
+  model: string;
+  configuration: string;
+  sheet: string;
+  number?: number;
+  ready?: boolean;
+  regionId?: string;
+};
+export type QuotePictureUse = 'pending' | 'main' | 'detail' | 'shared' | 'reference';
+export type QuoteFigure = {
+  label: string;
+  source: string;
+  index: number;
+  reviewKey?: string;
+  assetId?: string;
+  sheet?: string;
+  range?: string;
+  captionRef?: string;
+  caption?: string;
+  purpose?: QuotePictureUse;
+  suggestion?: QuotePictureUse;
+  allowAttachment?: boolean;
+  candidates?: QuoteTarget[];
+  bindings?: QuoteTarget[];
+  reviewer?: string;
+};
+export type QuoteReviewChange =
+  | {
+      action: 'edit';
+      key: string;
+      ref: string;
+      value: string;
+      kind: 'correction' | 'adjustment';
+      sourceRef?: string;
+    }
+  | { action: 'approve' | 'withdraw'; keys: string[]; reviewer: string }
+  | {
+      action: 'picture';
+      key: string;
+      purpose: QuotePictureUse;
+      keys: string[];
+      allowAttachment: boolean;
+      reviewer: string;
+    };
 export type QuoteMapping = {
   headerStart: number;
   headerEnd: number;
@@ -201,6 +256,11 @@ export type Product = {
 };
 export type MaterialDetail = {
   product: Product;
+  quoteReview?: {
+    approvedRows: number;
+    approvedPictures: number;
+    status: 'partial' | 'approved' | 'pending';
+  };
   confirmedParameters?: ModelParameter[];
   confirmedImages?: ReviewImage[];
   documents: StoredDocument[];

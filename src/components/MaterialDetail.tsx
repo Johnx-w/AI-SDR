@@ -631,7 +631,7 @@ export function MaterialDocument({
                           >
                             {showQuote ? '图文清单' : knowledge ? '答复规则' : '工作表数据'}
                           </button>
-                          {(showQuote || knowledge) && (
+                          {((showQuote && !quoteRegions?.length) || knowledge) && (
                             <button
                               className="kb-text"
                               aria-pressed={workbookView === 'fields'}
@@ -658,7 +658,7 @@ export function MaterialDocument({
                             sheet={activeSheet.name}
                             revision={p.version}
                           />
-                        ) : workbookView === 'photos' ? (
+                        ) : workbookView === 'photos' && !quoteRegions?.length ? (
                           <WorkbookPhotos
                             key={doc.id + revision}
                             product={id}
@@ -675,6 +675,11 @@ export function MaterialDocument({
                             file={doc.name}
                             supplier={doc.supplier}
                             version={p.version}
+                            revision={p.version}
+                            photosOnly={workbookView === 'photos'}
+                            canReview={
+                              active && p.status !== 'archived' && p.documentIds?.[0] === doc.id
+                            }
                             regions={quoteRegions}
                             sheets={sheets}
                             terms={doc.extraction.terms || []}
@@ -683,6 +688,18 @@ export function MaterialDocument({
                             writable={!!writable && p.documentIds?.[0] === doc.id}
                             onSave={savePrice}
                             onConfirm={(action) => perform(action, '区域映射已确认')}
+                            onReview={(change) =>
+                              save(
+                                { quoteReview: { documentId: doc.id, ...change } },
+                                change.action === 'edit'
+                                  ? '报价校对已保存'
+                                  : change.action === 'picture'
+                                    ? '配图审核已保存'
+                                    : change.action === 'withdraw'
+                                      ? '报价审核已撤回'
+                                      : '报价已审核',
+                              )
+                            }
                             pdf={false}
                             workbook
                             onPage={viewOriginal}
@@ -878,12 +895,16 @@ export function MaterialDocument({
                   <dd>{data.sites.join('、') || '未分配'}</dd>
                   <dt>审核状态</dt>
                   <dd>
-                    {documentReview && p.status === 'approved'
-                      ? '已确认 ' +
-                        ((data.confirmedParameters?.length ?? 0) +
-                          (data.confirmedImages?.length ?? 0)) +
-                        ' 项'
-                      : statusName(p.status)}
+                    {data.quoteReview && p.status === 'approved'
+                      ? data.quoteReview.status === 'partial'
+                        ? '部分已审核'
+                        : '已审核'
+                      : documentReview && p.status === 'approved'
+                        ? '已确认 ' +
+                          ((data.confirmedParameters?.length ?? 0) +
+                            (data.confirmedImages?.length ?? 0)) +
+                          ' 项'
+                        : statusName(p.status)}
                   </dd>
                 </dl>
                 {doc?.extraction?.mode && (
@@ -996,7 +1017,7 @@ export function MaterialDocument({
                         上传新版本
                       </button>
                     )}
-                    {p.status === 'draft' && !documentReview && (
+                    {p.status === 'draft' && !documentReview && !quoteRegions?.length && (
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
