@@ -617,7 +617,9 @@ export function ProductKnowledgePage() {
                                       {[
                                         m.format,
                                         m.size ? fileSize(m.size) : '',
-                                        statusName(m.status),
+                                        m.contentType === 'video/mp4' && m.status !== 'archived'
+                                          ? '已保存原片'
+                                          : statusName(m.status),
                                       ]
                                         .filter(Boolean)
                                         .join(' · ')}
@@ -627,17 +629,19 @@ export function ProductKnowledgePage() {
                               </div>
                             </td>
                             <td>
-                              {m.parseMode === 'asset_only'
-                                ? '不解析 · 原件直发'
-                                : m.parseMode === 'quote_catalog'
-                                  ? '图文报价清单'
-                                  : m.parseMode === 'model_parameters'
-                                    ? '型号参数'
-                                    : m.extractionStatus === 'manual'
-                                      ? '人工录入'
-                                      : m.format === 'Excel'
-                                        ? '表格解析'
-                                        : '分块存储'}
+                              {m.contentType === 'video/mp4'
+                                ? 'MP4 原片'
+                                : m.parseMode === 'asset_only'
+                                  ? '不解析 · 原件直发'
+                                  : m.parseMode === 'quote_catalog'
+                                    ? '图文报价清单'
+                                    : m.parseMode === 'model_parameters'
+                                      ? '型号参数'
+                                      : m.extractionStatus === 'manual'
+                                        ? '人工录入'
+                                        : m.format === 'Excel'
+                                          ? '表格解析'
+                                          : '分块存储'}
                             </td>
                             <td>
                               {m.format === 'Excel' &&
@@ -649,7 +653,9 @@ export function ProductKnowledgePage() {
                             <td>{m.updatedAt.slice(0, 10)}</td>
                             <td>
                               <span className={'kb-state ' + m.extractionStatus}>
-                                {statuses[m.extractionStatus]}
+                                {m.contentType === 'video/mp4'
+                                  ? '可播放'
+                                  : statuses[m.extractionStatus]}
                               </span>
                             </td>
                             <td>
@@ -827,7 +833,7 @@ export function ProductKnowledgePage() {
                 </>
               )}
               {parseMode === 'rich_layout_recognition' && (
-                <p>PDF 和 Word 产品资料可在解析详情中对照原文，分别确认参数和配图。</p>
+                <p>PDF、Word、图片、TXT 和 Markdown 可在解析详情中对照原文并分项审核。</p>
               )}
               {parseMode === 'quote_catalog' && (
                 <p>
@@ -857,8 +863,8 @@ export function ProductKnowledgePage() {
                 onChange={(e) => void upload(Array.from(e.target.files || []))}
               />
               <p>
-                文档和图片每份最多 {documentLimitMiB} MiB，视频 {videoLimitMiB} MiB。选择“不解析 ·
-                原件直发”可保留完整文件。在已有的“编辑资料”中填写品类和关键词，用于匹配客户问题。
+                文档和图片每份最多 {documentLimitMiB} MiB，视频 {videoLimitMiB} MiB。MP4 自动保存为
+                原片，可在素材详情播放和设置外发许可。
               </p>
             </dialog>
           )}

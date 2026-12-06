@@ -1024,10 +1024,10 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
     id: 'faq_' + 'a'.repeat(32),
     version: 0,
     question: '如何获取产品目录？',
-    answer: '可提供产品目录和安装演示。',
+    answer: '可提供产品目录。',
     category: '选型',
     keywords: ['catalogue'],
-    attachments: files,
+    attachments: [pdf],
   };
   const care = {
     id: 'faq_' + 'b'.repeat(32),
@@ -1046,7 +1046,7 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
     answerMailQuestion(k, settings, '安装培训').sources.some(
       (s) => s.documentId === video.documentId,
     ),
-    true,
+    false,
   );
   assert.deepEqual(answerMailQuestion(k, settings, 'How many holidays?').sources, []);
   const cases = [
@@ -1059,10 +1059,8 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
     },
     {
       question: 'Could you send the installation walkthrough video, no PDF?',
-      target: lib.get(video.productId).name,
-      file: video,
-      body: 'The installation video is attached.',
-      explicitFormat: true,
+      body: '',
+      noAutomaticOriginal: true,
     },
     { question: 'What do you recommend for cleaning?', target: care.question, body: care.answer },
     { question: 'How many holidays?', body: '' },
@@ -1111,6 +1109,7 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
               const i = c.target ? evidence.findIndex((s) => s.item === c.target) : -1;
               if (c.target) assert.ok(i >= 0, 'missing ' + c.target);
               if (c.target === faq.question) assert.match(evidence[i].field, /选型.*catalogue/);
+              if (c.noAutomaticOriginal) assert.ok(evidence.every((s) => !s.originals?.length));
               if (c.explicitFormat)
                 assert.deepEqual(
                   [...new Set(evidence.flatMap((s) => (s.originals || []).map((a) => a.name)))],

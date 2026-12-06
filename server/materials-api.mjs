@@ -283,6 +283,7 @@ export async function handleMaterials({
       return data;
     };
     if (
+      type !== types.mp4 &&
       (isPagedMaterial(type) ||
         [workbookType, legacyWorkbookType, types.md].includes(type) ||
         ['model_parameters', 'rich_layout_recognition', quoteMode].includes(q.mode)) &&
@@ -312,6 +313,8 @@ export async function handleMaterials({
     return json(response, 200, { id, version: product.version });
   }
   if (id && op === 'extract' && docId && method === 'POST') {
+    if (knowledge.documents.list(id).some((d) => d.id === docId && d.contentType === types.mp4))
+      throw fail(400, 'MP4 仅保存原件，无需解析。');
     if (q.reparse === '1') {
       const { product, documents } = library.detail(id);
       if (

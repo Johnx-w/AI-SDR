@@ -295,7 +295,9 @@ def main():
         allowed_formats=[fmt],
         format_options={
             InputFormat.MD: MarkdownFormatOption(
-                backend_options=MarkdownBackendOptions(fetch_images=True)
+                backend_options=MarkdownBackendOptions(
+                    fetch_images=True, enable_local_fetch=False, enable_remote_fetch=False
+                )
             ),
             InputFormat.PDF: NativePdfFormatOption(
                 pipeline_options=NativePdfPipelineOptions(

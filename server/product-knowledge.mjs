@@ -277,7 +277,11 @@ export class ProductKnowledge {
       .prepare(
         `SELECT p.data FROM json_each(?) selection JOIN product_knowledge p ON p.id=selection.value
       WHERE json_extract(p.data,'$.status')='approved' AND COALESCE(json_extract(p.data,'$.effectiveDate'),'')<=?
-      AND json_array_length(json_extract(p.data,'$.documentIds'))>0 ORDER BY selection.key`,
+      AND json_array_length(json_extract(p.data,'$.documentIds'))>0
+      AND NOT EXISTS (
+        SELECT 1 FROM product_documents d WHERE d.id=json_extract(p.data,'$.documentIds[0]')
+          AND json_extract(d.metadata,'$.contentType')='video/mp4'
+      ) ORDER BY selection.key`,
       )
       .all(JSON.stringify(ids), day)
       .map(storedProduct);
