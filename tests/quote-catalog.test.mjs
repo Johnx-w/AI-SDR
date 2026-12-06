@@ -451,18 +451,22 @@ test('网页报价模板只有一个对客参考价字段，填入带前导零�
   assert.equal(row.cells.find((c) => c.field === '参考价格').value, '6.3');
 });
 
-test('旧版 XLS 转换失败保留原件，提示另存为 XLSX', async (t) => {
+test('旧版 XLS 损坏或转换器不可用时保留原件并提示另存为 XLSX', async (t) => {
   const { k, lib, upload } = setup(t);
-  const original = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(64)]);
-  const { id, documentId, warning } = await upload('无法转换.xls', original, {
-    env: { XLS_CONVERTER: 'nonexistent-test-office-converter' },
-  });
-  assert.match(warning, /请在 Excel 中另存为 .xlsx 后重新上传/u);
-  const document = lib.detail(id).documents[0];
-  assert.equal(document.name, '无法转换.xls');
-  assert.equal(document.contentType, 'application/vnd.ms-excel');
-  assert.equal(document.extraction.model, 'failed');
-  assert.deepEqual(k.documents.get(id, documentId).bytes, original);
+  const valid = readFileSync(new URL('./fixtures/legacy-supplier-quote.xls', import.meta.url));
+  const outcomes = [
+    ['无工作簿流.xls', valid.subarray(0, 512), {}],
+    ['转换器不可用.xls', valid, { XLS_CONVERTER: 'nonexistent-test-office-converter' }],
+  ];
+  for (const [name, original, env] of outcomes) {
+    const { id, documentId, warning } = await upload(name, original, { env });
+    assert.match(warning, /请在 Excel 中另存为 .xlsx 后重新上传/u);
+    const document = lib.detail(id).documents[0];
+    assert.equal(document.name, name);
+    assert.equal(document.contentType, 'application/vnd.ms-excel');
+    assert.equal(document.extraction.model, 'failed');
+    assert.deepEqual(k.documents.get(id, documentId).bytes, original);
+  }
 });
 
 test(

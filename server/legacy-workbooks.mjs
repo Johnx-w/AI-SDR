@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { CFB } from 'xlsx/xlsx.mjs';
 
 export const legacyWorkbookType = 'application/vnd.ms-excel';
 const exec = promisify(execFile);
@@ -21,10 +22,16 @@ export function convertLegacyWorkbook(bytes, { XLS_CONVERTER } = {}) {
             .map((root) => join(root, 'LibreOffice', 'program', 'soffice.com'))
             .find(existsSync)
         : null;
-    const root = await mkdtemp(join(tmpdir(), 'shadeflow-xls-'));
-    const profile = join(root, 'profile');
-    const input = join(root, 'workbook.xls');
+    let root;
     try {
+      // LibreOffice can otherwise import a broken OLE container as text.
+      const compound = CFB.read(bytes, { type: 'buffer' });
+      const stream = CFB.find(compound, 'Workbook') ?? CFB.find(compound, 'Book');
+      if (stream?.content?.[0] !== 9 || ![0, 2, 4, 8].includes(stream.content[1]))
+        throw new Error('BIFF workbook stream missing.');
+      root = await mkdtemp(join(tmpdir(), 'shadeflow-xls-'));
+      const profile = join(root, 'profile');
+      const input = join(root, 'workbook.xls');
       await writeFile(input, bytes);
       await exec(
         XLS_CONVERTER || process.env.XLS_CONVERTER || office || 'soffice',
@@ -50,7 +57,7 @@ export function convertLegacyWorkbook(bytes, { XLS_CONVERTER } = {}) {
         cause,
       });
     } finally {
-      await rm(root, { recursive: true, force: true });
+      if (root) await rm(root, { recursive: true, force: true });
     }
   });
   pending = job.catch(() => {});
