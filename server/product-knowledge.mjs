@@ -299,7 +299,10 @@ export class ProductKnowledge {
               (!product.effectiveDate || product.effectiveDate <= today))),
       );
   }
-  save(value, { expectedVersion, idempotencyKey, initialUpload = false } = {}) {
+  save(
+    value,
+    { expectedVersion, idempotencyKey, initialUpload = false, reviewedDocumentItems = false } = {},
+  ) {
     const normalized = normalize(value);
     if (
       idempotencyKey !== undefined &&
@@ -361,7 +364,10 @@ export class ProductKnowledge {
         prior &&
         factKeys.some((key) => JSON.stringify(prior[key]) !== JSON.stringify(normalized[key]));
       const needsReview =
-        prior?.status === 'approved' && changedFacts && normalized.status !== 'archived';
+        prior?.status === 'approved' &&
+        changedFacts &&
+        normalized.status !== 'archived' &&
+        !reviewedDocumentItems;
       if (needsReview) normalized.status = 'draft';
       if (
         normalized.status === 'approved' &&

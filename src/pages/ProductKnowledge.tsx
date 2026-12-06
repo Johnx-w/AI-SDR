@@ -808,6 +808,9 @@ export function ProductKnowledgePage() {
                   </button>
                 </>
               )}
+              {parseMode === 'rich_layout_recognition' && (
+                <p>PDF 和 Word 产品资料可在解析详情中对照原文，分别确认参数和配图。</p>
+              )}
               {parseMode === 'quote_catalog' && (
                 <p>
                   选择带表头的 PDF、Excel、Word 或 Markdown

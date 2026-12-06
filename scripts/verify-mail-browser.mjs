@@ -410,7 +410,7 @@ try {
   await label('品牌邮箱筛选').selectOption('honeybadgerblinds.com');
   await page.getByLabel('筛选文件').click();
   await button('新建 / 导入').click();
-  await label('文档解析方式').selectOption('rich_layout_recognition');
+  await label('文档解析方式').selectOption('text_recognition');
   const choosePdf = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: /选择文件上传/u }).click();
   await (await choosePdf).setFiles(resolve('tests/fixtures/material-mixed-catalog.pdf'));

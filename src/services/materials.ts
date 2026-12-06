@@ -19,7 +19,7 @@ export const materialFormats = [
   '视频',
 ];
 export const acceptMaterials =
-  '.pdf,.docx,.pptx,.xlsx,.md,.markdown,.txt,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov';
+  '.pdf,.docx,.doc,.pptx,.xlsx,.md,.markdown,.txt,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov';
 export type Site = { site: string; brand: string };
 export type Reference = { documentId: string; location: string; text: string };
 export type Correction = { documentId: string; sheet: string; ref: string; value: string };
@@ -49,6 +49,44 @@ export type MaterialList = {
   sites: Site[];
   categories: string[];
 };
+export type ReviewEvidence = { page?: number; ref: string; box?: number[] };
+export type ReviewImage = {
+  key: string;
+  item: string;
+  conditions?: string;
+  evidence: ReviewEvidence[];
+  allowAttachment?: boolean;
+  issue?: string;
+};
+export type ReviewBlock =
+  | { kind: 'text'; ref: string; text: string }
+  | {
+      kind: 'row';
+      ref: string;
+      tableRef: string;
+      tableRow: number;
+      row: string[];
+      headers: string[];
+    }
+  | {
+      kind: 'image';
+      ref: string;
+      tableRef?: string;
+      tableRow?: number;
+      tableColumn?: number;
+      imageKey?: string;
+      caption?: string;
+    };
+export type DocumentItemChange = {
+  documentId: string;
+  key: string;
+  item?: string;
+  field?: string;
+  value?: string;
+  conditions?: string;
+  allowAttachment?: boolean;
+  remove?: boolean;
+};
 export type ModelParameter = {
   key: string;
   item: string;
@@ -56,6 +94,8 @@ export type ModelParameter = {
   value: string;
   conditions?: string;
   quote: string;
+  evidence?: ReviewEvidence[];
+  originalValue?: string;
   issue?: string;
   origin?: string;
   page?: number;
@@ -84,6 +124,11 @@ export type StoredDocument = {
   createdAt: string;
   extraction: null | {
     photoCount?: number;
+    review?: {
+      format: 'pdf' | 'docx';
+      images: ReviewImage[];
+      blocks: ReviewBlock[];
+    };
     productFields?: ProductField[];
     parameters?: ModelParameter[];
     facts: { text: string; page: number; location: string }[];
@@ -123,6 +168,7 @@ export type Product = {
 export type MaterialDetail = {
   product: Product;
   confirmedParameters?: ModelParameter[];
+  confirmedImages?: ReviewImage[];
   documents: StoredDocument[];
   history: number[];
   sites: string[];
@@ -176,21 +222,26 @@ export async function uploadMaterial(
   key: string,
   onPage?: ExtractionProgress,
 ) {
+  if (/\.doc$/iu.test(file.name)) throw new Error('请在 Word 中另存为 .docx，再上传原件');
   checkMaterialSize(file.name, file.size);
+  const mode =
+    options.mode === 'rich_layout_recognition' && /\.(pdf|docx)$/iu.test(file.name)
+      ? 'model_parameters'
+      : options.mode;
   const q = new URLSearchParams({ name: file.name });
   const paged = /\.(?:pdf|docx|pptx)$/iu.test(file.name);
   const structured =
-    (options.mode === 'model_parameters' || options.mode === 'quote_catalog') &&
+    (mode === 'model_parameters' || mode === 'quote_catalog') &&
     !/\.(?:webm|mp4|mov)$/iu.test(file.name);
   const media = /\.(?:png|jpe?g|webp|gif|mp4|mov|webm)$/iu.test(file.name);
   if (
-    (options.mode === 'asset_only' ||
+    (mode === 'asset_only' ||
       paged ||
       structured ||
-      (media && ['rich_layout_recognition', 'asset_only'].includes(options.mode ?? ''))) &&
-    options.mode
+      (media && ['rich_layout_recognition', 'asset_only'].includes(mode ?? ''))) &&
+    mode
   )
-    q.set('mode', options.mode);
+    q.set('mode', mode);
   if (options.mappings) q.set('mappings', JSON.stringify(options.mappings));
   if (options.site) q.set('site', options.site);
   if (options.category) q.set('category', options.category);

@@ -1,7 +1,7 @@
 import { sendStoredFile } from './file-response.mjs';
 import { listFaq, changeFaq } from './material-faq.mjs';
 import { listReplyFiles } from './reply-files.mjs';
-import { regionImage } from './parameter-extraction.mjs';
+import { pdfPageImage, regionImage, withPdf } from './parameter-extraction.mjs';
 import { randomUUID } from 'node:crypto';
 import { MaterialLibrary } from './materials.mjs';
 import { materialType, types } from './material-formats.mjs';
@@ -205,7 +205,7 @@ export async function handleMaterials({
     throw fail(405, '图片操作不支持此方法');
   }
   const match =
-    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure))?)?)?$/.exec(
+    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page))?)?)?$/.exec(
       path,
     );
   const [, id, op, docId, rows] = match || [];
@@ -231,7 +231,10 @@ export async function handleMaterials({
   if (method === 'POST' && (!path || (op === 'versions' && !docId))) {
     const name = q.name || '',
       type = materialType(name);
-    if (!type) throw fail(400, '不支持该文件类型');
+    if (!type) {
+      if (/\.doc$/iu.test(name)) throw fail(400, '请在 Word 中另存为 .docx，再上传原件');
+      throw fail(400, '不支持该文件类型');
+    }
     const key = request.headers['idempotency-key'];
     if (parts !== (request.headers['content-range'] !== undefined))
       throw fail(400, '素材分段请求无效');
@@ -316,6 +319,41 @@ export async function handleMaterials({
     return json(response, 200, await extract());
   }
   if (id && op === 'document' && docId && method === 'GET') {
+    if (rows === 'review-image') {
+      const picture = knowledge.db
+        .prepare(
+          'SELECT a.jpeg FROM product_review_images a JOIN product_documents d ON d.id=a.document_id WHERE d.product_id=? AND d.id=? AND a.id=?',
+        )
+        .get(id, docId, q.key ?? '');
+      if (!picture) throw fail(404, '原文配图不存在');
+      response.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return response.end(Buffer.from(picture.jpeg));
+    }
+    if (rows === 'pdf-page') {
+      const page = Number(q.page);
+      const file = knowledge.documents.get(id, docId);
+      if (file.contentType !== types.pdf || !Number.isSafeInteger(page) || page < 1)
+        throw fail(404, 'PDF 原页不存在');
+      const pixels = await withPdf(file.bytes, async (document) => {
+        if (page > document.getPageCount()) throw fail(404, 'PDF 原页不存在');
+        const original = document.getPage(page - 1);
+        try {
+          return await pdfPageImage(original);
+        } finally {
+          original.close();
+        }
+      });
+      response.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return response.end(pixels);
+    }
     if (rows === 'figure') {
       const figure = knowledge.db
         .prepare(

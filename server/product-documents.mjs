@@ -199,6 +199,10 @@ export class ProductDocuments {
       content BLOB NOT NULL, extraction TEXT
     ); CREATE INDEX IF NOT EXISTS product_documents_product ON product_documents(product_id);
     CREATE INDEX IF NOT EXISTS product_documents_sha ON product_documents(json_extract(metadata,'$.sha256'));
+    CREATE TABLE IF NOT EXISTS product_review_images(
+      document_id TEXT NOT NULL, id TEXT NOT NULL, sha TEXT NOT NULL, jpeg BLOB NOT NULL,
+      PRIMARY KEY(document_id,id)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS product_parameter_sets(id TEXT PRIMARY KEY, document_id TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS product_quote_figures(document_id TEXT NOT NULL, idx INTEGER NOT NULL, jpeg BLOB NOT NULL, PRIMARY KEY(document_id,idx)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS product_workbook_photos(
@@ -226,9 +230,12 @@ export class ProductDocuments {
       question,
     );
   }
-  parameterRecords(id) {
+  sealedRecords(id) {
     const row = this.db.prepare('SELECT data FROM product_parameter_sets WHERE id=?').get(id);
     return row ? JSON.parse(row.data) : [];
+  }
+  parameterRecords(id) {
+    return this.sealedRecords(id).filter((p) => p.kind !== 'image');
   }
   matchParameters(id, question) {
     let index = this.parameterIndexes.get(id);
@@ -337,7 +344,7 @@ export class ProductDocuments {
     if (options.mode === 'asset_only') return documentExtraction(file, options);
     return this.runExtraction(file, () => documentExtraction(file, options));
   }
-  saveExtraction(id, { extraction, rows, photos, figures }, replace = false) {
+  saveExtraction(id, { extraction, rows, photos, figures, reviewImages }, replace = false) {
     // Also used inside the transaction that switches the active version.
     this.db.exec('SAVEPOINT material_extraction');
     try {
@@ -381,6 +388,12 @@ export class ProductDocuments {
           'INSERT OR REPLACE INTO product_workbook_rows VALUES(?,?,?,?,?)',
         );
         for (const row of rows) insert.run(id, ...row);
+      }
+      if (reviewImages?.length) {
+        const insert = this.db.prepare(
+          'INSERT OR IGNORE INTO product_review_images VALUES(?,?,?,?)',
+        );
+        for (const picture of reviewImages) insert.run(id, picture.key, picture.sha, picture.jpeg);
       }
       if (figures) {
         this.db.prepare('DELETE FROM product_quote_figures WHERE document_id=?').run(id);

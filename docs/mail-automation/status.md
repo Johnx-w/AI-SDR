@@ -1,5 +1,15 @@
 # 邮件中心与产品资料开发交接
 
+## 2026-12-06 PDF 与 Word 分项审核（本机）
+
+[#157](https://github.com/Johnx-w/AI-SDR/issues/157) 从「素材库 → 新建 / 导入」按默认通用解析上传，点文件的「预览」进入解析详情。PDF 显示原页，文字和扫描页的证据可逐处跳转。DOCX 按原文顺序显示段落、表格单元格和内嵌图。审核按完整型号逐项保存，配图可单独确认归属，准许外发的专用主图才作为邮件附件候选。已采用参数、配图和原文位置随历史版本保留。
+
+合成样例为 `tests/fixtures/document-review-catalog.pdf` 与 `tests/fixtures/document-review-catalog.docx`，各有两个相似型号及未归属对照。从隔离 SQLite 的桌面和 390 像素 Edge 窗口核对上传、定位、分别审核与重开。扫描页用本机 OCR 与视觉替身，503 时保留同一原件和已经读出的文字页数据，重新解析可补齐。旧 DOC 提示另存 DOCX。业务规则和配置入口见[PDF 和 Word 原文对照](README.md#pdf-和-word-原文对照)。
+
+A 邮箱试运行核对两个样例各 37 mm、52 mm 的实际回信，只附准许外发的 `PD-47H.jpg`（3,179 B）和 `WD-47H.jpg`（921 B），实际附件逐字节匹配所选原文配图。B 邮箱未选样例，后缀不匹配及未归属对照均无参数和配图。由回复依据打开了同版本 PDF 第 2 页，错配文件标识的页面请求返回 404。对外发送为 0。两份短样例的详情 HTTP 各读取 12 次，PDF 首次 10 ms、后续中位 2 ms、最慢 3 ms（1,950 B）；Word 首次 3 ms、后续中位 2 ms、最慢 3 ms（5,702 B）。此数据规模为隔离样本。
+
+复测先运行 `npm run build`，再运行 `node scripts/verify-document-review-browser.mjs`。回归见 `node --test tests/document-review.test.mjs tests/model-parameters.test.mjs tests/material-library.test.mjs tests/material-layout.test.mjs`。此轮使用合成邮箱、模型与发送替身。后续由总规格集成候选进行全流程本机验收。
+
 ## 2026-12-06 Excel 报价配图（本地）
 
 [报价行配图规则](https://github.com/Johnx-w/AI-SDR/issues/48)的一期样式为一条产品记录配一张图和文字。同行明确图片可继续作为主图。横跨报价行的原表图片保留在待核对区，业务员可在「产品图片」按工作表、完整型号和配置逐个确认共用范围。已绑定共用图带原表位置并供清单查看，可在原型号移除后从同一原图改绑。自动附件仍选已审核生效资料中唯一匹配的主图。
