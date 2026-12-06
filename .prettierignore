@@ -5,3 +5,4 @@ artifacts
 package-lock.json
 docs/archive/
 tests/fixtures/
+scripts/acceptance-155/samples/

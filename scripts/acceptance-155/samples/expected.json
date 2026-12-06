@@ -1,0 +1,172 @@
+{
+  "supplier": "演示供应商 S",
+  "worksheet": "申报表",
+  "testedMaterials": {
+    "supplier-S-v1.xlsx": {
+      "bytes": 20650,
+      "sha256": "5115fef0d37fe01c4081c9dcf0f0e3549712fc98ef9fa0bd785118f69e262f81"
+    },
+    "supplier-S-v2.xlsx": {
+      "bytes": 20840,
+      "sha256": "13aa8b9b4be3568e7c4e99b84f623518049a50064286639b79407daa01d98916"
+    },
+    "curtain-production.mp4": {
+      "bytes": 28674,
+      "sha256": "fbca40e11700cf7c8aae8b8f2006ac001f5aec6ec6a7d81a2bf8b37ce31577e2"
+    },
+    "company-profile.mp4": {
+      "bytes": 24836,
+      "sha256": "11317e2bad1649d3cf943f923fa5d35eb2e683688f9ea7787082be24bd59bbb7"
+    },
+    "standard.png": {
+      "bytes": 3422,
+      "sha256": "711f7e321a61668539d78464f102f9ba07d98ab8ec2f08ce2c74f4d5ff0cf304"
+    },
+    "reinforcedV1.png": {
+      "bytes": 3603,
+      "sha256": "e175ef05279aaa691682c4b9ef992d6174f5cb94a30ec891a67105c4dfa4a9d8"
+    },
+    "reinforcedV2.png": {
+      "bytes": 3832,
+      "sha256": "288821017fb1cb2d24432c40133c3b78be99435725361a276e0f6053724968b3"
+    },
+    "shared.png": {
+      "bytes": 4883,
+      "sha256": "1dabd538b2fa57c2398296f3ab761acff7e3edd5b2b9b22685758fcee8f86fb7"
+    },
+    "company-profile-over-limit.mp4": {
+      "bytes": 10485761,
+      "sha256": "acafd748544104fb88adbfba4034c52021cbdf1ce96c302c763db7d9904efe98"
+    },
+    "blocked-by-permission.mp4": {
+      "bytes": 24852,
+      "sha256": "c74465d6d4dd8f75f00ea5c9a7a19698b590a3b02eb85853b29318565811fc15"
+    },
+    "legacy-xls-source.xls": {
+      "bytes": 13824,
+      "sha256": "e6350e840a4809d667352427d47b06caf6c10fec22cbfacbdda5bb9acb90fee1"
+    },
+    "invalid.xls": {
+      "bytes": 36,
+      "sha256": "a361f5a2f46d093d4171c36aceccfae38603c4348e6d671baa361084aa9a077d"
+    },
+    "corrupt-legacy.xls": {
+      "bytes": 512,
+      "sha256": "08431f52819db76c9814d0dcee916f65f0bf3d21a96daf18f13c97189ee904ff"
+    },
+    "supplier-T.xlsx": {
+      "bytes": 6746,
+      "sha256": "11e8a2b6b4807cbe9629e01617935d5298a37e33e7e5e85245c290df32f19607"
+    }
+  },
+  "quotes": {
+    "WT-007": {
+      "config": "标准款",
+      "currency": "USD",
+      "unit": "件",
+      "minimum": 100,
+      "v1": "D7",
+      "v2": "D8",
+      "originalPrice": "2.75",
+      "reviewedPrice": "2.80",
+      "mainPicture": "standard.png",
+      "currencyUnitEvidence": [
+        "D5:E5",
+        "C5:D5"
+      ]
+    },
+    "WT-007-H": {
+      "config": "加强款",
+      "v1": {
+        "price": "3.40",
+        "cell": "E13",
+        "unit": "套",
+        "minimum": 30,
+        "photo": "reinforcedV1.png"
+      },
+      "v2": {
+        "price": "3.90",
+        "cell": "B13",
+        "unit": "盒",
+        "minimum": 30,
+        "photo": "reinforcedV2.png"
+      },
+      "currency": "USD"
+    },
+    "WT-008": {
+      "config": "箱装款",
+      "priceAllowed": false,
+      "v1": [
+        "D5:E5",
+        "F8",
+        "G8"
+      ],
+      "v2": [
+        "C5:D5",
+        "F7",
+        "G7"
+      ]
+    },
+    "WT-010": {
+      "config": "备选款",
+      "v1": "E14",
+      "v2": null
+    }
+  },
+  "shared": {
+    "file": "shared.png",
+    "placement": "H7:H8",
+    "caption": "H9",
+    "confirmedScope": [
+      "WT-007 标准款",
+      "WT-007-H 加强款"
+    ]
+  },
+  "controls": {
+    "mailboxB": "zero supplier quote or supplier pictures",
+    "missingQuantity": "no amount",
+    "rejectedPictures": "no pictures",
+    "externalSends": 0
+  },
+  "legacy": {
+    "workSheet": "旧表",
+    "expected": [
+      {
+        "model": "LX-001",
+        "value": 2.75,
+        "picture": "C2",
+        "cell": "D2",
+        "formula": "11/4"
+      },
+      {
+        "model": "LX-002",
+        "value": 4.5,
+        "picture": "C3",
+        "cell": "D3",
+        "formula": "9/2"
+      }
+    ],
+    "original": "legacy-xls-source.xls",
+    "corrupt": "corrupt-legacy.xls"
+  },
+  "multipleSuppliers": {
+    "model": "WT-007",
+    "configuration": "标准款",
+    "minimum": 100,
+    "currency": "USD",
+    "unit": "件",
+    "choices": [
+      {
+        "name": "演示供应商 S",
+        "amount": "2.80"
+      },
+      {
+        "name": "演示供应商 T",
+        "amount": "3.10",
+        "source": "另一供应商!C3"
+      }
+    ],
+    "noSelection": "正文金额留空，内部可看两个供应商各自的原文",
+    "selectedT": "正文使用 USD 3.10/件和起订 100 件"
+  }
+}
