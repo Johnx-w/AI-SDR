@@ -1,3 +1,4 @@
+import { quoteRevisionPage } from './supplier-quote-revisions.mjs';
 import { mapQuoteRegion, quoteTemplate } from './quote-mapping.mjs';
 import { supplierPictureId, supplierQuoteTargets } from './supplier-quote-review.mjs';
 import { sourceRows } from './supplier-workbooks.mjs';
@@ -221,7 +222,7 @@ export async function handleMaterials({
     throw fail(405, '图片操作不支持此方法');
   }
   const match =
-    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page|source-rows|quote-mapping|quote-targets))?)?)?$/.exec(
+    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page|source-rows|quote-mapping|quote-targets|quote-revision))?)?)?$/.exec(
       path,
     );
   const [, id, op, docId, rows] = match || [];
@@ -307,7 +308,14 @@ export async function handleMaterials({
     if (!Number.isSafeInteger(revision) || revision >= version) throw fail(400, '请选择历史版本');
     const prior = library.detail(id, revision).product;
     const product = knowledge.save(
-      { ...prior, version, status: 'draft', approvedBy: '', quoteReviewSet: undefined },
+      {
+        ...prior,
+        version,
+        status: 'draft',
+        approvedBy: '',
+        quoteReviewSet: undefined,
+        quoteRevisionSet: undefined,
+      },
       { expectedVersion: version },
     );
     onChange?.();
@@ -324,7 +332,24 @@ export async function handleMaterials({
       )
         throw fail(409, '只能重新解析当前在用版本。');
     }
+    const current = library.get(id);
+    const document = knowledge.documents.list(id).find((d) => d.id === docId);
+    const supplierRevision =
+      current.documentIds?.[0] === docId &&
+      (current.quoteRevisionSet || document?.extraction?.quoteRegions) &&
+      [workbookType, legacyWorkbookType].includes(document?.contentType) &&
+      (q.reparse === '1' || current.quoteRevisionSet);
     const extract = async (onPage) => {
+      if (supplierRevision) {
+        const expected = q.version === undefined ? current.version : Number(q.version);
+        const saved = await library.parseQuoteRevision(id, docId, expected, {
+          env: getEnv(),
+          fetchImpl,
+          onPage,
+        });
+        onChange?.();
+        return { ok: true, version: saved.version };
+      }
       await knowledge.documents.extract(id, docId, {
         env: getEnv(),
         fetchImpl,
@@ -350,6 +375,12 @@ export async function handleMaterials({
       sourceRows(knowledge.documents.workbookBytes(id, docId), q.sheet, q.start, q.focus),
     );
   if (id && op === 'document' && docId && method === 'GET') {
+    if (rows === 'quote-revision') {
+      const { product, documents } = library.detail(id, q.revision);
+      const document = documents.find((d) => d.id === docId);
+      if (!document) throw fail(404, '该版本没有此报价原件');
+      return json(response, 200, quoteRevisionPage(knowledge.db, product, document, q));
+    }
     if (rows === 'quote-targets') {
       const product = library.get(id);
       if (!product.documentIds?.includes(docId)) throw fail(404, '报价原件不存在');

@@ -68,10 +68,24 @@ function openWorkbook(bytes) {
       cellStyles: true,
       cellNF: true,
       cellFormula: true,
+      bookFiles: true,
     });
   } catch (cause) {
     throw Object.assign(fail(422, '无法读取 XLSX 工作簿，请检查原件。'), { cause });
   }
+  // SheetJS tolerates truncated worksheet XML as an empty sheet.
+  const worksheets = book.keys.filter((path) => /^xl\/worksheets\/[^/]+\.xml$/iu.test(path));
+  if (
+    book.SheetNames.some((name) => !book.Sheets[name]) ||
+    worksheets.some((path) => {
+      const xml = Buffer.from(book.files[path].content || []).toString('utf8');
+      return (
+        !/<\/(?:[\w.-]+:)?worksheet\s*>\s*$/u.test(xml) &&
+        !/<(?:[\w.-]+:)?worksheet(?:\s[^<>]*)?\/>\s*$/u.test(xml)
+      );
+    })
+  )
+    throw fail(422, '工作簿包含无法读取的工作表。');
   if (book.SheetNames.length > 150) throw fail(413, '工作簿最多 150 张工作表');
   for (const sheet of Object.values(book.Sheets)) {
     const { e } = sheetRange(sheet);
@@ -385,6 +399,16 @@ function rowEntry(sheet, region, row, scopedNotes) {
     !/^\d+(?:\.\d+)?(?:\s*[\p{Script=Han}a-z]+)?$/iu.test(get('minimum').text)
   )
     issues.push('起订量需要核对');
+  if (
+    cells.some(
+      (cell) =>
+        cell.field !== '型号或品名' &&
+        /^(?:已?(?:撤销|撤回|取消)(?:该款?报价|此报价)?|已停供|withdrawn|discontinued)$/iu.test(
+          normalized(cell.value),
+        ),
+    )
+  )
+    issues.push('供应商已撤销该条报价');
   cells[0].quote = {
     regionId: id,
     sheet: region.sheet,

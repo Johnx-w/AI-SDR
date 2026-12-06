@@ -163,7 +163,12 @@ export type QuoteReviewChange =
       kind: 'correction' | 'adjustment';
       sourceRef?: string;
     }
-  | { action: 'approve' | 'withdraw'; keys: string[]; reviewer: string }
+  | {
+      action: 'approve' | 'withdraw' | 'carry' | 'history';
+      keys: string[];
+      reviewer: string;
+      reason?: string;
+    }
   | {
       action: 'picture';
       key: string;
@@ -171,6 +176,7 @@ export type QuoteReviewChange =
       keys: string[];
       allowAttachment: boolean;
       reviewer: string;
+      reason?: string;
     };
 export type QuoteMapping = {
   headerStart: number;
@@ -259,6 +265,56 @@ export type Product = {
   documentIds?: string[];
   attachments: string[];
 };
+export type QuoteRevisionStatus = {
+  phase: 'pending' | 'failed' | 'ready';
+  attemptType: 'replacement' | 'reparse';
+  message?: string;
+  complete: boolean;
+  unresolved: number;
+  canCarry: number;
+  recheckCount: number;
+};
+export type QuoteRevisionRow = {
+  key: string;
+  model: string;
+  configuration: string;
+  sheet: string;
+  number: number;
+  regionId: string;
+  mappingStatus: QuoteRegion['status'];
+  issues: string[];
+  values: {
+    field: string;
+    raw: string;
+    candidate: string;
+    value: string;
+    sourceRef: string;
+    originalRef: string;
+  }[];
+};
+export type QuoteRevisionEntry = {
+  id: string;
+  type: 'row' | 'picture';
+  kind: 'carry' | 'mapping' | 'changed' | 'ambiguous' | 'picture' | 'unknown' | 'missing';
+  reason?: string;
+  old: {
+    documentId: string;
+    version: number;
+    file: string;
+    effective: boolean;
+    value: QuoteRevisionRow | QuoteFigure;
+  };
+  candidates: (QuoteRevisionRow | QuoteFigure)[];
+  candidateCount: number;
+  decision?: {
+    choice: string;
+    reason: string;
+    reviewer: string;
+    at: string;
+    selected?: QuoteRevisionRow | QuoteFigure;
+  };
+  decisions?: NonNullable<QuoteRevisionEntry['decision']>[];
+};
 export type MaterialDetail = {
   product: Product;
   quoteReview?: {
@@ -266,6 +322,7 @@ export type MaterialDetail = {
     approvedPictures: number;
     status: 'partial' | 'approved' | 'pending';
   };
+  quoteRevision?: QuoteRevisionStatus;
   externalOriginalAllowed?: boolean;
   confirmedParameters?: ModelParameter[];
   confirmedImages?: ReviewImage[];

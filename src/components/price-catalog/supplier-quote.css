@@ -162,3 +162,29 @@
   max-height: 13rem;
   object-fit: contain;
 }
+.supplier-revision {
+  margin: 0 0 1rem;
+}
+.supplier-difference {
+  margin-top: 0.5rem;
+}
+.supplier-revision-sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: 1rem;
+}
+.supplier-revision dl > div {
+  display: grid;
+  grid-template-columns: minmax(5rem, max-content) minmax(0, 1fr);
+  gap: 0.5rem;
+}
+.supplier-revision dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.supplier-revision-image {
+  display: block;
+  width: min(100%, 14rem);
+  max-height: 10rem;
+  object-fit: contain;
+}

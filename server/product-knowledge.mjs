@@ -34,6 +34,7 @@ const factKeys = [
   'sourceFacts',
   'parameterSet',
   'quoteReviewSet',
+  'quoteRevisionSet',
 ];
 const allowedKeys = new Set([
   ...factKeys,
@@ -244,6 +245,9 @@ function normalize(value) {
     ...(value.quoteReviewSet
       ? { quoteReviewSet: text(value.quoteReviewSet, '报价审核记录', 64, true) }
       : {}),
+    ...(value.quoteRevisionSet
+      ? { quoteRevisionSet: text(value.quoteRevisionSet, '报价换版对照', 64, true) }
+      : {}),
     ...(checked.length ? { sourceFacts: checked } : {}),
     ...(documentIds.length ? { documentIds } : {}),
     ...(cellEdits.length ? { cellEdits } : {}),
@@ -374,6 +378,15 @@ export class ProductKnowledge {
         if (!set || !normalized.documentIds?.includes(set.document_id))
           throw fail(400, '报价审核记录不属于关联原件');
       }
+      if (
+        normalized.quoteRevisionSet &&
+        !this.db
+          .prepare(
+            'SELECT 1 FROM supplier_quote_revision_sets WHERE id=? AND product_id=? AND document_id=?',
+          )
+          .get(normalized.quoteRevisionSet, prior?.id, normalized.documentIds?.[0])
+      )
+        throw fail(400, '报价换版对照不属于当前原件');
       for (const edit of normalized.cellEdits || []) {
         const row = this.db
           .prepare(

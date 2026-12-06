@@ -1,6 +1,11 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { readSupplierQuote } from './supplier-workbooks.mjs';
+import {
+  loadQuoteRevision,
+  refreshQuoteRevision,
+  sealQuoteRevision,
+} from './supplier-quote-revisions.mjs';
 import { reconcileSupplierQuoteState, supplierQuoteSummary } from './supplier-quote-review.mjs';
 
 const previewKey = randomBytes(32);
@@ -162,8 +167,21 @@ export async function mapQuoteRegion(library, id, document, request) {
       id: document,
       extraction: result.extraction,
     });
+    const revision = loadQuoteRevision(library.db, product);
+    if (revision) {
+      const refreshed = refreshQuoteRevision(
+        library.db,
+        product,
+        { id: document, extraction: result.extraction },
+        revision,
+      );
+      product.quoteRevisionSet = sealQuoteRevision(library.db, product, refreshed);
+    }
     const updated = library.k.save(
-      { ...product, status: summary.eligible ? 'approved' : 'draft' },
+      {
+        ...product,
+        status: summary.eligible || (revision && p.status === 'approved') ? 'approved' : 'draft',
+      },
       { expectedVersion: version, reviewedDocumentItems: true },
     );
     library.db.exec('COMMIT');

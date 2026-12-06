@@ -17,6 +17,7 @@ import { parseWorkbook, workbookType } from './product-workbooks.mjs';
 import { convertLegacyWorkbook, legacyWorkbookType } from './legacy-workbooks.mjs';
 import { hasSupplierQuote, readSupplierQuote } from './supplier-workbooks.mjs';
 import { quoteMode, readQuoteCatalog } from './quote-catalog.mjs';
+import { initSupplierQuoteRevisions } from './supplier-quote-revisions.mjs';
 import {
   initSupplierQuoteReviews,
   supplierPictureId,
@@ -172,7 +173,10 @@ async function readDocument(file, options) {
   }
   if (options.material && options.mode === quoteMode)
     return file.contentType === workbookType
-      ? readSupplierQuote(file.bytes, { suggested: options.suggestedQuoteMappings })
+      ? readSupplierQuote(file.bytes, {
+          suggested: options.suggestedQuoteMappings,
+          known: options.knownQuoteMappings,
+        })
       : readQuoteCatalog(file);
   if (
     options.material &&
@@ -261,6 +265,7 @@ export class ProductDocuments {
     );
     this.photos = new WorkbookPhotos(db);
     initSupplierQuoteReviews(db);
+    initSupplierQuoteRevisions(db);
   }
   draftPhotos(
     sources,

@@ -25,6 +25,7 @@ import { lazy, Suspense } from 'react';
 import { WorkbookPhotos } from './WorkbookPhotos';
 import { KnowledgeSheet } from './KnowledgeSheet';
 import { WorkbookPreview } from './WorkbookPreview';
+import { SupplierRevision } from './price-catalog/SupplierRevision';
 import { SupplierQuote } from './price-catalog/SupplierQuote';
 import { UploadedQuote } from './price-catalog/UploadedQuote';
 import {
@@ -149,6 +150,7 @@ export function MaterialDocument({
     p?.status !== 'archived' &&
     doc &&
     visual &&
+    !data?.quoteRevision &&
     !doc.extraction?.facts.length &&
     !doc.extraction?.sheets &&
     !doc.extraction?.parameters &&
@@ -394,6 +396,36 @@ export function MaterialDocument({
                   </button>
                 )}
               </section>
+            )}
+            {view === 'preview' && data.quoteRevision && doc && doc.id === p.documentIds?.[0] && (
+              <SupplierRevision
+                key={doc.id + revision}
+                product={id}
+                version={p.version}
+                document={doc}
+                status={data.quoteRevision}
+                writable={!!writable}
+                onRetry={() =>
+                  void perform(
+                    () =>
+                      materialsRequest(
+                        '/' + id + '/extract/' + doc.id + '?reparse=1&version=' + p.version,
+                        {
+                          method: 'POST',
+                          headers: { Prefer: 'respond-async' },
+                        },
+                      ).catch(async (error) => {
+                        display(await materialsRequest<Detail>('/' + id));
+                        throw error;
+                      }),
+                    '解析完成，请核对报价差异',
+                  )
+                }
+                onReview={(change) =>
+                  save({ quoteReview: { documentId: doc.id, ...change } }, '换版审核已保存')
+                }
+                onPictures={() => setWorkbookView('photos')}
+              />
             )}
             {view === 'edit' && (
               <form
@@ -716,6 +748,7 @@ export function MaterialDocument({
                             supplier={doc.supplier}
                             version={p.version}
                             revision={p.version}
+                            hasRevision={!!data.quoteRevision}
                             photosOnly={workbookView === 'photos'}
                             canReview={
                               active && p.status !== 'archived' && p.documentIds?.[0] === doc.id
@@ -1003,35 +1036,40 @@ export function MaterialDocument({
                             disabled={busy || !!ocrDocument}
                           />
                         )}
-                        {visual && doc && !(quote && doc.extraction?.sheets) && (
-                          <button
-                            type="button"
-                            disabled={busy || !!ocrDocument}
-                            onClick={() =>
-                              void perform(
-                                async () => {
-                                  setNotice(quote ? '正在读取报价行与配图…' : '正在解析原文件…');
-                                  return materialsRequest(
-                                    '/' +
-                                      id +
-                                      '/extract/' +
-                                      doc.id +
-                                      '?reparse=1&mode=' +
-                                      parseMode,
-                                    { method: 'POST', headers: { Prefer: 'respond-async' } },
-                                    (n, total) =>
-                                      setNotice('正在解析第 ' + n + ' / ' + total + ' 页'),
-                                  );
-                                },
-                                documentReview
-                                  ? '解析结果已更新，请核对条目'
-                                  : '解析结果已更新，请核对片段',
-                              )
-                            }
-                          >
-                            重新解析
-                          </button>
-                        )}
+                        {visual &&
+                          doc &&
+                          data.quoteRevision?.phase !== 'failed' &&
+                          data.quoteRevision?.phase !== 'pending' && (
+                            <button
+                              type="button"
+                              disabled={busy || !!ocrDocument}
+                              onClick={() =>
+                                void perform(
+                                  async () => {
+                                    setNotice(quote ? '正在读取报价行与配图…' : '正在解析原文件…');
+                                    return materialsRequest(
+                                      '/' +
+                                        id +
+                                        '/extract/' +
+                                        doc.id +
+                                        '?reparse=1&version=' +
+                                        p.version +
+                                        '&mode=' +
+                                        parseMode,
+                                      { method: 'POST', headers: { Prefer: 'respond-async' } },
+                                      (n, total) =>
+                                        setNotice('正在解析第 ' + n + ' / ' + total + ' 页'),
+                                    );
+                                  },
+                                  documentReview
+                                    ? '解析结果已更新，请核对条目'
+                                    : '解析结果已更新，请核对片段',
+                                )
+                              }
+                            >
+                              重新解析
+                            </button>
+                          )}
                       </>
                     )}
 

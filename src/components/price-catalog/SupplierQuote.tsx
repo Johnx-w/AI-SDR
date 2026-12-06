@@ -45,7 +45,7 @@ type Originals = {
   rows: { number: number; cells: (QuoteSource & { highlighted: boolean })[] }[];
 };
 const sourceRow = (ref: string) => Number(ref.match(/\d+$/u)?.[0] || 1);
-function OriginalRows({
+export function OriginalRows({
   path,
   region,
   focus,
@@ -53,7 +53,7 @@ function OriginalRows({
   onClose,
 }: {
   path: string;
-  region: QuoteRegion;
+  region: { sheet: string; mapping: { headerStart: number } };
   focus: string[];
   name: string;
   onClose: () => void;
@@ -343,6 +343,7 @@ export function SupplierQuote({
   onReview,
   photosOnly,
   canReview,
+  hasRevision,
   ...props
 }: Omit<ComponentProps<typeof UploadedQuote>, 'region' | 'onSource' | 'version'> & {
   regions: QuoteRegion[];
@@ -353,11 +354,16 @@ export function SupplierQuote({
   onReview: (change: QuoteReviewChange) => Promise<boolean>;
   photosOnly: boolean;
   canReview: boolean;
+  hasRevision?: boolean;
 }) {
   const [selected, setSelected] = useState(regions[0].id);
   const [editing, setEditing] = useState(false);
   const [source, setSource] = useState<{ region: QuoteRegion; refs: string[] }>();
   const [reviewer, setReviewer] = useState('');
+  const [reason, setReason] = useState('');
+  function review(change: QuoteReviewChange) {
+    return onReview(change.action === 'edit' ? change : { ...change, reason });
+  }
   const region = regions.find((candidate) => candidate.id === selected) || regions[0];
   const path = '/' + props.product + '/document/' + props.doc;
   const sheet = region.rowSheet || region.sheet;
@@ -375,6 +381,17 @@ export function SupplierQuote({
               onChange={(event) => setReviewer(event.target.value)}
             />
           </label>
+          {hasRevision && (
+            <label>
+              确认原因（处理换版差异时必填）
+              <input
+                value={reason}
+                maxLength={500}
+                disabled={!props.writable}
+                onChange={(event) => setReason(event.target.value)}
+              />
+            </label>
+          )}
         </div>
       )}
       <div className={'supplier-review-layout' + (source ? ' supplier-with-source' : '')}>
@@ -387,7 +404,7 @@ export function SupplierQuote({
               version={version}
               writable={props.writable}
               reviewer={reviewer}
-              onChange={onReview}
+              onChange={review}
               onSource={(picture) => {
                 const origin =
                   regions.find((region) => region.sheet === picture.sheet) ||
@@ -458,7 +475,7 @@ export function SupplierQuote({
                   sheets={props.sheets.filter((candidate) => candidate.name === sheet)}
                   onSource={(refs) => setSource({ region, refs })}
                   reviewer={reviewer}
-                  onReview={onReview}
+                  onReview={review}
                 />
               )}
             </>
