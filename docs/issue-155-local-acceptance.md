@@ -8,7 +8,7 @@
 
 ## 本机入口与构建
 
-从集成候选仓库根目录运行。验收使用 Node 24.22.2、npm 11.19.1、Windows Edge 158.0.4370.45 和项目正式构建 `npm run build`。集成业务候选为 `7c63e43ff204999d5da9cf3917ee0d6d052b2277`，树为 `b6c200572d5565ff2c5df3feab4dcd3491910194`。本记录附带本机验收脚本和样例。启动器读取该次构建生成的 `dist/index.html` 与 `dist/server-render/entry-server.js`，从项目原有的应用入口提供页面和接口。
+从集成候选仓库根目录运行。验收使用 Node 24.22.2、npm 11.19.1、Windows Edge 158.0.4370.45 和项目正式构建 `npm run build`。集成业务候选为 `20488f3851f708edfdf2520cbdabf873937f4412`，树为 `6696bc4e0e4d7f51ef2ea473c8762da002b9dfc0`。本记录附带本机验收脚本和样例。启动器读取该次构建生成的 `dist/index.html` 与 `dist/server-render/entry-server.js`，从项目原有的应用入口提供页面和接口。
 
 ```powershell
 npm ci
