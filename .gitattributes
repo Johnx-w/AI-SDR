@@ -34,6 +34,7 @@ scripts/verify-customer-profile-browser.mjs export-ignore
 # 素材核对、本机报价草稿及合成验收样本仅用于本地。
 docs/issue-155-local-acceptance.md export-ignore
 scripts/acceptance-155 export-ignore
+scripts/acceptance-155/samples/** -text
 scripts/verify-document-review-browser.mjs export-ignore
 scripts/verify-material-source-review-browser.mjs export-ignore
 scripts/verify-supplier-quote-review-browser.mjs export-ignore

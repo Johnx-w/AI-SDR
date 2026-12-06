@@ -306,6 +306,12 @@ try {
   await D.open('标准款正例');
   const A = await D.generate('标准款正例');
   assert.match(A.bodyText, /USD 2\.80\/件.*起订量为 100 件/u);
+  const receipt = (session, text) =>
+    session.page.getByRole('textbox', { name: '回复正文' }).filter({ hasText: text });
+  await receipt(D, /USD 2\.80\/件.*起订量为 100 件/u).waitFor();
+  await D.button('展开写信').click();
+  await D.page.screenshot({ path: join(preview.path, 'desktop-quote-body.png') });
+  await D.button('收起写信').click();
   assert.equal(A.attachments.length, 1);
   assert.equal(A.materialReview.items[0].fields.find((f) => f.field === '参考价格').raw, '2.75');
   const evidence = await D.evidence();
@@ -325,6 +331,7 @@ try {
   await D.open('标准款正例');
   const reopenedA = await draft('标准款正例');
   assert.equal(reopenedA.bodyText, A.bodyText);
+  await receipt(D, /USD 2\.80\/件.*起订量为 100 件/u).waitFor();
   assert.deepEqual(reopenedA.attachments, A.attachments);
   assert.equal(reopenedA.replyToMessageId, A.replyToMessageId);
   await D.inbox();
@@ -494,6 +501,7 @@ try {
   const historical = await draft('加强款旧草稿');
   assert.equal(historical.bodyText, old.bodyText);
   assert.deepEqual(historical.attachments, old.attachments);
+  await receipt(M, /USD 3\.40\/套.*起订量为 30 套/u).waitFor();
   assert.ok(
     historical.materialReview.items.some((i) => i.kind === 'quote' && i.status === 'stale'),
   );
@@ -536,6 +544,7 @@ try {
   assert.ok(regenerationResponse.ok(), await regenerationResponse.text());
   const newDraft = (await regenerationResponse.json()).draft;
   assert.match(newDraft.bodyText, /USD 3\.90\/盒.*30 盒/u);
+  await receipt(M, /USD 3\.90\/盒.*起订量为 30 盒/u).waitFor();
   assert.equal(newDraft.attachments.length, 1);
   const newPic = newDraft.materialReview.items.find((i) => i.kind === 'picture' && i.used);
   assert.equal(newPic.documentId, v2.documentId);
@@ -543,6 +552,11 @@ try {
   await pendingEvidence.getByRole('button', { name: '查看原表位置', exact: true }).first().click();
   await original(M.page).locator('.supplier-highlight').filter({ hasText: 'B13' }).waitFor();
   await M.page.screenshot({ path: join(preview.path, 'mobile-v2-quote.png') });
+  await M.button('关闭原表').click();
+  await M.page.locator('details.mail-material-review > summary').click();
+  await M.button('展开写信').click();
+  await M.page.screenshot({ path: join(preview.path, 'mobile-v2-quote-body.png') });
+  await M.button('收起写信').click();
   assert.notEqual(newDraft.attachments[0].contentBase64, old.attachments[0].contentBase64);
   const stillHistorical = await draft('加强款旧草稿');
   assert.equal(stillHistorical.bodyText, old.bodyText);
