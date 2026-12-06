@@ -4,10 +4,12 @@ import {
   pagedMaterialTypes,
   videoTypes,
 } from '../src/domain/material-upload.mjs';
+import { legacyWorkbookType } from './legacy-workbooks.mjs';
 import { workbookType } from './product-workbooks.mjs';
 
 export const types = {
   xlsx: workbookType,
+  xls: legacyWorkbookType,
   ...pagedMaterialTypes,
   md: 'text/markdown',
   markdown: 'text/markdown',
@@ -29,7 +31,7 @@ export function validateFile(name, type, bytes) {
     throw fail('文件名或文件内容无效');
   if (/\.doc$/iu.test(name)) throw fail('请在 Word 中另存为 .docx，再上传原件');
   if (!type || type !== materialType(name))
-    throw fail('仅支持 PDF、DOCX、PPTX、XLSX、Markdown、TXT、图片和视频');
+    throw fail('仅支持 PDF、DOCX、PPTX、Excel、Markdown、TXT、图片和视频');
   checkMaterialSize(name, bytes.length);
   const head = bytes.subarray(0, 16).toString('latin1');
   let valid = false;
@@ -39,6 +41,7 @@ export function validateFile(name, type, bytes) {
     } catch {}
   } else if (type === types.xlsx || type === types.docx || type === types.pptx)
     valid = head.startsWith('PK\x03\x04');
+  else if (type === types.xls) valid = bytes.subarray(0, 8).toString('hex') === 'd0cf11e0a1b11ae1';
   else if (type === types.pdf) valid = head.startsWith('%PDF-');
   else if (type === types.png) valid = head.startsWith('\x89PNG\r\n\x1a\n');
   else if (type === types.jpg) valid = head.startsWith('\xff\xd8\xff');

@@ -4,6 +4,7 @@ import {
   sourceUrl,
   type Correction,
   type QuoteFigure,
+  type QuoteRowEvidence,
 } from '../../services/materials';
 import { PriceAmount } from './PriceAmount';
 import './catalog.css';
@@ -12,6 +13,7 @@ type Cell = { ref: string; field: string; value: string };
 type Row = {
   number: number;
   cells: Cell[];
+  quote?: QuoteRowEvidence;
   photos: { id: string; slot: string; origin: string }[];
 };
 export function UploadedQuote({
@@ -26,6 +28,9 @@ export function UploadedQuote({
   onPage,
   pdf,
   workbook,
+  region,
+  version,
+  onSource,
 }: {
   product: string;
   doc: string;
@@ -42,6 +47,9 @@ export function UploadedQuote({
   onPage: (page: number) => void;
   pdf: boolean;
   workbook: boolean;
+  region?: string;
+  version?: number;
+  onSource?: (refs: string[]) => void;
 }) {
   const [sheet, setSheet] = useState(sheets[0].name),
     [page, setPage] = useState(1),
@@ -54,7 +62,9 @@ export function UploadedQuote({
     setData(null);
     setError('');
     materialsRequest<NonNullable<typeof data>>(
-      base + '/rows?' + new URLSearchParams({ sheet, q: query, page: String(page) }),
+      base +
+        '/rows?' +
+        new URLSearchParams({ sheet, q: query, page: String(page), ...(region && { region }) }),
       { signal: controller.signal },
     )
       .then((r) => {
@@ -64,7 +74,7 @@ export function UploadedQuote({
         if (!controller.signal.aborted) setError(e.message);
       });
     return () => controller.abort();
-  }, [base, sheet, page, query]);
+  }, [base, sheet, page, query, region, version]);
   return (
     <section className="pc" aria-label="完整图文清单">
       <div className="pc-toolbar">
@@ -79,20 +89,22 @@ export function UploadedQuote({
             }}
           />
         </label>
-        <select
-          aria-label="选择报价表"
-          value={sheet}
-          onChange={(e) => {
-            setSheet(e.target.value);
-            setPage(1);
-          }}
-        >
-          {sheets.map((s) => (
-            <option key={s.name} value={s.name}>
-              {s.name}（{s.rows}）
-            </option>
-          ))}
-        </select>
+        {!region && (
+          <select
+            aria-label="选择报价表"
+            value={sheet}
+            onChange={(e) => {
+              setSheet(e.target.value);
+              setPage(1);
+            }}
+          >
+            {sheets.map((s) => (
+              <option key={s.name} value={s.name}>
+                {s.name}（{s.rows}）
+              </option>
+            ))}
+          </select>
+        )}
       </div>
       {figures.length > 0 && (
         <details>
@@ -215,6 +227,51 @@ export function UploadedQuote({
                       <button className="pc-edit" onClick={() => onPage(pageNumber)}>
                         {original} · 查看原页
                       </button>
+                    ) : onSource && row.quote ? (
+                      <>
+                        <button
+                          className="pc-edit"
+                          onClick={() =>
+                            onSource([
+                              ...new Set(
+                                Object.values(row.quote?.evidence || {}).map((value) => value.ref),
+                              ),
+                            ])
+                          }
+                        >
+                          查看原表位置
+                        </button>
+                        {row.quote.issues.length > 0 && (
+                          <ul className="supplier-issues">
+                            {row.quote.issues.map((issue) => (
+                              <li key={issue}>{issue}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {row.quote.conflicts.length > 0 && (
+                          <details>
+                            <summary>核对冲突原文</summary>
+                            <ul>
+                              {row.quote.conflicts.map((source) => (
+                                <li key={source.ref}>
+                                  <button
+                                    className="pc-edit"
+                                    onClick={() => onSource([source.ref])}
+                                  >
+                                    {source.text}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                            <button
+                              className="pc-edit"
+                              onClick={() => onSource(row.quote?.conflicts.map((c) => c.ref) || [])}
+                            >
+                              在原表查看两处
+                            </button>
+                          </details>
+                        )}
+                      </>
                     ) : workbook ? (
                       <details>
                         <summary>查看来源</summary>

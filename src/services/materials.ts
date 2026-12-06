@@ -19,7 +19,7 @@ export const materialFormats = [
   '视频',
 ];
 export const acceptMaterials =
-  '.pdf,.docx,.doc,.pptx,.xlsx,.md,.markdown,.txt,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov';
+  '.pdf,.docx,.doc,.pptx,.xlsx,.xls,.md,.markdown,.txt,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov';
 export type Site = { site: string; brand: string };
 export type Reference = { documentId: string; location: string; text: string };
 export type Correction = { documentId: string; sheet: string; ref: string; value: string };
@@ -113,7 +113,40 @@ export type ProductField = {
   ownerRef?: string;
 };
 export type QuoteFigure = { label: string; source: string; index: number; reviewKey?: string };
+export type QuoteMapping = {
+  headerStart: number;
+  headerEnd: number;
+  dataStart: number;
+  dataEnd: number;
+  fields: Record<string, number>;
+};
+export type QuoteSource = { ref: string; text: string; formula?: string; range?: string };
+export type QuoteRowEvidence = {
+  regionId: string;
+  mappingStatus: QuoteRegion['status'];
+  issues: string[];
+  conflicts: QuoteSource[];
+  evidence: Record<string, QuoteSource>;
+};
+export type QuoteRegion = {
+  id: string;
+  sheet: string;
+  rowSheet?: string;
+  title?: string;
+  index: number;
+  status: 'suggested' | 'confirmed' | 'unmapped';
+  historical?: boolean;
+  mapping: QuoteMapping;
+  columns: { column: number; label: string; sources: QuoteSource[] }[];
+  reviewEdits?: (Correction & {
+    field: string;
+    model: string;
+    original: string;
+    revision: number;
+  })[];
+};
 export type StoredDocument = {
+  supplier?: string;
   referencePages?: number;
   id: string;
   name: string;
@@ -133,6 +166,7 @@ export type StoredDocument = {
     parameters?: ModelParameter[];
     facts: { text: string; page: number; location: string }[];
     warnings: string[];
+    quoteRegions?: QuoteRegion[];
     sheets?: {
       name: string;
       rows: number;
@@ -214,6 +248,7 @@ export async function uploadMaterial(
   options: {
     site?: string;
     category?: string;
+    supplier?: string;
     id?: string;
     version?: number;
     mappings?: Record<string, WorkbookMapping>;
@@ -244,11 +279,12 @@ export async function uploadMaterial(
     q.set('mode', mode);
   if (options.mappings) q.set('mappings', JSON.stringify(options.mappings));
   if (options.site) q.set('site', options.site);
+  if (options.supplier?.trim()) q.set('supplier', options.supplier.trim());
   if (options.category) q.set('category', options.category);
   if (options.version) q.set('version', String(options.version));
   const path = options.id ? '/' + options.id + '/versions' : '';
   type Result = { id: string; documentId: string; warning: string; reused: boolean };
-  const workbookOrMarkdown = /\.(?:xlsx|md|markdown)$/iu.test(file.name);
+  const workbookOrMarkdown = /\.(?:xlsx?|md|markdown)$/iu.test(file.name);
   return uploadBytes<Result>(
     file,
     path,

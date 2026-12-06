@@ -295,7 +295,7 @@ export function workbookPage(
   db,
   productId,
   documentId,
-  { sheet, page = 1, q = '', material = false },
+  { sheet, page = 1, q = '', region = '', material = false },
 ) {
   page = Number(page);
   if (
@@ -305,7 +305,9 @@ export function workbookPage(
     typeof sheet !== 'string' ||
     !sheet ||
     typeof q !== 'string' ||
-    q.length > 200
+    q.length > 200 ||
+    typeof region !== 'string' ||
+    region.length > 200
   )
     throw fail(400, '工作表或页码无效');
   const document = db
@@ -315,8 +317,10 @@ export function workbookPage(
     .get(documentId, productId);
   if (!document) throw fail(404, '产品原文件不存在');
   const where =
-    'WHERE document_id=? AND sheet=?' + (q ? ' AND instr(lower(label), lower(?))>0' : '');
-  const args = q ? [documentId, sheet, q] : [documentId, sheet];
+    'WHERE document_id=? AND sheet=?' +
+    (q ? ' AND instr(lower(label), lower(?))>0' : '') +
+    (region ? " AND json_extract(data,'$[0].quote.regionId')=?" : '');
+  const args = [documentId, sheet, ...(q ? [q] : []), ...(region ? [region] : [])];
   const { total } = db
     .prepare('SELECT count(*) AS total FROM product_workbook_rows ' + where)
     .get(...args);
@@ -327,7 +331,11 @@ export function workbookPage(
         ' ORDER BY row_number LIMIT 12 OFFSET ?',
     )
     .all(...args, (page - 1) * 12)
-    .map((row) => ({ number: row.row_number, cells: JSON.parse(row.data) }));
+    .map((row) => {
+      const cells = JSON.parse(row.data);
+      const quote = cells[0]?.quote;
+      return { number: row.row_number, cells, ...(quote && { quote }) };
+    });
   if (material || document.mode === 'quote_catalog') {
     const photos = db
       .prepare(
