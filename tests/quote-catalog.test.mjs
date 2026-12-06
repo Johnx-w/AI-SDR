@@ -99,6 +99,109 @@ test('供应商报价分别审核金额和配图，校对保留原始单元格�
     'correction',
   );
 });
+test('sends a minimum-order quote only for the stated model, configuration and order quantity', async (t) => {
+  const { k, lib, upload } = setup(t);
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet('Supplier');
+  sheet.addRows([
+    ['Model', 'Configuration', 'Reference price', 'Currency', 'Unit', 'MOQ'],
+    ['WT-007', 'Standard', '2.80', 'USD', 'pcs', '100'],
+    ['WT-007/A', 'Standard', '8.50', 'USD', 'pcs', '100'],
+  ]);
+  const { id, documentId } = await upload(
+    'Quantity.xlsx',
+    Buffer.from(await book.xlsx.writeBuffer()),
+  );
+  const [region] = lib.detail(id).documents[0].extraction.quoteRegions;
+  const mapping = { version: lib.get(id).version, region: region.id, mapping: region.mapping };
+  const { token } = await mapQuoteRegion(lib, id, documentId, mapping);
+  await mapQuoteRegion(lib, id, documentId, { ...mapping, token });
+  lib.edit(id, {
+    version: lib.get(id).version,
+    quoteReview: {
+      documentId,
+      action: 'approve',
+      keys: ['["Supplier",2]', '["Supplier",3]'],
+      reviewer: 'QA',
+    },
+  });
+  const ask = (question) =>
+    answerMailQuestion(k, { ...box, knowledgeProductIds: [id] }, question).body;
+  assert.match(ask('Please quote WT-007 Standard for 100 pcs.'), /USD 2\.80/u);
+  assert.match(ask('No photos, please quote WT-007 Standard for 100 pcs.'), /USD 2\.80/u);
+  assert.match(ask('WT-007 Standard 报价，订购 100 件。'), /USD 2\.80/u);
+  const suffix = ask('Please quote WT-007/A Standard for 100 pcs.');
+  assert.match(suffix, /USD 8\.50/u);
+  assert.doesNotMatch(suffix, /USD 2\.80/u);
+  for (const question of [
+    'Please quote WT-007 Standard. We cannot order 100 pcs.',
+    'Please quote WT-007 Standard for fewer than 100 pcs.',
+    'Please quote WT-007, not Standard, for 100 pcs.',
+    'Please quote WT-007 Standard. We will not order 100 pcs.',
+    'WT-007 Standard 报价，我们不能订购 100 件。',
+    'WT-007 Standard 报价，订购少于 100 件。',
+    'WT-007 报价，不要 Standard，订购 100 件。',
+  ])
+    assert.doesNotMatch(ask(question), /USD (?:2\.80|8\.50)/u, question);
+});
+
+test('最低订量页脚保留同一报价行证据，范围不明时保留待核对', async (t) => {
+  const { k, lib, upload } = setup(t);
+  const book = new ExcelJS.Workbook();
+  for (const [label, model, price, footer] of [
+    ['Bare', 'ST-01', '2.80', '100 件起'],
+    ['Explicit', 'ST-02', '3.90', '本表报价均为 100 件起订'],
+    ['Ambiguous', 'ST-03', '5.10', '100 件起'],
+  ]) {
+    const sheet = book.addWorksheet(label);
+    sheet.addRows([
+      ['完整型号', '对客参考价', '币种', '计价单位'],
+      [model, price, 'USD', '件'],
+      [footer],
+      ...(label === 'Ambiguous' ? [['ST-04', '8.10', 'USD', '件']] : []),
+    ]);
+  }
+  const { id, documentId } = await upload(
+    '表尾订量.xlsx',
+    Buffer.from(await book.xlsx.writeBuffer()),
+  );
+  for (const region of lib.detail(id).documents[0].extraction.quoteRegions) {
+    const request = { version: lib.get(id).version, region: region.id, mapping: region.mapping };
+    const { token } = await mapQuoteRegion(lib, id, documentId, request);
+    await mapQuoteRegion(lib, id, documentId, { ...request, token });
+  }
+  const approve = (key) =>
+    lib.edit(id, {
+      version: lib.get(id).version,
+      quoteReview: { documentId, action: 'approve', keys: [key], reviewer: 'QA' },
+    });
+  for (const [sheet, model, expectedPrice, raw] of [
+    ['Bare', 'ST-01', /USD 2\.80/u, '100 件起'],
+    ['Explicit', 'ST-02', /USD 3\.90/u, '本表报价均为 100 件起订'],
+  ]) {
+    const rows = workbookPage(k.db, id, documentId, { sheet }).rows;
+    assert.equal(rows.length, 1);
+    const minimum = rows[0].review.cells.find((cell) => cell.field === '起订量');
+    assert.deepEqual([minimum.value, minimum.raw, minimum.sourceRef], ['100 件', raw, 'A3']);
+    approve(JSON.stringify([sheet, 2]));
+    const ask = (quantity) =>
+      answerMailQuestion(k, { ...box, knowledgeProductIds: [id] }, model + ' 报价 ' + quantity);
+    assert.doesNotMatch(ask('').body, expectedPrice);
+    assert.doesNotMatch(ask('订购 60 件').body, expectedPrice);
+    assert.match(ask('订购 150 件').body, expectedPrice);
+    assert.ok(
+      ask('订购 150 件').sources.some((source) => source.ref === 'A3' && source.value === '100 件'),
+    );
+  }
+  const ambiguous = workbookPage(k.db, id, documentId, { sheet: 'Ambiguous' }).rows;
+  assert.ok(ambiguous.every((row) => row.review.issues.includes('起订量需要核对')));
+  assert.deepEqual(
+    ambiguous.map((row) => row.review.model),
+    ['ST-03', 'ST-04'],
+  );
+  assert.throws(() => approve('["Ambiguous",2]'), { status: 400 });
+});
+
 test('单图可仅登记名字、品类与关键词，全程不调用模型', async (t) => {
   const { lib, upload } = setup(t);
   const bytes = await sharp({ create: { width: 30, height: 20, channels: 3, background: 'white' } })
@@ -699,6 +802,17 @@ test('换版待审时原价可回看，只有无冲突的旧审核价继续用�
   assert.equal(compare().find(({ old }) => old.value.model === 'WT-007').kind, 'mapping');
   assert.match(ask([id], 'WT-010 备选款报价？').body, /7\.20/u);
   await map(next.documentId);
+  const currentComparison = lib.detail(id);
+  const revisions = (options) =>
+    quoteRevisionPage(k.db, currentComparison.product, currentComparison.documents[0], options);
+  const page1 = revisions();
+  const page2 = revisions({ page: '2' });
+  assert.equal(page1.total, 18);
+  assert.deepEqual([page1.entries.length, page2.entries.length], [12, 6]);
+  assert.equal(new Set([...page1.entries, ...page2.entries].map((entry) => entry.id)).size, 18);
+  const filtered = revisions({ q: 'ｅｘ-２４' });
+  assert.equal(filtered.total, 1);
+  assert.equal(filtered.entries[0].old.value.model, 'EX-24');
   const [carry, update, absent] = ['WT-007', 'WT-007-H', 'WT-010'].map((model) =>
     compare().find(({ old }) => old.value.model === model),
   );

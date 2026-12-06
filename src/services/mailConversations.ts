@@ -75,7 +75,7 @@ export interface MailReplyAttachment {
 
 export interface MailMaterialEvidence {
   id: string;
-  kind: 'quote' | 'picture' | 'video';
+  kind: 'quote' | 'picture' | 'video' | 'fact';
   status: 'candidate' | 'used' | 'blocked' | 'stale';
   used?: boolean;
   selectable?: boolean;
@@ -290,18 +290,39 @@ export const mailConversationsApi = {
       },
     );
   },
-  materialAttachments(id: string, sourceId: string) {
-    return outreachApi<{ choices: MailMaterialChoice[] }>(
+  materialAttachments(id: string, sourceId: string, page: number) {
+    return outreachApi<{
+      choices: MailMaterialChoice[];
+      total: number;
+      page: number;
+      pageSize: number;
+    }>(
       '/conversations/' +
         encodeURIComponent(id) +
         '/material-attachments?' +
-        new URLSearchParams({ sourceId }),
+        new URLSearchParams({ sourceId, page: String(page) }),
     );
   },
-  addMaterialAttachment(id: string, sourceId: string, expectedRevision: number, choiceId: string) {
+  addMaterialAttachment(
+    id: string,
+    sourceId: string,
+    expectedRevision: number,
+    choice: MailMaterialChoice,
+  ) {
     return outreachApi<{ draft: MailReplyDraft }>(
       '/conversations/' + encodeURIComponent(id) + '/material-attachments',
-      { method: 'POST', body: JSON.stringify({ sourceId, expectedRevision, choiceId }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          sourceId,
+          expectedRevision,
+          choiceId: choice.id,
+          ...(choice.kind === 'video' && {
+            productId: choice.productId,
+            documentId: choice.documentId,
+          }),
+        }),
+      },
     );
   },
   saveDraft(id: string, draft: MailDraftContent & { revision?: number }) {

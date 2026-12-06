@@ -303,7 +303,23 @@ function currencyUnits(origins, role) {
   });
 }
 
-function rowEntry(sheet, region, row, scopedNotes) {
+const scopedNote = /^(?:本表|本区(?:域)?|本组|以上(?:报价|产品)|all (?:prices|items))/iu;
+const noteRow =
+  /^(?:说明|备注|注意|注[:：]|本表|本区|本组|以上|交期|付款|包装|note(?:\b|:)|all (?:prices|items))/iu;
+function minimumNote(text) {
+  const value = normalized(text).replace(
+    /^(?:(?:本表|本区(?:域)?|本组|以上)(?:所列)?(?:报价|产品)?(?:均为|均按|均|为)?|all (?:prices|items))\s*[:：]?\s*/iu,
+    '',
+  );
+  const amount =
+    /^(\d+(?:\.\d+)?)\s*([\p{Script=Han}a-z]+)\s*起(?:订)?[。.]?$/iu.exec(value) ||
+    /^(?:最低订量|起订量|MOQ|minimum order(?: quantity)?)\s*(?:为|是|[:=])?\s*(\d+(?:\.\d+)?)\s*([\p{Script=Han}a-z]+)[。.]?$/iu.exec(
+      value,
+    );
+  return amount ? amount[1] + ' ' + amount[2] : '';
+}
+
+function rowEntry(sheet, region, row, scopedNotes, ambiguousMinimum) {
   const { mapping, columns, id, status } = region;
   const { fields } = mapping;
   const get = (key) => (fields[key] ? originalAt(sheet, row, fields[key] - 1) : undefined);
@@ -383,22 +399,44 @@ function rowEntry(sheet, region, row, scopedNotes) {
     cellFor(role, match?.source ?? get(role), match?.value || '');
   }
   if (fields.model) cellFor('name', get('name'));
-  for (const role of ['configuration', 'minimum']) cellFor(role, get(role));
+  cellFor('configuration', get('configuration'));
+  const rowMinimum = get('minimum');
+  const minimums = scopedNotes
+    .map((source) => ({ source, value: minimumNote(source.text) }))
+    .filter(({ value }) => value);
+  const fallback = minimums[0];
+  const minimumSource = rowMinimum?.text ? rowMinimum : fallback?.source || ambiguousMinimum;
+  const minimum = rowMinimum?.text || fallback?.value || '';
+  cellFor('minimum', minimumSource, minimum);
+  const minimumKey = (value) => {
+    const [, number, unit = ''] =
+      /^(\d+(?:\.\d+)?)\s*([\p{Script=Han}a-z]+)?$/iu.exec(normalized(value)) || [];
+    return number
+      ? JSON.stringify([Number(number), unitKey(unit || chosen.unit?.value || '')])
+      : '';
+  };
+  const differentMinimums =
+    new Set(
+      [rowMinimum?.text, ...minimums.map(({ value }) => value)].filter(Boolean).map(minimumKey),
+    ).size > 1;
+  if (ambiguousMinimum || differentMinimums || (minimum && !minimumKey(minimum))) {
+    issues.push('起订量需要核对');
+    for (const source of [rowMinimum, ambiguousMinimum, ...minimums.map(({ source }) => source)])
+      if (source?.text && !conflicts.some((item) => item.ref === source.ref))
+        conflicts.push(source);
+  }
   for (const column of columns) {
     if (!column.label || Object.values(fields).includes(column.column)) continue;
     const source = originalAt(sheet, row, column.column - 1);
     if (source.text && !column.role)
       cells.push({ field: column.label, ref: source.ref, value: source.text });
   }
-  const terms = scopedNotes.filter((note) => /起订|起订量|\bmoq\b|条件|最少/iu.test(note.text));
+  const terms = scopedNotes.filter(
+    (note) => !minimumNote(note.text) && /起订|起订量|\bmoq\b|条件|最少/iu.test(note.text),
+  );
   if (terms.length && !get('conditions')?.text)
     cellFor('conditions', terms[0], terms.map((term) => term.text).join('；'));
   else cellFor('conditions', get('conditions'));
-  if (
-    get('minimum')?.text &&
-    !/^\d+(?:\.\d+)?(?:\s*[\p{Script=Han}a-z]+)?$/iu.test(get('minimum').text)
-  )
-    issues.push('起订量需要核对');
   if (
     cells.some(
       (cell) =>
@@ -435,30 +473,33 @@ function phaseFor(sheet, region) {
   const rows = [];
   const { dataStart, dataEnd } = region.mapping;
   const notes = [];
+  const inferredMinimums = [];
+  const entries = [];
   for (let i = dataStart - 1; i < dataEnd; i++) {
     const nonempty = rowColumns(sheet, i).filter(
       (c) => c.column >= region.start && c.column <= region.end,
     );
+    if (!nonempty.length) continue;
     if (nonempty.length === 1) {
-      const only = nonempty[0];
-      const note = originalAt(sheet, i, only.column);
-      if (/^(?:本表|本区(?:域)?|本组|以上(?:报价|产品)|all (?:prices|items))/iu.test(note.text))
+      const note = originalAt(sheet, i, nonempty[0].column);
+      if (scopedNote.test(note.text)) {
         notes.push(note);
+        continue;
+      }
+      if (minimumNote(note.text)) {
+        inferredMinimums.push({ row: i, note });
+        continue;
+      }
+      if (noteRow.test(note.text)) continue;
     }
+    entries.push(i);
   }
-  for (let i = dataStart - 1; i < dataEnd; i++) {
-    const nonempty = rowColumns(sheet, i).filter(
-      (c) => c.column >= region.start && c.column <= region.end,
-    );
-    if (
-      !nonempty.length ||
-      (nonempty.length === 1 &&
-        /^(?:说明|备注|注意|注[:：]|本表|本区|本组|以上|交期|付款|包装|note(?:\b|:)|all (?:prices|items))/iu.test(
-          nonempty[0].text,
-        ))
-    )
-      continue;
-    const row = rowEntry(sheet, region, i, notes);
+  let ambiguousMinimum;
+  for (const { row, note } of inferredMinimums)
+    if (row === entries.at(-1) + 1) notes.push(note);
+    else ambiguousMinimum ||= note;
+  for (const i of entries) {
+    const row = rowEntry(sheet, region, i, notes, ambiguousMinimum);
     if (row) rows.push(row);
   }
   return rows;
@@ -731,7 +772,7 @@ export function supplierQuoteSource(bytes, region, number, sourceRef, role, valu
     row <= dataEnd &&
     rowColumns(sheet, r).filter((cell) => cell.column >= region.start && cell.column <= region.end)
       .length === 1 &&
-    /^(?:本表|本区(?:域)?|本组|以上(?:报价|产品)|all (?:prices|items))/iu.test(source.text);
+    (scopedNote.test(source.text) || (role === 'minimum' && !!minimumNote(source.text)));
   if (
     c < region.start ||
     c > region.end ||
@@ -752,6 +793,7 @@ export function supplierQuoteSource(bytes, region, number, sourceRef, role, valu
     compatible = denomination.currency && denomination.currency === requested;
   if (role === 'unit')
     compatible = denomination.unit && unitKey(denomination.unit) === unitKey(requested);
+  if (role === 'minimum' && minimumNote(original)) compatible = minimumNote(original) === requested;
   if (role === 'price') {
     const numeric = original.match(/\d[\d,]*(?:\.\d+)?|\.\d+/u)?.[0];
     compatible =

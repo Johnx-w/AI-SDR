@@ -97,7 +97,7 @@ export function ReplySources({ sources, reason }: { sources: ReplySource[]; reas
   );
 }
 
-const materialKinds = { quote: '报价', picture: '配图', video: '视频原片' };
+const materialKinds = { quote: '报价', picture: '配图', video: '视频原片', fact: '资料事实' };
 const materialStates = { used: '已采用', candidate: '候选', blocked: '待核对', stale: '需复核' };
 
 function EvidenceItem({

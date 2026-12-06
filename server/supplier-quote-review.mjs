@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
+import { mentionsApplicableValue } from './model-parameters.mjs';
 import { supplierQuoteSource } from './supplier-workbooks.mjs';
-import { mentionsModel } from './model-parameters.mjs';
 import {
   loadQuoteRevision,
   sealQuoteRevision,
@@ -48,7 +48,23 @@ export function initSupplierQuoteReviews(db) {
   ) WITHOUT ROWID;`);
 }
 
-export function loadSupplierQuoteState(db, product, documentId) {
+export function loadSupplierQuoteState(db, product, documentId, rowKeys) {
+  if (rowKeys) {
+    const records =
+      rowKeys.length && product?.quoteReviewSet
+        ? db
+            .prepare(
+              `SELECT approval.key,approval.value
+        FROM supplier_quote_review_sets s, json_each(s.data,'$.rows') AS approval
+        WHERE s.id=? AND s.document_id=? AND approval.key IN (SELECT value FROM json_each(?))`,
+            )
+            .all(product.quoteReviewSet, documentId, JSON.stringify(rowKeys))
+        : [];
+    return {
+      rows: Object.fromEntries(records.map(({ key, value }) => [key, JSON.parse(value)])),
+      pictures: {},
+    };
+  }
   const state =
     product?.quoteReviewSet &&
     db
@@ -154,7 +170,7 @@ export function supplierQuoteRow(documentId, sheet, number, cells, product = {},
 
 export function supplierQuoteRows(db, product, documentId, { query, keys } = {}) {
   if (keys && !keys.length) return [];
-  const state = loadSupplierQuoteState(db, product, documentId);
+  const state = loadSupplierQuoteState(db, product, documentId, keys);
   const rows = db
     .prepare(
       `SELECT sheet,row_number,data FROM product_workbook_rows
@@ -174,10 +190,11 @@ export function supplierQuoteRows(db, product, documentId, { query, keys } = {})
   );
 }
 
+const escapeQuotePattern = (value) => value.replace(/[.*+?^$\x7b\x7d()|[\]\\]/gu, '\\$&');
 export function quoteMatchesModel(row, query) {
   return (
-    mentionsModel(query, row.model) &&
-    (!row.configuration || mentionsModel(query, row.configuration))
+    mentionsApplicableValue(query, row.model) &&
+    (!row.configuration || mentionsApplicableValue(query, row.configuration))
   );
 }
 
@@ -185,17 +202,7 @@ export function quoteTermsStatus(row, query) {
   const minimum = row.cells.find((cell) => cell.field === '起订量')?.value;
   const terms = row.cells.find((cell) => cell.field === '适用条件')?.value;
   const text = query.normalize('NFKC').toLowerCase();
-  const required = terms?.normalize('NFKC').toLowerCase();
-  if (required && !mentionsModel(text, required)) return 'unknown';
-  if (
-    required &&
-    new RegExp(
-      '(?:不适用|不需要|不要|没有|不是|\\b(?:no|not|without)\\b)\\s*' +
-        required.replace(/[.*+?^$\x7b\x7d()|[\]\\]/gu, '\\$&'),
-      'iu',
-    ).test(text)
-  )
-    return 'excluded';
+  if (terms && !mentionsApplicableValue(text, terms)) return 'unknown';
   if (!minimum) return 'match';
   const parsed = /^(\d+(?:\.\d+)?)\s*(.*)$/u.exec(minimum.normalize('NFKC'));
   const unit = parsed?.[2] || row.cells.find((cell) => cell.field === '单位')?.value || '';
@@ -218,8 +225,18 @@ export function quoteTermsStatus(row, query) {
     'giu',
   );
   const matches = [...text.matchAll(quantity)].filter(({ index, 0: value }) => {
-    const prefix = text.slice(Math.max(0, index - 32), index);
-    const suffix = text.slice(index + value.length, index + value.length + 24);
+    const prefix = text
+      .slice(0, index)
+      .split(/[,.!?，。；;！？\n]/u)
+      .at(-1);
+    const suffix = text.slice(index + value.length, index + value.length + 32);
+    const negatedOrder =
+      /(?:少于|低于|不足|不到|小于|未达|不满|不超过|最多|不能|无法|不订|不买|不会|达不到|没有|\b(?:under|below|at most|(?:fewer|less) than|up to)\s*$|\b(?:cannot|can\s*not|can['’]t|couldn['’]t|won['’]t|not|no)\s*(?:(?:order|buy|take|reach|need|purchase)\s+)?$)/iu;
+    if (
+      negatedOrder.test(prefix) ||
+      /^\s*(?:以下|以内|为上限|订不了|不够|or (?:less|fewer)\b)/iu.test(suffix)
+    )
+      return false;
     return (
       !/(?:起订量|最少订数|\bmoq|\bminimum(?: order)?)\s*(?:为|是|[:=])?\s*$/iu.test(prefix) &&
       !/^\s*(?:起订|起(?!码)|的起订量|(?:is (?:the )?)?(?:moq|minimum order)\b)/iu.test(suffix) &&

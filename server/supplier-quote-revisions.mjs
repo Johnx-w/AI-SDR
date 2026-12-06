@@ -47,7 +47,16 @@ const labels = {
   withdrawnAtSource: '新版原表已明确撤销该条报价',
 };
 
+const revisionSource =
+  'FROM supplier_quote_revision_sets WHERE id=? AND product_id=? AND document_id=?';
+const revisionScope = (product) => [
+  product.quoteRevisionSet || '',
+  product.id,
+  product.documentIds?.[0] ?? '',
+];
+
 export function initSupplierQuoteRevisions(db) {
+  db.function('quote_normalize', { deterministic: true }, norm);
   db.exec(`CREATE TABLE IF NOT EXISTS supplier_quote_revision_sets(
     id TEXT PRIMARY KEY, product_id TEXT NOT NULL, document_id TEXT NOT NULL, data TEXT NOT NULL
   ) WITHOUT ROWID;
@@ -108,7 +117,12 @@ function currentRecords(db, product, { query, pictures = true, rows = true } = {
   };
 }
 
-function olderRecords(db, product, revision, { query, pictures = true, rows = true } = {}) {
+function olderRecords(
+  db,
+  product,
+  revision,
+  { query, pictures = true, rows = true, paginated = false } = {},
+) {
   if (!revision) return { rows: [], pictures: [] };
   const cache = new Map();
   const get = (version, documentId) => {
@@ -125,12 +139,22 @@ function olderRecords(db, product, revision, { query, pictures = true, rows = tr
           )
           .get(product.id, version);
       const previous = (stored || live) && JSON.parse((stored || live).data);
-      const review = previous && loadSupplierQuoteState(db, previous, documentId);
+      const rowKeys = paginated
+        ? revision.rows
+            .filter((row) => row.version === version && row.documentId === documentId)
+            .map((row) => row.key)
+        : undefined;
+      const review = previous && loadSupplierQuoteState(db, previous, documentId, rowKeys);
       cache.set(id, {
         source: origin(db, product, documentId, version),
         rows: review?.rows || {},
         pictures:
-          pictures && previous
+          pictures &&
+          previous &&
+          (!paginated ||
+            revision.pictures.some(
+              (picture) => picture.version === version && picture.documentId === documentId,
+            ))
             ? new Map(
                 supplierQuotePictures(db, previous, documentId, undefined, {
                   historical: true,
@@ -365,25 +389,37 @@ export function refreshQuoteRevision(db, product, document, revision) {
 }
 
 export function quoteRevisionStatus(db, product) {
-  const revision = loadQuoteRevision(db, product);
-  if (!revision) return;
-  const values = Object.values(revision.changes);
-  const carry = values.filter((change) => !change.decision && change.kind === 'carry');
-  const group = Map.groupBy(
-    carry.filter((change) => change.regionId),
-    (change) => change.regionId,
-  );
+  if (!product.quoteRevisionSet) return;
+  const status = db
+    .prepare(
+      `WITH revision AS (SELECT data ${revisionSource}),
+    changes AS MATERIALIZED (
+      SELECT id, value FROM revision, json_each(revision.data,'$.changes')
+      WHERE json_type(value,'$.decision') IS NULL
+    ), carries AS (
+      SELECT json_extract(value,'$.regionId') AS region_id, count(*) AS count
+      FROM changes WHERE json_extract(value,'$.kind')='carry'
+        AND coalesce(json_extract(value,'$.regionId'),'')!=''
+      GROUP BY region_id ORDER BY min(changes.id)
+    )
+    SELECT json_extract(data,'$.phase') AS phase,
+      coalesce(json_extract(data,'$.attemptType'),'replacement') AS attemptType,
+      json_extract(data,'$.message') AS message,
+      json_extract(data,'$.complete') AS complete,
+      (SELECT count(*) FROM changes WHERE json_extract(value,'$.kind')
+        IN ('changed','ambiguous','missing','picture')) AS unresolved,
+      (SELECT json_group_array(json_object('id',region_id,'count',count)) FROM carries) AS carryRegions,
+      (SELECT count(*) FROM json_each(data,'$.rechecks')
+        WHERE coalesce(json_extract(value,'$.resolved'),0)=0) AS recheckCount
+    FROM revision`,
+    )
+    .get(...revisionScope(product));
+  if (!status) return;
   return {
-    phase: revision.phase,
-    attemptType: revision.attemptType || 'replacement',
-    message: revision.message,
-    complete: !!revision.complete,
-    unresolved: values.filter(
-      (change) =>
-        !change.decision && ['changed', 'ambiguous', 'missing', 'picture'].includes(change.kind),
-    ).length,
-    carryRegions: [...group].map(([id, changes]) => ({ id, count: changes.length })),
-    recheckCount: revision.rechecks?.filter((item) => !item.resolved).length || 0,
+    ...status,
+    message: status.message ?? undefined,
+    complete: !!status.complete,
+    carryRegions: JSON.parse(status.carryRegions),
   };
 }
 
@@ -449,34 +485,64 @@ export function pictureEvidence({
   };
 }
 
+const revisionEntries = `WITH revision AS (SELECT data ${revisionSource}),
+  records AS (
+    SELECT 0 AS type, entry.key AS position, entry.value AS record
+      FROM revision, json_each(revision.data,'$.rows') AS entry
+    UNION ALL
+    SELECT 1, entry.key, entry.value
+      FROM revision, json_each(revision.data,'$.pictures') AS entry
+  ), changes AS MATERIALIZED (
+    SELECT change.key AS reference, change.value AS detail
+      FROM revision, json_each(revision.data,'$.changes') AS change
+  )`;
+const revisionSearch = "WHERE (?='' OR instr(quote_normalize(json_extract(record,'$.model')),?)>0)";
+
 export function quoteRevisionPage(db, product, document, { page = '1', q = '' } = {}) {
   if (!/^[1-9]\d{0,3}$/u.test(page) || typeof q !== 'string' || q.length > 200)
     throw fail(400, '型号或页码有误');
-  const revision = loadQuoteRevision(db, product);
-  if (!revision) throw fail(404, '此素材版本没有报价换版对照');
+  const status = quoteRevisionStatus(db, product);
+  if (!status) throw fail(404, '此素材版本没有报价换版对照');
+  const pageSize = 12;
+  const offset = (Number(page) - 1) * pageSize;
+  const search = norm(q);
+  const args = [...revisionScope(product), search, search];
+  const selected = db
+    .prepare(
+      `${revisionEntries}
+    SELECT changes.reference AS changeId, changes.detail AS change, type, record
+    FROM records
+    LEFT JOIN changes ON changes.reference=json_array(
+      json_extract(record,'$.documentId'),json_extract(record,'$.version'),json_extract(record,'$.key'))
+    ${revisionSearch}
+    ORDER BY CASE
+      WHEN json_type(changes.detail,'$.decision') IS NOT NULL THEN 3
+      WHEN coalesce(json_extract(changes.detail,'$.reason'),json_extract(record,'$.reason'),'')!='' THEN 0
+      WHEN json_extract(changes.detail,'$.kind')='missing' THEN 1
+      ELSE 2 END, type, position
+    LIMIT ? OFFSET ?`,
+    )
+    .all(...args, pageSize, offset);
   const referenceId = ({ documentId, version, key }) => JSON.stringify([documentId, version, key]);
-  const score = (record) => {
-    const change = revision.changes[referenceId(record)];
-    return change?.decision
-      ? 3
-      : change?.reason || record.reason
-        ? 0
-        : change?.kind === 'missing'
-          ? 1
-          : 2;
-  };
-  const entries = [...revision.rows, ...revision.pictures]
-    .filter((record) => !q || norm(record.model).includes(norm(q)))
-    .sort((a, b) => score(a) - score(b));
-  const shown = new Set(entries.slice((Number(page) - 1) * 12, Number(page) * 12).map(referenceId));
-  const old = olderRecords(db, product, {
-    ...revision,
-    rows: revision.rows.filter((record) => shown.has(referenceId(record))),
-    pictures: revision.pictures.filter((record) => shown.has(referenceId(record))),
+  const matches = selected.map(({ type, record, changeId, change }) => {
+    const details = JSON.parse(record);
+    return {
+      type,
+      details,
+      id: changeId ?? referenceId(details),
+      change: JSON.parse(change) ?? { kind: 'unknown', keys: [] },
+    };
   });
-  const candidates = [
-    ...new Set([...shown].flatMap((id) => revision.changes[id]?.keys.slice(0, 30) || [])),
-  ];
+  const old = olderRecords(
+    db,
+    product,
+    {
+      rows: matches.filter((item) => item.type === 0).map((item) => item.details),
+      pictures: matches.filter((item) => item.type === 1).map((item) => item.details),
+    },
+    { paginated: true },
+  );
+  const candidates = [...new Set(matches.flatMap(({ change }) => change.keys.slice(0, 30)))];
   const rows = new Map(
     supplierQuoteRows(db, product, document.id, { keys: candidates }).map((row) => [row.key, row]),
   );
@@ -489,11 +555,10 @@ export function quoteRevisionPage(db, product, document, { page = '1', q = '' } 
       )
     : new Map();
   const records = new Map([...old.rows, ...old.pictures].map((entry) => [key(entry), entry]));
-  const result = [...shown]
-    .filter((id) => records.has(id))
-    .map((id) => {
+  const result = matches
+    .filter(({ id }) => records.has(id))
+    .map(({ id, change }) => {
       const entry = records.get(id);
-      const change = revision.changes[id] ?? { kind: 'unknown', keys: [] };
       const { row, picture, ...source } = entry;
       const format = row ? rowEvidence : pictureEvidence;
       const next = row ? rows : figures;
@@ -520,14 +585,21 @@ export function quoteRevisionPage(db, product, document, { page = '1', q = '' } 
       };
     });
   return {
-    ...quoteRevisionStatus(db, product),
+    ...status,
     version: product.version,
     entries: result,
-    total: entries.length,
-    pageSize: 12,
-    rechecks: (revision.rechecks || [])
-      .filter(({ model }) => !q || norm(model).includes(norm(q)))
-      .slice((Number(page) - 1) * 12, Number(page) * 12),
+    total: db
+      .prepare(`${revisionEntries} SELECT count(*) AS total FROM records ${revisionSearch}`)
+      .get(...args).total,
+    pageSize,
+    rechecks: db
+      .prepare(
+        `WITH revision AS (SELECT data ${revisionSource})
+      SELECT entry.value AS record FROM revision, json_each(revision.data,'$.rechecks') AS entry
+      ${revisionSearch} ORDER BY entry.key LIMIT ? OFFSET ?`,
+      )
+      .all(...args, pageSize, offset)
+      .map(({ record }) => JSON.parse(record)),
   };
 }
 
