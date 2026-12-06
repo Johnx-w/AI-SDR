@@ -49,6 +49,18 @@ test('供应商报价分别审核金额和配图，校对保留原始单元格�
     status: 400,
   });
   change({ action: 'approve', keys: [standard, motor], reviewer: 'QA' });
+  assert.throws(
+    () =>
+      change({
+        action: 'edit',
+        key: standard,
+        ref: 'D2',
+        value: 'USD EUR',
+        kind: 'correction',
+        sourceRef: 'D2',
+      }),
+    /校正值与所选原文不一致/u,
+  );
   change({ action: 'edit', key: standard, ref: 'C2', value: '2.80', kind: 'adjustment' });
   const [a, b, c] = read();
   assert.equal(a.review.eligible, false);
