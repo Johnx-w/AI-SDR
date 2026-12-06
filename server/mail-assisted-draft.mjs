@@ -1,4 +1,10 @@
 import { createHash } from 'node:crypto';
+import {
+  materialDraftAttachment,
+  supplierDraftContext,
+  supplierQuoteBody,
+} from './mail-draft-materials.mjs';
+import { MAX_REPLY_ATTACHMENTS, MAX_REPLY_ATTACHMENT_BYTES } from './mail-content.mjs';
 import { customerReplyText } from './communication-rounds.mjs';
 import {
   managerReply,
@@ -11,8 +17,9 @@ import { renderMailboxSignature, signaturePlainTextHtml } from '../src/domain/ma
 const fail = (status, message) =>
   Object.assign(new Error(message), { status, code: 'REPLY_POLICY_CHANGED' });
 const stampOf = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const attachmentBytes = (file) => Buffer.byteLength(file.contentBase64, 'base64');
 
-export function mailDraftBasis(s, id, source, except = '') {
+export function mailDraftBasis(s, id, source, except = '', quoteId = '') {
   const detail = s.conversations.detail(id),
     thread = detail.conversation;
   const box = s.replies.boundMailbox(thread);
@@ -47,6 +54,7 @@ export function mailDraftBasis(s, id, source, except = '') {
   const answer = s.answerQuestion(box, question, s.now(), {
     forDraft: true,
     subject: mail.subject,
+    skipSupplierQuotes: !!s.materialKnowledge,
   });
   const sources = answer.draftSources || answer.sources || [];
   const signature = renderMailboxSignature(box);
@@ -57,6 +65,31 @@ export function mailDraftBasis(s, id, source, except = '') {
       direction: m.direction,
       body: customerReplyText({ body: m.bodyText }).slice(0, 1200),
     }));
+  const knowledge = s.materialKnowledge?.();
+  const supplier =
+    knowledge &&
+    supplierDraftContext(
+      knowledge,
+      box,
+      [mail.subject, question].join(' '),
+      s.now(),
+      sources,
+      quoteId,
+    );
+  const threadFacts = [
+    s.getScope(),
+    box.id,
+    box.email,
+    box.website,
+    box.brandName,
+    signature,
+    source,
+    mail.subject,
+    question,
+    context.to,
+    history,
+    ...(box.draftPersona ? [box.draftPersona] : []),
+  ];
   const stamp = stampOf([
     s.getScope(),
     box.id,
@@ -74,19 +107,36 @@ export function mailDraftBasis(s, id, source, except = '') {
     ...(answer.searchVersions ? [answer.searchVersions] : []),
     ...(box.draftPersona ? [box.draftPersona] : []),
   ]);
-  return { box, mail, question, history, sources, signature, stamp, answer };
+  return {
+    box,
+    mail,
+    question,
+    history,
+    sources,
+    signature,
+    stamp,
+    answer,
+    supplier,
+    knowledge,
+    separateSupplierPhotos: !!knowledge,
+    threadStamp: stampOf(threadFacts),
+    materialStamp: supplier && stampOf(supplier),
+  };
 }
 
-function draftState(s, id, revision, source) {
+function draftState(s, id, revision, source, replace = false) {
   const row = s.replies.draftRow(id);
   const draft = row?.data && JSON.parse(row.data);
   if (
     revision !== (draft?.revision || 0) ||
+    (replace && !draft) ||
     (draft &&
       (draft.replyToMessageId !== source ||
-        draft.bodyText?.trim() ||
-        draft.attachments?.length ||
-        /<img\b/i.test(draft.bodyHtml || '')))
+        (replace
+          ? !draft.materials?.supplier
+          : draft.bodyText?.trim() ||
+            draft.attachments?.length ||
+            /<img\b/i.test(draft.bodyHtml || ''))))
   )
     throw fail(409, '已有草稿或内容发生变化，请先处理现有草稿');
   return row?.revision || 0;
@@ -177,6 +227,21 @@ function readAnswer(raw, basis, boxes, originals) {
     /(?:[$€£¥]\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:%|mm\b|cm\b|kg\b|inches\b|metres\b|meters\b|usd\b|eur\b|毫米|厘米|公斤|元))/giu;
   const productClaims = sources.length ? body : (body.match(quantities) || []).join(' ');
   const citedFigures = new Set(figures(evidence));
+  const money =
+    /(?:[$€£¥]\s*|\b(?:USD|EUR|CNY|RMB|GBP|AUD|CAD)\s+)\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:USD|EUR|CNY|RMB|GBP|AUD|CAD|美元|元|dollars?)\b/giu;
+  const pricedFigures = new Set(
+    figures(
+      [
+        ...sources
+          .filter((source) => /价(?:格)?$|price$/iu.test(source.field || ''))
+          .map((source) => source.value),
+        ...(evidence.match(money) || []),
+      ].join(' '),
+    ),
+  );
+  const unsupportedPrice = figures((body.match(money) || []).join(' ')).some(
+    (amount) => !pricedFigures.has(amount),
+  );
   if (
     sources.length &&
     figures((body.match(quantities) || []).join(' ')).some((value) => !citedFigures.has(value))
@@ -186,6 +251,7 @@ function readAnswer(raw, basis, boxes, originals) {
     needsManager = true;
   }
   if (
+    unsupportedPrice ||
     unsupportedAttribute ||
     figures(productClaims).some((value) => !supportedFigures.has(value)) ||
     /\b(?:we guarantee|we offer a discount|in stock|we can ship|free shipping)\b|保证交货|保证发货|限时促销|现货供应/iu.test(
@@ -221,7 +287,9 @@ export function guardAssistedDraft(service, { id, source, draft, origin, key }) 
   if (
     origin !== 'manual' ||
     service.replies.draft(id)?.revision !== draft.revision ||
-    mailDraftBasis(service, id, source, key).stamp !== draft.provenance.stamp
+    (draft.materials?.quoteBody
+      ? mailDraftBasis(service, id, source, key).threadStamp !== draft.provenance.stamp
+      : mailDraftBasis(service, id, source, key).stamp !== draft.provenance.stamp)
   )
     throw fail(409, '来信、资料或草稿已变化，请重新核对后人工发送');
 }
@@ -255,6 +323,7 @@ export async function composeMailDraft(service, basis, model) {
         forDraft: true,
         subject: basis.mail.subject,
         searchWords,
+        skipSupplierQuotes: !!basis.separateSupplierPhotos,
       });
       if (expanded.clarification) return { body: expanded.body, sources: [], needsManager: true };
       basis = { ...basis, sources: expanded.draftSources || [] };
@@ -378,24 +447,78 @@ export function signedMailDraft(body, signature) {
 }
 
 export async function generateMailDraft(service, id, input, model) {
-  const { sourceId, expectedRevision } = input || {};
+  const { sourceId, expectedRevision, quoteId = '', replace = false } = input || {};
   if (
     typeof sourceId !== 'string' ||
     !sourceId ||
     !Number.isSafeInteger(expectedRevision) ||
-    expectedRevision < 0
+    expectedRevision < 0 ||
+    typeof replace !== 'boolean' ||
+    typeof quoteId !== 'string' ||
+    (quoteId && (!replace || !/^quote_[a-f0-9]{40}$/u.test(quoteId)))
   )
     throw fail(400, '请选择来信并提供当前草稿版本');
-  const basis = mailDraftBasis(service, id, sourceId);
-  const before = draftState(service, id, expectedRevision, sourceId);
+  const basis = mailDraftBasis(service, id, sourceId, '', quoteId);
+  const before = draftState(service, id, expectedRevision, sourceId, replace);
   const row = service.reception.row(sourceId);
   if (row?.thread_id === id && row.state === 'pending')
     service.reception.finish(sourceId, 'attention', '业务员已选择起草，请审核后发送');
-  const result = await composeMailDraft(service, basis, model);
-  return service.transaction(() => {
+  const supplier = basis.supplier;
+  const previous = replace ? service.replies.draft(id) : null;
+  const retain = (previous?.attachments || []).filter(
+    (file) =>
+      !previous.materials?.attachments?.some(
+        (entry) => entry.id === file.id && entry.kind === 'picture',
+      ),
+  );
+  const selected = supplier?.pictures.filter((p) => p.purpose === 'main') || [];
+  const picture =
+    selected.length === 1 && retain.length < MAX_REPLY_ATTACHMENTS
+      ? materialDraftAttachment(basis.knowledge, selected[0])
+      : null;
+  const fits =
+    picture &&
+    picture.size + retain.reduce((sum, file) => sum + attachmentBytes(file), 0) <=
+      MAX_REPLY_ATTACHMENT_BYTES;
+  const body = supplier?.useQuote
+    ? {
+        body: supplierQuoteBody(supplier.chosen, basis.question, supplier.items.length),
+        sources: [],
+        needsManager: !supplier.chosen,
+      }
+    : await composeMailDraft(service, basis, model);
+  const attachments = [...retain, ...(fits ? [picture] : [])];
+  for (const file of body.attachments || [])
     if (
-      draftState(service, id, expectedRevision, sourceId) !== before ||
-      mailDraftBasis(service, id, sourceId).stamp !== basis.stamp
+      attachments.length < MAX_REPLY_ATTACHMENTS &&
+      attachments.reduce((sum, a) => sum + attachmentBytes(a), 0) + attachmentBytes(file) <=
+        MAX_REPLY_ATTACHMENT_BYTES
+    )
+      attachments.push(file);
+  const result = { ...body, attachments };
+  const materials =
+    supplier && (supplier.useQuote || supplier.hasSupplier)
+      ? {
+          supplier: true,
+          quoteBody: supplier.useQuote,
+          reason: supplier.reason,
+          items: supplier.items,
+          explicitId: supplier.explicitId,
+          photoNote: supplier.photoNote,
+          attachments: [
+            ...(previous?.materials?.attachments || []).filter((p) => p.kind !== 'picture'),
+            ...(fits ? [selected[0]] : []),
+          ],
+        }
+      : previous?.materials
+        ? { attachments: previous.materials.attachments.filter((p) => p.kind !== 'picture') }
+        : undefined;
+  return service.transaction(() => {
+    const currentBasis = mailDraftBasis(service, id, sourceId, '', quoteId);
+    if (
+      draftState(service, id, expectedRevision, sourceId, replace) !== before ||
+      currentBasis.stamp !== basis.stamp ||
+      currentBasis.materialStamp !== basis.materialStamp
     )
       throw fail(409, '来信、资料或草稿已变化，请重新打开会话');
     const reason =
@@ -407,9 +530,9 @@ export async function generateMailDraft(service, id, input, model) {
           : '没有引用产品资料，请核对来信后人工发送');
     const provenance = {
       generator: 'model',
-      model: model.name,
+      model: model?.name || 'supplier-quote',
       sourceId,
-      stamp: basis.stamp,
+      stamp: materials?.quoteBody ? basis.threadStamp : basis.stamp,
       sources: result.sources,
       ...(result.photoNote ? { photoNote: result.photoNote } : {}),
       automatic: false,
@@ -424,10 +547,11 @@ export async function generateMailDraft(service, id, input, model) {
         attachments: result.attachments || [],
       },
       provenance,
+      materials,
     );
     const current = service.reception.row(sourceId);
     if (current?.thread_id === id && ['pending', 'attention', 'review'].includes(current.state))
       service.reception.finish(sourceId, 'review', reason);
-    return { draft };
+    return { draft: service.replies.publicDraft(id, draft) };
   });
 }

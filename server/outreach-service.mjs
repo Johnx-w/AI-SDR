@@ -113,6 +113,7 @@ export class OutreachService {
     }),
     getEnv = () => ({}),
     fetchImpl,
+    materialKnowledge,
     draftPhotos = () => [],
     matchDraftPhotos,
     attachReplyOriginals,
@@ -168,6 +169,7 @@ export class OutreachService {
       previewLeads,
       products,
       answerQuestion,
+      materialKnowledge,
       draftPhotos,
       matchDraftPhotos,
       attachReplyOriginals,
@@ -246,6 +248,7 @@ export class OutreachService {
       mailboxes,
       conversations: this.conversations,
       guardReply: (input) => this.reception.guardReply(input),
+      materialKnowledge: () => this.materialKnowledge?.(),
       onSettled: (op) => this.reception.settled(op),
       getScope,
       prepareOutbound: (op) => {

@@ -353,6 +353,7 @@ export function createApp({
               .filter(isDevelopmentCustomer);
           },
           products: () => knowledge().list(),
+          materialKnowledge: knowledge,
           answerQuestion: (...args) => answerMailQuestion(knowledge(), ...args),
           attachReplyOriginals: (sources, existing) =>
             replyOriginals(knowledge(), sources, existing),
@@ -366,6 +367,7 @@ export function createApp({
               docs,
               query,
               sources.map((s) => s.item),
+              { supplier: !basis.separateSupplierPhotos },
             );
             return photos.automaticMatch(groups, query);
           },

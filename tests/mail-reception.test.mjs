@@ -61,44 +61,103 @@ test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮�
   });
   box.knowledgeProductIds = [id];
   h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
-  h.s.draftPhotos = (sources, q) => k.documents.draftPhotos(sources, q);
+  h.s.materialKnowledge = () => k;
   h.incoming({
     subject: 'Supplier quotation',
-    bodyText: 'What is the price of QF-019? Please include a photo.',
+    bodyText:
+      'What is the price of QF-019? Our target was USD 0.13 per PC. Please include a photo.',
   });
   await h.sync();
   const thread = h.thread().id,
     sourceId = h.s.conversations.detail(thread).messages[0].id;
-  await generateMailDraft(
-    h.s,
-    thread,
-    { sourceId, expectedRevision: 0 },
-    {
-      name: 'local-test',
-      generate: async (messages) => {
-        const { evidence } = JSON.parse(messages[1].content);
-        const indexes = ['QF-019', '3.125', 'USD', 'PC'].map((value) =>
-          evidence.findIndex((s) => s.value === value),
-        );
-        assert.ok(indexes.every((i) => i >= 0));
-        return JSON.stringify({
-          coverage: 'answered',
-          body: 'The reference price for QF-019 is USD 3.125 per PC.',
-          sourceIndexes: indexes,
-        });
-      },
-    },
-  );
-  const draft = h.s.replies.draft(thread);
+  const model = {
+    name: 'local-test',
+    generate: async () =>
+      JSON.stringify({
+        coverage: 'answered',
+        body: 'The reference price for QF-019 is USD 0.13 per PC.',
+        sourceIndexes: [],
+      }),
+  };
+  const { draft } = await generateMailDraft(h.s, thread, { sourceId, expectedRevision: 0 }, model);
   assert.equal(draft.provenance.automatic, false);
   assert.match(draft.bodyText, /USD 3\.125 per PC/);
-  assert.equal(draft.provenance.sources.find((s) => s.field === '参考价格').original, '2.750');
+  assert.doesNotMatch(draft.bodyText, /0\.13/);
+  assert.equal(
+    draft.materialReview.items[0].fields.find((s) => s.field === '参考价格').raw,
+    '2.750',
+  );
   assert.deepEqual(
     draft.attachments.map((a) => a.name),
     ['QF-019.jpg'],
   );
+  box.knowledgeProductIds = [];
+  const stale = h.s.replies.publicDraft(thread);
+  assert.equal(stale.bodyText, draft.bodyText);
+  assert.equal(stale.materialReview.items[0].status, 'stale');
+  assert.equal(stale.materialReview.items[0].file, undefined);
+  assert.throws(() => h.approve(draft), { status: 409 });
   assert.equal(h.sends.length, 0);
 });
+test('原线程选择 MP4 原件后重开读回附件，校验草稿修订、外发许可和总大小', async (t) => {
+  const k = new ProductKnowledge(),
+    h = harness(t, 'manual');
+  const box = h.s.mailboxes.get('own');
+  t.after(() => k.close());
+  h.s.materialKnowledge = () => k;
+  const lib = new MaterialLibrary(k, [box]);
+  const upload = async (name, size, withPermission) => {
+    const bytes = Buffer.alloc(size, 17);
+    Buffer.from('000000186674797069736f6d0000000069736f6d6d703432000000096d6f6f7600', 'hex').copy(
+      bytes,
+    );
+    bytes.writeUInt32BE(size - 33, 33);
+    bytes.write('mdat', 37, 'ascii');
+    const material = await lib.upload({ name, key: 'original-' + name.replace('.', '-'), bytes });
+    if (withPermission)
+      lib.edit(material.id, { version: lib.get(material.id).version, allowExternalOriginal: true });
+    return { ...material, bytes };
+  };
+  const demo = await upload('demo.mp4', 128, true);
+  await upload('too-big.mp4', 10 * 1024 * 1024 + 1, true);
+  await upload('internal.mp4', 192, false);
+  h.incoming({ bodyText: 'Could you send the walkthrough video?' });
+  await h.sync();
+  const id = h.thread().id;
+  const sourceId = h.s.conversations.detail(id).messages[0].id;
+  const [choice, ...others] = h.s.replies.materialOptions(id, sourceId);
+  assert.deepEqual(others, []);
+  assert.equal(choice.name, 'demo.mp4');
+  const input = { sourceId, expectedRevision: 0, choiceId: choice.id };
+  const saved = h.s.replies.addMaterial(id, input);
+  assert.throws(() => h.s.replies.addMaterial(id, input), { status: 409 });
+  assert.equal(saved.replyToMessageId, sourceId);
+  assert.deepEqual(Buffer.from(saved.attachments[0].contentBase64, 'base64'), demo.bytes);
+  assert.throws(
+    () =>
+      h.s.replies.saveDraft(id, {
+        ...saved,
+        attachments: [{ ...saved.attachments[0], name: 'spoofed.mp4' }],
+      }),
+    { status: 409 },
+  );
+  lib.edit(demo.id, { version: lib.get(demo.id).version, allowExternalOriginal: false });
+  const reopened = h.s.replies.publicDraft(id);
+  assert.equal(reopened.materialReview.items[0].status, 'stale');
+  assert.equal(reopened.materialReview.items[0].file, undefined);
+  assert.equal(reopened.attachments[0].contentBase64, '');
+  assert.deepEqual(
+    Buffer.from(h.s.replies.draft(id).attachments[0].contentBase64, 'base64'),
+    demo.bytes,
+  );
+  const savedAgain = h.s.replies.saveDraft(id, {
+    ...reopened,
+    bodyText: 'Thanks for your message.',
+  });
+  assert.throws(() => h.approve(savedAgain), { status: 409 });
+  assert.deepEqual(h.sends, []);
+});
+
 function harness(t, mode = 'auto') {
   const dir = mkdtempSync(join(tmpdir(), 'sdr-reception-')),
     path = join(dir, 'mail.sqlite');

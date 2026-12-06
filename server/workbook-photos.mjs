@@ -332,7 +332,7 @@ export class WorkbookPhotos {
       )
       .get(sheet, item, doc);
   }
-  options(documents, query, sourceItems = []) {
+  options(documents, query, sourceItems = [], { supplier = true } = {}) {
     if (!documents.length) return [];
     const terms = [
       ...new Set([
@@ -356,7 +356,7 @@ export class WorkbookPhotos {
       .all(JSON.stringify(documents), JSON.stringify(terms));
     const reviewed = [
       ...this.reviewedOptions(documents, query),
-      ...this.supplierOptions(documents, query),
+      ...(supplier ? this.supplierOptions(documents, query) : []),
     ];
     if (!rows.length) return reviewed;
     const sheets = this.db
