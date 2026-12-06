@@ -10,7 +10,7 @@ import { validateTarget } from '../server/search-target.mjs';
 import { searchPlan } from '../server/search-plan.mjs';
 import { countryMatches } from '../server/relevance.mjs';
 import { LeadLibrary } from '../server/lead-library.mjs';
-test('全球任务和客户库共用完整目录，保留旧市场值和城市别名', () => {
+test('获客和客户库筛选共用外贸地区目录，保留海外市场值和历史属地识别', () => {
   assert.equal(countryFilters[0].label, '全部国家');
   assert.equal(acquisitionMarkets[0].value, 'United States');
   const codes = 'US AU CA GB SG MY NZ TH VN AE ZA GH PH PL NL DE IT BE BR CL AR CO MX KR JP'.split(
@@ -24,13 +24,33 @@ test('全球任务和客户库共用完整目录，保留旧市场值和城市�
       c.name,
     ]);
   }
-  assert.equal(new Set(acquisitionMarkets.map((item) => countryFor(item.value).code)).size, 250);
-  assert.equal(acquisitionMarkets.length, 250);
+  const marketCodes = new Set(acquisitionMarkets.map((item) => countryFor(item.value).code));
+  assert.equal(marketCodes.size, 246);
+  assert.equal(acquisitionMarkets.length, 246);
   assert.equal(countryFilters.at(-1).label, '待确定');
   assert.deepEqual(
     countryFilters.slice(1, -1).map((item) => item.label),
     acquisitionMarkets.map((item) => item.label),
   );
+  for (const [code, alias] of [
+    ['CN', '中國大陸'],
+    ['HK', '香港特別行政區'],
+    ['MO', '澳門'],
+    ['TW', '中國臺灣'],
+  ]) {
+    const country = countryFor(code);
+    assert.equal(countryFor(alias), country);
+    assert.equal(marketCodes.has(code), false);
+    assert.ok(!countryFilters.some(({ value }) => countryFor(value)?.code === code));
+    for (const scope of [
+      { country: country.name },
+      { country: 'Canada', market_countries: ['Canada', country.name] },
+    ]) {
+      assert.throws(() => validateTarget({ ...scope, product_scope: 'all' }), {
+        code: 'INVALID_COUNTRY_SCOPE',
+      });
+    }
+  }
   assert.ok(
     acquisitionMarkets.some(
       (option) => option.value === 'South Korea' && option.label === '韩国.South Korea',

@@ -38,8 +38,12 @@ function usage(value, keys) {
 }
 
 function fixedReason(operation) {
-  if (operation.output?.reason === acquisitionLocationExclusionReason)
-    return acquisitionLocationExclusionReason;
+  const reason = operation.output?.reason;
+  if (
+    reason === acquisitionLocationExclusionReason ||
+    reason === '经营主体位于中国大陆或台湾地区，不在获客范围内'
+  )
+    return reason;
   const research = operation.research || operation.output?.research || {};
   if (research.entity_type === 'individual') return '官网主体不是经营企业';
   if (research.product_match === 'not_matched') return '官网产品与本次目标不相关';

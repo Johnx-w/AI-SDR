@@ -2886,7 +2886,7 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
   });
 });
 
-test('到期计划按主体属地排除中国大陆和台湾地区，海外与无关地名不受影响', async (t) => {
+test('到期计划排除中国大陆、香港、澳门和台湾的经营主体，海外客户照常入库', async (t) => {
   t.mock.timers.enable({
     apis: ['Date', 'setInterval'],
     now: Date.parse('2030-01-01T08:59:50+08:00'),
@@ -2913,6 +2913,8 @@ test('到期计划按主体属地排除中国大陆和台湾地区，海外与�
     ...[
       ['shenzhen', 'Mainland China'],
       ['taipei', '中国台湾'],
+      ['kowloon', '中国香港'],
+      ['macau', null],
       ['lyon', 'France'],
       ['unlocated', null],
       ['conflicting', 'United States'],
@@ -2928,7 +2930,9 @@ test('到期计划按主体属地排除中国大陆和台湾地区，海外与�
             conflicting: ' Showroom: 1 Sample Road, Shenzhen.',
             shenzhen: ' Our head office is in Mainland China.',
             taipei: ' 本公司總部位於臺灣。',
-            lyon: ' Our headquarters are in France. We have an outlet in Taiwan.',
+            kowloon: ' Our registered office is in Kowloon, Hong Kong SAR, China.',
+            macau: ' 本公司的註冊地址位於澳門。',
+            lyon: ' Our headquarters are in France. We have an outlet in Hong Kong.',
           }[region] || ''),
       },
     ]),
@@ -3102,11 +3106,11 @@ test('到期计划按主体属地排除中国大陆和台湾地区，海外与�
         job.rows.find(({ source_url }) => source_url.includes('conflicting')).result,
         'review',
       );
-      for (const region of ['shenzhen', 'taipei', 'china-address']) {
+      for (const region of ['shenzhen', 'taipei', 'kowloon', 'macau', 'china-address']) {
         const row = job.rows.find(({ source_url }) => source_url.includes(region));
         assert.deepEqual(
           [row.result, row.reason],
-          ['rejected', '经营主体位于中国大陆或台湾地区，不在获客范围内'],
+          ['rejected', '经营主体位于中国大陆、香港、澳门或台湾，不在获客范围内'],
         );
       }
       const { leads } = await request(archivePath);
@@ -4384,6 +4388,36 @@ test('本地档案多选字段读回一致时可确认写入', async () => {
   assert.equal(await NativeAcquisition.prototype.verify.call(service, operation), true);
   record.fields.客户类型 = ['零售商'];
   assert.equal(await NativeAcquisition.prototype.verify.call(service, operation), false);
+});
+
+test('旧版准备写入的香港或澳门候选恢复时转待核实', async () => {
+  const svc = fixture().make();
+  svc.feishu.write = assert.fail;
+  try {
+    for (const [index, text] of [
+      'Our registered office is in Hong Kong.',
+      '本公司的註冊地址位於澳門。',
+    ].entries()) {
+      const id = 'old-location-' + index;
+      const { operation } = svc.store.begin(id, {
+        input,
+        item: { source_url: site, operation_id: id },
+      });
+      Object.assign(operation, {
+        stage: 'persist',
+        action: 'insert',
+        source_url: site,
+        fields: {},
+        research: { acquisition_location_checked: true },
+        research_pages: [{ source_url: site, text }],
+      });
+      const result = await svc.writePreparedAssessment(operation);
+      assert.equal(result.outcome, 'review');
+      assert.equal(svc.store.get(id).output.reason, result.reason);
+    }
+  } finally {
+    svc.close();
+  }
 });
 
 test('重启核对仅把未写入的抓取中断标为可重试', async () => {

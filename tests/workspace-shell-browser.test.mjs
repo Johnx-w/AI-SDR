@@ -15,6 +15,69 @@ const executablePath = [
 const navigation = (page) => page.getByRole('navigation', { name: '主导航', exact: true });
 
 test(
+  '桌面和手机的获客、定时计划及客户库只提供外贸地区选项',
+  { skip: !executablePath, timeout: 45000 },
+  async (t) => {
+    const fixture = await startWhatsAppFixture({ authGateway: true });
+    t.after(fixture.close);
+    let origin = fixture.origin;
+    if (!existsSync('dist/index.html')) {
+      const vite = await createServer({
+        mode: 'test',
+        server: { host: '127.0.0.1', port: 0, proxy: { '/api': fixture.backend } },
+        logLevel: 'silent',
+      });
+      t.after(() => vite.close());
+      await vite.listen();
+      origin = vite.resolvedUrls.local[0];
+    }
+    const browser = await chromium.launch({ executablePath });
+    t.after(() => browser.close());
+    const excluded = /中国|香港|澳门|台湾|China|Hong Kong|Macau|Macao|Taiwan/i;
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 },
+    ]) {
+      const mobile = viewport.width < 500;
+      const page = await browser.newPage({
+        viewport,
+        isMobile: mobile,
+        hasTouch: mobile,
+        httpCredentials: { username: 'owner', password: users.owner },
+      });
+      const open = async (name) => {
+        if (mobile) await page.getByRole('button', { name: '展开导航' }).click();
+        await navigation(page).getByRole('link', { name, exact: true }).click();
+      };
+      const checkPicker = async () => {
+        const markets = page.getByRole('group', { name: '目标国家', exact: true });
+        await markets.getByText('选择国家或地区').click();
+        assert.equal(await markets.getByRole('checkbox', { name: excluded }).count(), 0);
+        await markets.getByRole('checkbox', { name: '美国.United States', exact: true }).check();
+        const asia = markets.getByRole('button', { name: '亚洲', exact: true });
+        if ((await asia.getAttribute('aria-pressed')) !== 'true') await asia.click();
+        assert.ok(await markets.getByRole('checkbox', { name: /Japan/ }).isChecked());
+      };
+      await page.goto(origin);
+      await open('获客任务');
+      await checkPicker();
+      await page.getByRole('button', { name: '定时计划', exact: true }).click();
+      await page.getByRole('link', { name: '新建定时计划' }).click();
+      await checkPicker();
+
+      await open('客户库');
+      await page.getByRole('combobox', { name: '客户所属国家筛选' }).click();
+      await page.getByRole('option', { name: '美国.United States', exact: true }).waitFor();
+      assert.equal(await page.getByRole('option', { name: excluded }).count(), 0);
+      assert.ok(await page.getByRole('option', { name: /Japan/ }).isVisible());
+      await page.getByRole('option', { name: '美国.United States', exact: true }).click();
+      await page.getByText('所属 · 美国.United States', { exact: true }).waitFor();
+      await page.close();
+    }
+  },
+);
+
+test(
   '公共应用壳跨模块保持同宽，客户搜索、通知和手机导航可用',
   {
     skip: !executablePath || !existsSync('dist/index.html'),

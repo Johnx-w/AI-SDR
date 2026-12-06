@@ -31,7 +31,15 @@ const aliases: Record<string, string[]> = {
   AE: ['UAE', '阿拉伯联合酋长国', 'Dubai', '迪拜'],
   KR: ['Republic of Korea', 'Korea, Republic of'],
   VN: ['Viet Nam'],
-  CN: ['PRC', 'Mainland China', 'China Mainland', '中国大陆', '中华人民共和国'],
+  CN: [
+    'PRC',
+    'Mainland China',
+    'China Mainland',
+    '中国大陆',
+    '中國大陸',
+    '中华人民共和国',
+    '中華人民共和國',
+  ],
   TW: [
     'Taiwan, China',
     'Taiwan (ROC)',
@@ -46,8 +54,29 @@ const aliases: Record<string, string[]> = {
     '中國臺灣',
   ],
   TR: ['Turkey'],
-  HK: ['Hong Kong', '香港', '中国香港'],
-  MO: ['Macao', 'Macau', '澳门', '中国澳门'],
+  HK: [
+    'Hong Kong',
+    'Hong Kong SAR',
+    'Hong Kong SAR China',
+    'Hong Kong SAR, China',
+    '香港',
+    '中国香港',
+    '中國香港',
+    '香港特别行政区',
+    '香港特別行政區',
+  ],
+  MO: [
+    'Macao',
+    'Macau',
+    'Macao SAR',
+    'Macau SAR',
+    '澳门',
+    '澳門',
+    '中国澳门',
+    '中國澳門',
+    '澳门特别行政区',
+    '澳門特別行政區',
+  ],
 };
 const byName = new Map(
   countries.flatMap((c) =>
@@ -68,10 +97,12 @@ const byName = new Map(
   ),
 );
 export const countryFor = (value?: string | null) => byName.get(value?.trim().toLowerCase() || '');
+export const excludedAcquisitionCountryCodes = new Set(['CN', 'HK', 'MO', 'TW']);
+const exportCountries = countries.filter(({ code }) => !excludedAcquisitionCountryCodes.has(code));
 const targetCodes = new Set(
   'US AU CA GB SG MY NZ TH VN AE ZA GH PH PL NL DE IT BE BR CL AR CO MX KR JP'.split(' '),
 );
-const targetCountries = countries.filter((country) => targetCodes.has(country.code));
+const targetCountries = exportCountries.filter((country) => targetCodes.has(country.code));
 const capitalTimeZones: Record<string, string> = {
   US: 'America/New_York',
   AU: 'Australia/Sydney',
@@ -108,7 +139,7 @@ const option = (c: (typeof countries)[number]) => ({
   value: c.name,
   keywords: [c.code, c.iso3, ...(aliases[c.code] || [])].join(' '),
 });
-export const acquisitionMarkets = countries.map(option);
+export const acquisitionMarkets = exportCountries.map(option);
 export const acquisitionCountryNames = targetCountries.map(({ name }) => name);
 export const WORLDWIDE_COUNTRY = 'worldwide';
 export const WORLDWIDE_LABEL = '所有国家';
@@ -122,16 +153,16 @@ export const outreachMarkets = targetCountries.map((country) => ({
 }));
 export const countryFilters = [
   { label: '全部国家', value: '' },
-  ...acquisitionMarkets.map((option, i) => ({ ...option, value: countries[i].zh })),
+  ...exportCountries.map((country) => ({ ...option(country), value: country.zh })),
   { label: '待确定', value: '待确定' },
 ];
 
 // UN M49 overview. North America includes Central America and the Caribbean.
-// TW and XK are extra catalogue entries grouped geographically.
+// XK is an extra catalogue entry grouped geographically.
 export const acquisitionContinents = [
   [
     '亚洲',
-    'AE AF AM AZ BD BH BN BT CN CY GE HK ID IL IN IQ IR JO JP KG KH KP KR KW KZ LA LB LK MM MN MO MV MY NP OM PH PK PS QA SA SG SY TH TJ TL TM TR TW UZ VN YE',
+    'AE AF AM AZ BD BH BN BT CY GE ID IL IN IQ IR JO JP KG KH KP KR KW KZ LA LB LK MM MN MV MY NP OM PH PK PS QA SA SG SY TH TJ TL TM TR UZ VN YE',
   ],
   [
     '欧洲',
@@ -153,7 +184,10 @@ export const acquisitionContinents = [
   ['南极洲', 'AQ'],
 ].map(([label, codes]) => {
   const members = new Set(codes.split(' '));
-  return { label, countries: countries.filter((c) => members.has(c.code)).map((c) => c.name) };
+  return {
+    label,
+    countries: exportCountries.filter((c) => members.has(c.code)).map((c) => c.name),
+  };
 });
 
 const supportedNames = new Set(acquisitionMarkets.map(({ value }) => value));

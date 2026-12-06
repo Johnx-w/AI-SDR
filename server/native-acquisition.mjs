@@ -112,6 +112,7 @@ import {
   companyResearchRequest,
   readResearchJson,
   companyResearchSchema,
+  excludedCompanyHeadOffices,
   parseCompanyResearch,
   researchFields,
   mergeResearchFields,
@@ -120,6 +121,7 @@ import {
 import {
   acquisitionLocationExclusionReason,
   acquisitionLocationReviewReason,
+  acquisitionLocationVersion,
   isExcludedAcquisitionLocation,
   websiteAdmissionVersion,
 } from './customer-eligibility.mjs';
@@ -2322,13 +2324,16 @@ export class NativeAcquisition {
   stopForAcquisitionLocation(op, storedCountry) {
     const research = op.research;
     const restricted = isExcludedAcquisitionLocation(research?.actual_country);
-    if (research?.acquisition_location_checked && restricted)
+    const checked = research?.acquisition_location_checked === acquisitionLocationVersion;
+    if (checked && restricted)
       return this.rejectNewCandidate(op, acquisitionLocationExclusionReason);
     if (
       research?.acquisition_location_review ||
-      (!research?.acquisition_location_checked &&
+      (!checked &&
         (restricted ||
-          op.evidence?.addresses?.some(({ country }) => isExcludedAcquisitionLocation(country)))) ||
+          op.evidence?.addresses?.some(({ country }) => isExcludedAcquisitionLocation(country)) ||
+          !excludedCompanyHeadOffices(op.research_pages || [], op.input?.item?.source_url).next()
+            .done)) ||
       (!countryFor(research?.actual_country) && isExcludedAcquisitionLocation(storedCountry))
     ) {
       const pending = { ...research, review_required: true };
