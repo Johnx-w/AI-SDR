@@ -59,9 +59,8 @@ export function materialVideoChoice(
   bytes = MAX_REPLY_ATTACHMENT_BYTES,
 ) {
   if (!mailbox || typeof productId !== 'string' || typeof documentId !== 'string') return null;
-  return (
-    videoQueries(knowledge.db).one.get(...scope(mailbox, bytes), productId, documentId) || null
-  );
+  const row = videoQueries(knowledge.db).one.get(...scope(mailbox, bytes), productId, documentId);
+  return row ? { ...row } : null;
 }
 
 export function materialVideoChoices(knowledge, mailbox, { bytes, used, limit, offset, query }) {
@@ -69,7 +68,7 @@ export function materialVideoChoices(knowledge, mailbox, { bytes, used, limit, o
   const sql = videoQueries(knowledge.db);
   const params = [...scope(mailbox, bytes), query, query, JSON.stringify(used)];
   return {
-    items: limit ? sql.list.all(...params, limit, offset) : [],
+    items: limit ? sql.list.all(...params, limit, offset).map((row) => ({ ...row })) : [],
     total: sql.count.get(...params).total,
   };
 }

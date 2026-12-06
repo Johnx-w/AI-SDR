@@ -36,7 +36,9 @@ test('MP4 原片不排入解析或自动回信；业务员可按素材适用官�
     knowledge.documents.extract(id, documentId, { ...input, reparse: true, material: true }),
     { status: 400 },
   );
-  const { materialVideoChoice } = await import('../server/material-video.mjs');
+  const { materialVideoChoice, materialVideoChoices } = await import(
+    '../server/material-video.mjs'
+  );
   const selected = { knowledgeProductIds: [id], website: 'https://example.test' };
   const unselected = { ...selected, knowledgeProductIds: [] };
   const anotherBrand = { ...unselected, website: 'https://other.invalid' };
@@ -55,6 +57,16 @@ test('MP4 原片不排入解析或自动回信；业务员可按素材适用官�
     size: bytes.length,
   });
   assert.deepEqual(choose(unselected), choose(selected));
+  assert.deepEqual(
+    materialVideoChoices(knowledge, selected, {
+      bytes: bytes.length,
+      used: [],
+      limit: 20,
+      offset: 0,
+      query: '',
+    }),
+    { items: [choose(selected)], total: 1 },
+  );
   assert.equal(choose(anotherBrand), null);
   assert.equal(choose(selected, 'pk_' + '1'.repeat(32)), null);
   library.edit(id, { version: 2, status: 'approved', approvedBy: '审核员' });
