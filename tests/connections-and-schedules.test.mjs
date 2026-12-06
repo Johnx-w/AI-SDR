@@ -323,6 +323,10 @@ test('旧计划到期时拒绝空值、旧范围及冲突的地区字段', () =>
     { country: 'worldwide', region: 'Texas' },
     { country: 'worldwide', market_countries: ['United States'] },
     { country: 'worldwide', target_markets: ['United States'] },
+    { country: 'China' },
+    { country: 'Taiwan' },
+    { country: 'Canada', market_countries: ['Canada', 'Hong Kong'] },
+    { country: countryFor('MO').name },
   ].entries()) {
     legacy.schedules.create(
       { name: '旧计划 ' + index, input: { ...input, ...scope }, timing },

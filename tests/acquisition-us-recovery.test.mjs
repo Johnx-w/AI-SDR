@@ -807,21 +807,25 @@ test('跨境主营、所在地未知和同站不同产品页从任务入口保�
   });
 });
 
-test('旧国家排除复查仍按主体属地区分中国大陆、台湾地区及海外客户', async (t) => {
+test('旧国家排除复查仍按主体属地区分中国相关地区及海外客户', async (t) => {
   const taipei = { name: 'Taipei Shade Supply', url: 'https://taipeishade.example.org/' };
-  const subjects = [pine, taipei, elm, fir];
+  const kowloon = { name: 'Kowloon Shade Supply', url: 'https://kowloonshade.example.org/' };
+  const macao = { name: 'Macao Shade Supply', url: 'https://macaoshade.example.org/' };
+  const subjects = [pine, taipei, kowloon, macao, elm, fir];
   const places = new Map([
     [pine, ['Mainland China', 'Our headquarters are in China. We supply to New Zealand.']],
     [
       taipei,
       ['Taiwan', 'Our registered office is in Taipei, Taiwan, China. We supply to New Zealand.'],
     ],
+    [kowloon, ['Hong Kong SAR, China', 'We are headquartered in Hong Kong SAR, China.']],
+    [macao, ['Macau', 'Our head office is in Macau.']],
     [elm, ['Australia', 'Our head office is in Australia.']],
     [
       fir,
       [
-        'Taiwan',
-        'Supplier address: 3 Sample Road, Taipei, Taiwan. The headquarters of our supplier is in Taiwan. We were previously based in Taiwan. We also ship to China and Taiwan.',
+        'Macao',
+        'Supplier address: 3 Sample Road, Macao. The headquarters of our supplier is in Macao. We were previously based in Macao. We also ship to Hong Kong and Taiwan.',
       ],
     ],
   ]);
@@ -835,8 +839,8 @@ test('旧国家排除复查仍按主体属地区分中国大陆、台湾地区�
         return {
           address: evidence({
             street: '3 Sample Road',
-            city: 'Taipei',
-            country: 'Taiwan',
+            city: 'Macao',
+            country: 'Macao',
             region: null,
             postal_code: null,
           }),
@@ -846,11 +850,11 @@ test('旧国家排除复查仍按主体属地区分中国大陆、台湾地区�
   });
   let id;
   await h.open(async (api) => {
-    id = await start(api, 10, 4, 'create-history', 'New Zealand');
+    id = await start(api, 10, 6, 'create-history', 'New Zealand');
     const first = await settled(api, id);
     assert.deepEqual(
       subjects.map(({ url }) => first.rows.find(({ source_url }) => source_url === url)?.result),
-      ['rejected', 'rejected', 'inserted', 'inserted'],
+      ['rejected', 'rejected', 'rejected', 'rejected', 'inserted', 'inserted'],
     );
   });
 
@@ -878,12 +882,12 @@ test('旧国家排除复查仍按主体属地区分中国大陆、台湾地区�
     const report = await recheckRun(id, manifest, true, request);
     assert.deepEqual(
       report.rowCounts,
-      { rejected: 2, inserted: 2 },
+      { rejected: 4, inserted: 2 },
       JSON.stringify(report.outcomes),
     );
-    for (const site of [pine, taipei]) {
+    for (const site of [pine, taipei, kowloon, macao]) {
       const result = report.outcomes.find(({ url }) => url === site.url);
-      assert.equal(result?.reason, '经营主体位于中国大陆或台湾地区，不在获客范围内');
+      assert.equal(result?.reason, '经营主体位于中国大陆、香港、澳门或台湾，不在获客范围内');
     }
     assert.deepEqual(
       (await request('/api/v1/leads/real/list')).leads.map((l) => [l.name, l.market]).sort(),

@@ -1,10 +1,13 @@
-import { countryFor } from '../src/domain/country-catalog.ts';
+import { countryFor, excludedAcquisitionCountryCodes } from '../src/domain/country-catalog.ts';
 
 export const websiteAdmissionVersion = 'website-admission-v1';
-export const acquisitionLocationExclusionReason = '经营主体位于中国大陆或台湾地区，不在获客范围内';
-export const acquisitionLocationReviewReason = '经营主体属地待核实，确认是否位于中国大陆或台湾地区';
+export const acquisitionLocationVersion = 2;
+export const acquisitionLocationExclusionReason =
+  '经营主体位于中国大陆、香港、澳门或台湾，不在获客范围内';
+export const acquisitionLocationReviewReason =
+  '经营主体属地待核实，确认是否位于中国大陆、香港、澳门或台湾';
 export const isExcludedAcquisitionLocation = (value) =>
-  typeof value === 'string' && ['CN', 'TW'].includes(countryFor(value)?.code);
+  typeof value === 'string' && excludedAcquisitionCountryCodes.has(countryFor(value)?.code);
 
 export const admissionFactDescriptions = {
   third_party_profile: '候选企业只在第三方页面被介绍，未取得其独立官网',

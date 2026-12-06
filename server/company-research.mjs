@@ -8,6 +8,7 @@ import {
   windowProductDirections,
 } from './relevance.mjs';
 import {
+  acquisitionLocationVersion,
   admissionFactDescriptions,
   customerEligibility,
   isExcludedAcquisitionLocation,
@@ -18,6 +19,7 @@ import { isAllProductScope } from '../src/domain/acquisition-products.mjs';
 import {
   acquisitionCountryNames,
   countryFor,
+  excludedAcquisitionCountryCodes,
   WORLDWIDE_COUNTRY,
 } from '../src/domain/country-catalog.ts';
 import { RESEARCH_GAP, researchEvidencePages } from './research-text.mjs';
@@ -31,15 +33,28 @@ import {
 } from './assessment-evidence.mjs';
 
 const taiwanName = /\b(?:taiwan|twn)\b|[台臺]灣|台湾/i;
+const hongKongName = /\bhong\s*kong\b|香港/i;
+const macaoName = /\b(?:macao|macau)\b|澳[门門]/i;
 const thirdPartyLocation =
   /\b(?:our\s+(?:(?:local|overseas|contract)\s+)?(?:supplier|partner|vendor|manufacturer|dealer)s?|(?:supplier|partner|vendor|dealer)(?:['’]s)?\s+(?:address|office|headquarters))\b|供[应應]商|合作[伙夥]伴|代工[厂廠]/i;
+const selfHeadOffice =
+  /^(?:our\s+(?:registered\s+office|head\s*office|headquarters)\b|we\s+are\s+(?:headquartered|registered)\s+in\b|(?:本公司|本企業|本企业|我司|我們|我们)(?:的)?(?:[总總]部|[注註][册冊]地址))/i;
+const restrictedAcquisitionCountries = [...excludedAcquisitionCountryCodes].map(countryFor);
+const sourceHost = (url) =>
+  /^https:\/\/([^/?#]+)/i
+    .exec(String(url || ''))?.[1]
+    .toLowerCase()
+    .replace(/^www\./, '') || null;
 const countryInLocation = (country, text) => {
   if (country.code === 'TW') return taiwanName.test(text) || /\bTW\b/.test(text);
+  if (country.code === 'HK') return hongKongName.test(text);
+  if (country.code === 'MO') return macaoName.test(text);
   if (country.code === 'CN')
     return (
       (/\b(?:china|prc|chn)\b|中[国國]/i.test(text) || /\bCN\b/.test(text)) &&
       !taiwanName.test(text) &&
-      !/\b(?:hong kong|macao|macau)\b|香港|澳[门門]/i.test(text)
+      !hongKongName.test(text) &&
+      !macaoName.test(text)
     );
   return text.toLowerCase().includes(country.name.toLowerCase()) || text.includes(country.zh);
 };
@@ -69,6 +84,22 @@ function quotedCompanyLocation(country, quote) {
       return legalOffice.test(match[0]) ? 'head_office' : 'operating_location';
   }
   return null;
+}
+
+export function* excludedCompanyHeadOffices(pages, sourceUrl) {
+  const host = sourceHost(sourceUrl);
+  if (!host) return;
+  for (const { source_url, text } of pages) {
+    if (sourceHost(source_url) !== host) continue;
+    for (const sentence of text.split(/(?<=[.!?。！？])\s*|[\r\n]+/u)) {
+      const quote = sentence.trim();
+      if (!selfHeadOffice.test(quote)) continue;
+      for (const country of restrictedAcquisitionCountries) {
+        if (quotedCompanyLocation(country, quote) === 'head_office')
+          yield { country, quote, source_url };
+      }
+    }
+  }
 }
 
 // Shared, evidence-checked business research used by the production and replay workflows.
@@ -407,11 +438,6 @@ export function parseCompanyResearch(
     );
   // Recover a lost application only from a verified, same-site self supply
   // statement; keep catalog labels rather than assigning them guessed uses.
-  const sourceHost = (url) =>
-    /^https:\/\/([^/?#]+)/i
-      .exec(String(url || ''))?.[1]
-      .toLowerCase()
-      .replace(/^www\./, '') || null;
   const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const names = [company_identity.name, company_identity.website_name, ...company_identity.aliases]
     .filter(Boolean)
@@ -704,6 +730,12 @@ export function parseCompanyResearch(
         : null;
     return location || !isExcludedAcquisitionLocation(country.name) ? [{ country, location }] : [];
   });
+  for (const { country, quote, source_url } of excludedCompanyHeadOffices(pages, page.source_url)) {
+    if (locations.some((entry) => entry.country === country && entry.location === 'head_office'))
+      continue;
+    locations.push({ country, location: 'head_office' });
+    facts.push({ field: 'actual_country', value: country.name, quote, source_url });
+  }
   const reported = scalar('actual_country');
   const statedMarket = locations[0]?.country || countryFor(address?.country);
   const subjectNames = [
@@ -887,7 +919,7 @@ export function parseCompanyResearch(
       ? { target_market: { country: target.country, status: country_match } }
       : {}),
     ...(conflictingMarket ? { market_conflict: true } : {}),
-    acquisition_location_checked: true,
+    acquisition_location_checked: acquisitionLocationVersion,
     ...(locationReview ? { acquisition_location_review: true } : {}),
     product_match,
     product_relation,
