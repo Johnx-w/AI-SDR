@@ -177,9 +177,29 @@ test('同一原线程重开时核对已审核 Word 参数，换值和取消勾�
       ),
   };
   const input = { sourceId, expectedRevision: 0 };
-  const { draft: noSelection } = await generateMailDraft(h.s, thread, input, model);
+  const boxB = { ...box, id: 'secondary', email: 'secondary@seller.test', knowledgeProductIds: [] };
+  h.s.mailboxes.list = () => [box, boxB];
+  h.s.conversations.putMessage(boxB, {
+    direction: 'inbound',
+    source: 'imap',
+    classification: 'normal',
+    from: 'another@dealer.test',
+    to: boxB.email,
+    toAddresses: [boxB.email],
+    subject: 'Track width',
+    bodyText: 'How wide is WD-47?',
+    messageId: '<secondary@dealer.test>',
+    occurredAt: new Date(h.now).toISOString(),
+  });
+  const [other] = h.s.conversations.listCached({ mailboxId: boxB.id }).items;
+  const [otherSource] = h.s.conversations.detail(other.id).messages;
+  const { draft: noSelection } = await generateMailDraft(
+    h.s,
+    other.id,
+    { sourceId: otherSource.id, expectedRevision: 0 },
+    model,
+  );
   assert.doesNotMatch(JSON.stringify(noSelection), /case-reference-only|37 mm/u);
-  h.s.replies.deleteDraft(thread, { expectedRevision: noSelection.revision });
   box.knowledgeProductIds = [id];
   const { draft } = await generateMailDraft(h.s, thread, input, model);
   assert.match(draft.bodyText, /37 mm/u);
