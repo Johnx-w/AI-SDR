@@ -33,6 +33,7 @@ const factKeys = [
   'keywords',
   'sourceFacts',
   'parameterSet',
+  'quoteReviewSet',
 ];
 const allowedKeys = new Set([
   ...factKeys,
@@ -189,6 +190,14 @@ function normalize(value) {
       sheet: text(edit.sheet, '工作表', 100, true),
       ref: edit.ref,
       value: text(edit.value, '校对值', 4000),
+      ...(edit.kind && {
+        kind: ['adjustment', 'correction'].includes(edit.kind) ? edit.kind : undefined,
+        raw: text(edit.raw, '原表值', 4000),
+        candidate: text(edit.candidate, '识别候选', 4000),
+        sourceRef: text(edit.sourceRef, '原文单元格', 30),
+        sourceText: text(edit.sourceText, '校对原文', 4000),
+        changedAt: text(edit.changedAt, '校对时间', 40),
+      }),
     };
   });
   if (value.materialOnly !== undefined && value.materialOnly !== true)
@@ -231,6 +240,9 @@ function normalize(value) {
     ...(keywords.length ? { keywords } : {}),
     ...(value.parameterSet
       ? { parameterSet: text(value.parameterSet, '参数审核记录', 64, true) }
+      : {}),
+    ...(value.quoteReviewSet
+      ? { quoteReviewSet: text(value.quoteReviewSet, '报价审核记录', 64, true) }
       : {}),
     ...(checked.length ? { sourceFacts: checked } : {}),
     ...(documentIds.length ? { documentIds } : {}),
@@ -354,6 +366,13 @@ export class ProductKnowledge {
           .get(normalized.parameterSet);
         if (!set || !normalized.documentIds?.includes(set.document_id))
           throw fail(400, '参数确认记录不属于关联的原件');
+      }
+      if (normalized.quoteReviewSet) {
+        const set = this.db
+          .prepare('SELECT document_id FROM supplier_quote_review_sets WHERE id=?')
+          .get(normalized.quoteReviewSet);
+        if (!set || !normalized.documentIds?.includes(set.document_id))
+          throw fail(400, '报价审核记录不属于关联原件');
       }
       for (const edit of normalized.cellEdits || []) {
         const row = this.db

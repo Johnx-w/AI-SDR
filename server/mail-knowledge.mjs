@@ -2,6 +2,11 @@ import { mailboxFaqs } from './material-faq.mjs';
 import { declinesPhotos } from './workbook-photos.mjs';
 import { mentionsModel, parameterAnswer } from './model-parameters.mjs';
 import {
+  quoteMatchesModel,
+  quoteMatchesTerms,
+  supplierQuoteRows,
+} from './supplier-quote-review.mjs';
+import {
   mentionsOtherSite,
   otherSitesInText,
   siteAllowsProduct,
@@ -212,6 +217,7 @@ export function answerMailQuestion(
   if (structured && !structured.sources.length && !fileRequest) return structured;
   const hits = [];
   const candidates = [];
+  const supplierQuotes = [];
   let hasWorkbook = false;
   const models = lookup.match(/\b[a-z]+(?:[-_]?[a-z]+)*[-_]?\d+[a-z0-9_-]*\b/giu) || [];
   const vocabulary = searchTerms([lookup, ...searchWords].join(' '), models);
@@ -383,6 +389,17 @@ export function answerMailQuestion(
       (d) => product.documentIds?.includes(d.id) && d.extraction?.sheets,
     )) {
       hasWorkbook = true;
+      if (doc.extraction.quoteRegions) {
+        if (doc.id === product.documentIds[0] && asks.some((ask) => ask.field.test('参考价格'))) {
+          const rows = supplierQuoteRows(knowledge.db, product, doc.id, { query: lookup });
+          supplierQuotes.push(
+            ...rows
+              .filter((row) => quoteMatchesModel(row, lookup) && quoteMatchesTerms(row, lookup))
+              .map((row) => ({ row, product, doc })),
+          );
+        }
+        continue;
+      }
       const topics = [...asks.filter((a) => a.topic).map((a) => a.topic), ...searchWords];
       const edits = (product.cellEdits || []).filter((edit) => edit.documentId === doc.id);
       const editedRows = edits.map((edit) => Number(edit.ref.match(/\d+$/u)[0]));
@@ -398,8 +415,6 @@ export function answerMailQuestion(
           const edit = edits.find((e) => e.sheet === row.sheet && e.ref === cell.ref);
           return edit ? { ...cell, original: cell.value, value: edit.value } : cell;
         });
-        const quote = cells[0]?.quote;
-        if (quote && (quote.mappingStatus !== 'confirmed' || quote.issues.length)) continue;
         const label = cells[0].value;
         const exact = named(lookup, label);
         const applicable = asks.filter((a) => exact || (a.topic && label.includes(a.topic)));
@@ -511,6 +526,42 @@ export function answerMailQuestion(
           ],
         });
     }
+  }
+  for (const group of Map.groupBy(supplierQuotes, ({ row }) => row.model.toLowerCase()).values()) {
+    if (group.length !== 1 || !group[0].row.eligible) continue;
+    const { row, product, doc } = group[0];
+    const nonempty = row.cells.filter(
+      (cell) =>
+        cell.value &&
+        ['参考价格', '币种', '单位', '配置', '起订量', '适用条件'].includes(cell.field),
+    );
+    const sources = [row.cells[0], ...nonempty].map((cell) => ({
+      productId: product.id,
+      version: product.version,
+      documentId: doc.id,
+      file: doc.name,
+      sheet: row.sheet,
+      ref: cell.sourceRef,
+      field: cell.field,
+      value: cell.value,
+      original: cell.raw,
+      item: row.model,
+    }));
+    const value = (field) => nonempty.find((cell) => cell.field === field)?.value || '';
+    const body = [
+      [value('币种'), value('参考价格')].join(' ') + ' / ' + value('单位'),
+      value('起订量') && (zh ? '起订量 ' : 'MOQ ') + value('起订量') + ' ' + value('单位'),
+      value('适用条件'),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    hits.push({
+      label: [row.model, row.configuration].filter(Boolean).join(' · '),
+      body,
+      sources,
+      score: row.model.length,
+      automatic: false,
+    });
   }
   if (structured && fileRequest) {
     const files = hits

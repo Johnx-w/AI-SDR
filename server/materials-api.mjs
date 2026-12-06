@@ -1,4 +1,5 @@
 import { mapQuoteRegion, quoteTemplate } from './quote-mapping.mjs';
+import { supplierPictureId, supplierQuoteTargets } from './supplier-quote-review.mjs';
 import { sourceRows } from './supplier-workbooks.mjs';
 import { legacyWorkbookType } from './legacy-workbooks.mjs';
 import { sendStoredFile } from './file-response.mjs';
@@ -220,7 +221,7 @@ export async function handleMaterials({
     throw fail(405, '图片操作不支持此方法');
   }
   const match =
-    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page|source-rows|quote-mapping))?)?)?$/.exec(
+    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page|source-rows|quote-mapping|quote-targets))?)?)?$/.exec(
       path,
     );
   const [, id, op, docId, rows] = match || [];
@@ -306,7 +307,7 @@ export async function handleMaterials({
     if (!Number.isSafeInteger(revision) || revision >= version) throw fail(400, '请选择历史版本');
     const prior = library.detail(id, revision).product;
     const product = knowledge.save(
-      { ...prior, version, status: 'draft', approvedBy: '' },
+      { ...prior, version, status: 'draft', approvedBy: '', quoteReviewSet: undefined },
       { expectedVersion: version },
     );
     onChange?.();
@@ -349,6 +350,11 @@ export async function handleMaterials({
       sourceRows(knowledge.documents.workbookBytes(id, docId), q.sheet, q.start, q.focus),
     );
   if (id && op === 'document' && docId && method === 'GET') {
+    if (rows === 'quote-targets') {
+      const product = library.get(id);
+      if (!product.documentIds?.includes(docId)) throw fail(404, '报价原件不存在');
+      return json(response, 200, supplierQuoteTargets(knowledge.db, product, docId, q));
+    }
     if (rows === 'review-image') {
       const picture = knowledge.db
         .prepare(
@@ -390,12 +396,24 @@ export async function handleMaterials({
           'SELECT f.jpeg FROM product_quote_figures f JOIN product_documents d ON d.id=f.document_id WHERE d.product_id=? AND f.document_id=? AND f.idx=?',
         )
         .get(id, docId, q.index ?? -1);
-      if (!figure) throw fail(404, '系列参考图不存在');
+      let bytes = figure?.jpeg;
+      if (!bytes) {
+        const image = knowledge.db
+          .prepare(
+            `SELECT json_extract(f.value,'$.reviewKey') key
+          FROM product_documents d, json_each(d.extraction,'$.figures') f
+          WHERE d.product_id=? AND d.id=? AND json_extract(f.value,'$.sha') IS NOT NULL
+          AND json_extract(f.value,'$.index')=CAST(? AS INTEGER)`,
+          )
+          .get(id, docId, q.index ?? -1);
+        if (!image) throw fail(404, '原表图片不存在');
+        bytes = knowledge.documents.photos.image(id, docId, supplierPictureId(docId, image.key));
+      }
       response.writeHead(200, {
         'Content-Type': 'image/jpeg',
         'Cache-Control': 'private, no-store',
       });
-      return response.end(Buffer.from(figure.jpeg));
+      return response.end(Buffer.from(bytes));
     }
     if (rows === 'region') {
       const doc = knowledge.documents.get(id, docId);

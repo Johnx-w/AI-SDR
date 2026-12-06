@@ -1,0 +1,468 @@
+import { createHash } from 'node:crypto';
+import { supplierQuoteSource } from './supplier-workbooks.mjs';
+import { mentionsModel } from './model-parameters.mjs';
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const cellRef = /^[A-Z]{1,3}[1-9]\d{0,4}$/u;
+const amount = /^(?:\d+(?:\.\d*)?|\.\d+)$/u;
+const fieldRoles = {
+  参考价格: 'price',
+  币种: 'currency',
+  单位: 'unit',
+  配置: 'configuration',
+  起订量: 'minimum',
+  适用条件: 'conditions',
+};
+const resolvedIssues = {
+  price: ['缺少金额', '金额需要核对'],
+  currency: ['缺少币种', '币种与表头或原行不一致'],
+  unit: ['缺少计价单位', '计价单位与表头或原行不一致'],
+  configuration: ['缺少区分重复型号的配置'],
+  minimum: ['起订量需要核对'],
+};
+const uses = {
+  main: '主图',
+  detail: '附图',
+  shared: '共用图',
+  reference: '仅供查看',
+  pending: '待核对',
+};
+const identityIssues = ['缺少完整型号列', '缺少区分重复型号的配置', '同型号的配置及价格条件重复'];
+export const supplierPictureSheet = '@supplier-quote';
+export const quoteRowKey = (sheet, number) => JSON.stringify([sheet, number]);
+export const supplierPictureId = (document, key) => 'kbphoto_' + hash([document, key]);
+
+export function initSupplierQuoteReviews(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS supplier_quote_review_sets(
+    id TEXT PRIMARY KEY, document_id TEXT NOT NULL, data TEXT NOT NULL
+  ) WITHOUT ROWID;`);
+}
+
+export function loadSupplierQuoteState(db, product, documentId) {
+  const state =
+    product?.quoteReviewSet &&
+    db
+      .prepare('SELECT data FROM supplier_quote_review_sets WHERE id=? AND document_id=?')
+      .get(product.quoteReviewSet, documentId);
+  return state ? JSON.parse(state.data) : { rows: {}, pictures: {} };
+}
+
+export function sealSupplierQuoteState(db, documentId, state) {
+  if (!Object.keys(state.rows).length && !Object.keys(state.pictures).length) return undefined;
+  const id = hash([documentId, state]);
+  db.prepare('INSERT OR IGNORE INTO supplier_quote_review_sets VALUES(?,?,?)').run(
+    id,
+    documentId,
+    JSON.stringify(state),
+  );
+  return id;
+}
+
+export function supplierQuoteRow(documentId, sheet, number, cells, product = {}, state = {}) {
+  const quote = cells[0].quote;
+  const key = quoteRowKey(sheet, number);
+  const corrections = new Map(
+    (product.cellEdits || [])
+      .filter(
+        (edit) =>
+          edit.documentId === documentId &&
+          edit.sheet === sheet &&
+          Number(edit.ref.match(/\d+$/u)?.[0]) === number,
+      )
+      .map((edit) => [edit.ref, edit]),
+  );
+  const fields = {};
+  const effective = cells.map((cell) => {
+    const edit = corrections.get(cell.ref);
+    const detail = {
+      ...cell,
+      sourceRef: edit?.sourceRef ?? cell.sourceRef ?? cell.ref,
+      originalRef: cell.sourceRef ?? cell.ref,
+      raw: cell.raw ?? cell.text ?? cell.value,
+      candidate: cell.value,
+      value: edit?.value ?? cell.value,
+      ...(edit && { edit }),
+    };
+    fields[fieldRoles[cell.field] || cell.field] = detail;
+    return detail;
+  });
+  const issues = quote.issues.filter(
+    (issue) =>
+      !Object.entries(resolvedIssues).some(
+        ([role, labels]) =>
+          labels.includes(issue) && fields[role]?.edit?.kind === 'correction' && fields[role].value,
+      ),
+  );
+  if (
+    !fields.price ||
+    !amount.test(fields.price.value) ||
+    !Number.isFinite(Number(fields.price.value))
+  )
+    if (!issues.some((issue) => issue.includes('金额'))) issues.push('金额需要核对');
+  if (!fields.currency?.value && !issues.some((issue) => issue.includes('币种')))
+    issues.push('缺少币种');
+  if (!fields.unit?.value && !issues.some((issue) => issue.includes('计价单位')))
+    issues.push('缺少计价单位');
+  if (quote.mappingStatus !== 'confirmed') issues.unshift('区域映射待确认');
+  const sourceSheet = quote.sheet || sheet;
+  const model = effective[0].value;
+  const configuration = fields.configuration?.value ?? '';
+  const identityFingerprint = hash([
+    quote.regionId,
+    sourceSheet,
+    model,
+    configuration,
+    effective[0].sourceRef,
+    fields.configuration?.sourceRef,
+  ]);
+  const fingerprint = hash([
+    quote.mappingStatus,
+    identityFingerprint,
+    Object.keys(fieldRoles).map((field) => fields[fieldRoles[field]]),
+    quote.conflicts,
+    issues,
+  ]);
+  const { fingerprint: approvedFingerprint, ...approved } = state.rows?.[key] ?? {};
+  const eligible = !!approvedFingerprint && approvedFingerprint === fingerprint && !issues.length;
+  return {
+    key,
+    rowSheet: sheet,
+    sheet: sourceSheet,
+    number,
+    regionId: quote.regionId,
+    mappingStatus: quote.mappingStatus,
+    model,
+    configuration,
+    cells: effective,
+    issues,
+    fingerprint,
+    identityFingerprint,
+    eligible,
+    ...(eligible && { reviewer: approved.reviewer, approvedAt: approved.at }),
+  };
+}
+
+export function supplierQuoteRows(db, product, documentId, { query } = {}) {
+  const state = loadSupplierQuoteState(db, product, documentId);
+  const rows = db
+    .prepare(
+      `SELECT sheet,row_number,data FROM product_workbook_rows
+    WHERE document_id=? AND json_type(data,'$[0].quote')='object'
+    AND (? IS NULL OR instr(lower(?),lower(label))>0) ORDER BY sheet,row_number`,
+    )
+    .all(documentId, query ?? null, query ?? null);
+  return rows.map(({ sheet, row_number: number, data }) =>
+    supplierQuoteRow(documentId, sheet, number, JSON.parse(data), product, state),
+  );
+}
+
+export function quoteMatchesModel(row, query) {
+  return (
+    mentionsModel(query, row.model) &&
+    (!row.configuration || mentionsModel(query, row.configuration))
+  );
+}
+
+export function quoteMatchesTerms(row, query) {
+  const minimum = row.cells.find((cell) => cell.field === '起订量')?.value;
+  const terms = row.cells.find((cell) => cell.field === '适用条件')?.value;
+  if (terms && !query.toLowerCase().includes(terms.toLowerCase())) return false;
+  if (!minimum) return true;
+  const parsed = /^(\d+(?:\.\d+)?)\s*(.*)$/u.exec(minimum);
+  const unit = parsed?.[2] || row.cells.find((cell) => cell.field === '单位')?.value || '';
+  const aliases = {
+    件: '件|pcs?|pieces?',
+    pc: '件|pcs?|pieces?',
+    pcs: '件|pcs?|pieces?',
+    套: '套|sets?',
+    set: '套|sets?',
+    盒: '盒|boxes?',
+    箱: '箱|cartons?',
+  };
+  const words = aliases[unit.toLowerCase()] || unit.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const re = new RegExp('(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s*(?:' + words + ')(?![a-z])', 'giu');
+  const quantities = [...query.matchAll(re)].map((match) => Number(match[1]));
+  return !!parsed && !!unit && quantities.length === 1 && quantities[0] >= Number(parsed[1]);
+}
+
+export function supplierQuotePictures(db, product, documentId, rows, { historical = false } = {}) {
+  const document = db
+    .prepare(
+      `SELECT json_extract(extraction,'$.figures') AS figures
+    FROM product_documents WHERE id=?`,
+    )
+    .get(documentId);
+  const figures = JSON.parse(document?.figures || '[]');
+  if (!figures.length) return [];
+  const state = loadSupplierQuoteState(db, product, documentId);
+  if (!rows && !historical) {
+    const keys = new Set(
+      Object.values(state.pictures).flatMap(({ bindings }) => bindings.map(({ key }) => key)),
+    );
+    const raw = db.prepare(
+      'SELECT data FROM product_workbook_rows WHERE document_id=? AND sheet=? AND row_number=?',
+    );
+    rows = [...keys].flatMap((key) => {
+      const [sheet, number] = JSON.parse(key);
+      const stored = raw.get(documentId, sheet, number);
+      return stored
+        ? [supplierQuoteRow(documentId, sheet, number, JSON.parse(stored.data), product, state)]
+        : [];
+    });
+  }
+  const rowMap = rows && new Map(rows.map((row) => [row.key, row]));
+  return figures
+    .filter((figure) => figure.reviewKey)
+    .map((figure) => {
+      const review = state.pictures[figure.reviewKey];
+      const bindings = (review?.bindings || []).filter((binding) => {
+        if (!rowMap) return true;
+        const row = rowMap.get(binding.key);
+        return (
+          row?.identityFingerprint === binding.fingerprint && row.mappingStatus === 'confirmed'
+        );
+      });
+      const purpose =
+        review && (!rowMap || !review.bindings.length || bindings.length)
+          ? review.purpose
+          : 'pending';
+      return {
+        ...figure,
+        assetId: figure.sha ? supplierPictureId(documentId, figure.reviewKey) : undefined,
+        purpose,
+        bindings: purpose === 'pending' ? [] : bindings,
+        allowAttachment: purpose !== 'pending' && !!review?.allowAttachment,
+        ...(review && { reviewer: review.reviewer, approvedAt: review.at }),
+      };
+    });
+}
+
+export function supplierQuoteTargets(db, product, doc, { q = '', page = '1' }) {
+  if (typeof q !== 'string' || q.length > 200 || !/^[1-9]\d{0,2}$/u.test(page))
+    throw fail(400, '型号或页码有误');
+  const where =
+    " FROM product_workbook_rows WHERE document_id=? AND json_type(data,'$[0].quote')='object'" +
+    (q.trim() ? ' AND instr(lower(label),lower(?))>0' : '');
+  const args = [doc, ...(q.trim() ? [q.trim()] : [])];
+  const total = db.prepare('SELECT count(*) n' + where).get(...args).n;
+  const records = db
+    .prepare(
+      'SELECT sheet,row_number,data' + where + ' ORDER BY sheet,row_number LIMIT 20 OFFSET ?',
+    )
+    .all(...args, (Number(page) - 1) * 20);
+  const rows = records.map(({ sheet, row_number: number, data }) => {
+    const {
+      key,
+      model,
+      configuration,
+      mappingStatus,
+      issues,
+      sheet: sourceSheet,
+      regionId,
+    } = supplierQuoteRow(doc, sheet, number, JSON.parse(data), product);
+    return {
+      key,
+      model,
+      configuration,
+      sheet: sourceSheet,
+      number,
+      regionId,
+      ready:
+        mappingStatus === 'confirmed' && !issues.some((issue) => identityIssues.includes(issue)),
+    };
+  });
+  return { total, rows, pageSize: 20 };
+}
+
+export function supplierQuoteSummary(db, product, doc) {
+  const state = loadSupplierQuoteState(db, product, doc.id);
+  const approvedRows = Object.keys(state.rows).length;
+  const pictures = doc.extraction.figures ?? [];
+  const reviewedPictures = pictures.filter(
+    (picture) =>
+      state.pictures[picture.reviewKey]?.purpose &&
+      state.pictures[picture.reviewKey].purpose !== 'pending',
+  );
+  const eligible =
+    approvedRows +
+    reviewedPictures.filter((picture) => state.pictures[picture.reviewKey].purpose !== 'reference')
+      .length;
+  const status = !eligible
+    ? 'pending'
+    : approvedRows === doc.extraction.rowCount &&
+        reviewedPictures.length === pictures.length &&
+        doc.extraction.quoteRegions.every((region) => region.status === 'confirmed')
+      ? 'approved'
+      : 'partial';
+  return { approvedRows, approvedPictures: reviewedPictures.length, status, eligible };
+}
+
+export function reconcileSupplierQuoteState(db, product, documentId) {
+  const state = loadSupplierQuoteState(db, product, documentId);
+  const rows = supplierQuoteRows(db, product, documentId);
+  const pictures = supplierQuotePictures(db, product, documentId, rows);
+  const kept = new Set(rows.filter((row) => row.eligible).map((row) => row.key));
+  for (const key of Object.keys(state.rows)) if (!kept.has(key)) delete state.rows[key];
+  const reviewed = new Map(pictures.map((picture) => [picture.reviewKey, picture]));
+  for (const [key, previous] of Object.entries(state.pictures)) {
+    const picture = reviewed.get(key);
+    if (!picture || picture.purpose === 'pending') delete state.pictures[key];
+    else if (picture.bindings.length !== previous.bindings.length)
+      state.pictures[key] = { ...previous, bindings: picture.bindings };
+  }
+  return sealSupplierQuoteState(db, documentId, state);
+}
+
+export function changeSupplierQuote(library, product, doc, input) {
+  const { db } = library;
+  const { action } = input;
+  const state = loadSupplierQuoteState(db, product, doc.id);
+  const rows = supplierQuoteRows(db, product, doc.id);
+  const rowsByKey = new Map(rows.map((row) => [row.key, row]));
+  const reviewer = typeof input.reviewer === 'string' ? input.reviewer.trim() : '';
+  const at = new Date().toISOString();
+  if (action !== 'edit' && (!reviewer || reviewer.length > 100))
+    throw fail(400, '请填写审核人姓名');
+  let cellEdits = product.cellEdits || [];
+  if (action === 'edit') {
+    const { key, ref, kind, sourceRef } = input;
+    const row = rowsByKey.get(key);
+    const cell = row?.cells.find((cell) => cell.ref === ref);
+    const role = cell && fieldRoles[cell.field];
+    const value = typeof input.value === 'string' ? input.value.trim() : '';
+    if (
+      !role ||
+      value.length > 4000 ||
+      !['correction', 'adjustment'].includes(kind) ||
+      (kind === 'adjustment' && role !== 'price')
+    )
+      throw fail(400, '请选择需校对的报价字段和修改用途');
+    if (role === 'price' && value && (!amount.test(value) || !Number.isFinite(Number(value))))
+      throw fail(400, '请输入有效的非负金额');
+    if (role === 'minimum' && value && !/^\d+(?:\.\d+)?(?:\s*[\p{Script=Han}a-z]+)?$/iu.test(value))
+      throw fail(400, '请输入有效的起订量');
+    let source;
+    if (kind === 'correction') {
+      if (!value || !cellRef.test(sourceRef ?? '')) throw fail(400, '请填写校正值和原表单元格');
+      const region = doc.extraction.quoteRegions.find(({ id }) => id === row.regionId);
+      source = supplierQuoteSource(
+        library.k.documents.workbookBytes(product.id, doc.id),
+        region,
+        row.number,
+        sourceRef,
+        role,
+        value,
+      );
+    }
+    cellEdits = cellEdits.filter(
+      (edit) => edit.documentId !== doc.id || edit.sheet !== row.rowSheet || edit.ref !== cell.ref,
+    );
+    cellEdits.push({
+      documentId: doc.id,
+      sheet: row.rowSheet,
+      ref: cell.ref,
+      value,
+      kind,
+      raw: cell.raw,
+      candidate: cell.candidate,
+      sourceRef: source?.ref ?? cell.sourceRef,
+      sourceText: source?.text ?? cell.raw,
+      changedAt: at,
+    });
+    delete state.rows[key];
+    if (role === 'configuration' && (value !== cell.value || source?.ref !== cell.sourceRef)) {
+      for (const [pictureKey, picture] of Object.entries(state.pictures)) {
+        const bindings = picture.bindings.filter((binding) => binding.key !== key);
+        if (bindings.length) state.pictures[pictureKey] = { ...picture, bindings };
+        else if (picture.bindings.length) delete state.pictures[pictureKey];
+      }
+    }
+  } else if (action === 'approve' || action === 'withdraw') {
+    const { keys } = input;
+    if (
+      !Array.isArray(keys) ||
+      !keys.length ||
+      keys.length > 3000 ||
+      new Set(keys).size !== keys.length
+    )
+      throw fail(400, '请选择需审核的报价行');
+    for (const key of keys) {
+      const row = rowsByKey.get(key);
+      if (!row || (action === 'approve' && row.issues.length))
+        throw fail(400, '报价仍有待核对的字段，请先处理后再审核');
+      if (action === 'withdraw') delete state.rows[key];
+      else state.rows[key] = { fingerprint: row.fingerprint, row, reviewer, at };
+    }
+  } else if (action === 'picture') {
+    reviewPicture(doc, state, rowsByKey, input, reviewer, at);
+  } else throw fail(400, '请选择报价审核操作');
+  const quoteReviewSet = sealSupplierQuoteState(db, doc.id, state);
+  const next = { ...product, cellEdits, quoteReviewSet };
+  const { eligible } = supplierQuoteSummary(db, next, doc);
+  return library.k.save(
+    {
+      ...next,
+      status: eligible ? 'approved' : 'draft',
+      approvedBy: reviewer || product.approvedBy,
+    },
+    { expectedVersion: product.version, reviewedDocumentItems: true },
+  );
+}
+
+function reviewPicture(doc, state, rows, { key, purpose, keys, allowAttachment }, reviewer, at) {
+  const figure = doc.extraction.figures?.find((figure) => figure.reviewKey === key);
+  if (!figure?.sha || !Object.hasOwn(uses, purpose)) throw fail(400, '请选择原表配图和用途');
+  const single = purpose === 'main' || purpose === 'detail';
+  const scoped = single || purpose === 'shared';
+  if (figure.suggestion === 'reference' && scoped)
+    throw fail(400, '专用图片区以外的原表图仅供查看');
+  if (
+    !Array.isArray(keys) ||
+    new Set(keys).size !== keys.length ||
+    (single && keys.length !== 1) ||
+    (purpose === 'shared' && !keys.length) ||
+    (!scoped && keys.length) ||
+    (allowAttachment && !scoped)
+  )
+    throw fail(400, '请明确选择配图适用的型号和配置');
+  const bindings = keys.map((key) => {
+    const row = rows.get(key);
+    if (
+      !row ||
+      row.mappingStatus !== 'confirmed' ||
+      row.issues.some((issue) => identityIssues.includes(issue))
+    )
+      throw fail(400, '适用报价的型号、配置或映射仍待确认');
+    return {
+      key,
+      model: row.model,
+      configuration: row.configuration,
+      sheet: row.sheet,
+      number: row.number,
+      regionId: row.regionId,
+      fingerprint: row.identityFingerprint,
+    };
+  });
+  if (
+    purpose === 'main' &&
+    Object.entries(state.pictures).some(
+      ([otherKey, review]) =>
+        otherKey !== key &&
+        review.purpose === 'main' &&
+        review.bindings.some((b) => b.key === keys[0]),
+    )
+  )
+    throw fail(409, '此报价行已有已审核主图，请先处理原主图');
+  state.pictures[key] = { purpose, bindings, allowAttachment: !!allowAttachment, reviewer, at };
+}
+
+export function quotePicturesForRow(pictures, key) {
+  return pictures
+    .filter((picture) => picture.bindings.some((b) => b.key === key))
+    .map((picture) => ({
+      id: picture.assetId,
+      slot: uses[picture.purpose],
+      origin: picture.source,
+    }));
+}

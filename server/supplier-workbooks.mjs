@@ -3,6 +3,7 @@ import { convertDocument } from './docling.mjs';
 import * as XLSX from 'xlsx/xlsx.mjs';
 import { sheetLayout } from '../src/domain/workbook-layout.mjs';
 import { checkOfficeArchive } from './product-workbooks.mjs';
+import { mentionsModel } from './model-parameters.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const roles = {
@@ -298,10 +299,16 @@ function rowEntry(sheet, region, row, scopedNotes) {
   const evidence = { model };
   const issues = [],
     conflicts = [];
+  if (!fields.model) issues.push('缺少完整型号列');
   const cells = [{ field: labels.model, ...model, value: model.text }];
   const cellFor = (role, source, value = source?.text || '') => {
-    if (!source && !value) return;
-    evidence[role] = source;
+    if (
+      !source &&
+      !value &&
+      !['currency', 'unit', 'configuration', 'minimum', 'conditions'].includes(role)
+    )
+      return;
+    if (source) evidence[role] = source;
     // Virtual fields retain the real source; their ref stays on the product row
     // and cannot overlap a real cell correction.
     const base = source && XLSX.utils.decode_cell(source.ref);
@@ -362,7 +369,7 @@ function rowEntry(sheet, region, row, scopedNotes) {
     cellFor(role, match?.source ?? get(role), match?.value || '');
   }
   if (fields.model) cellFor('name', get('name'));
-  for (const role of ['configuration', 'minimum', 'conditions']) cellFor(role, get(role));
+  for (const role of ['configuration', 'minimum']) cellFor(role, get(role));
   for (const column of columns) {
     if (!column.label || Object.values(fields).includes(column.column)) continue;
     const source = originalAt(sheet, row, column.column - 1);
@@ -372,12 +379,20 @@ function rowEntry(sheet, region, row, scopedNotes) {
   const terms = scopedNotes.filter((note) => /起订|起订量|\bmoq\b|条件|最少/iu.test(note.text));
   if (terms.length && !get('conditions')?.text)
     cellFor('conditions', terms[0], terms.map((term) => term.text).join('；'));
+  else cellFor('conditions', get('conditions'));
   if (
     get('minimum')?.text &&
     !/^\d+(?:\.\d+)?(?:\s*[\p{Script=Han}a-z]+)?$/iu.test(get('minimum').text)
   )
     issues.push('起订量需要核对');
-  cells[0].quote = { regionId: id, mappingStatus: status, issues, conflicts, evidence };
+  cells[0].quote = {
+    regionId: id,
+    sheet: region.sheet,
+    mappingStatus: status,
+    issues,
+    conflicts,
+    evidence,
+  };
   cells.push({
     field: '来源',
     ref: ref(row, 180),
@@ -501,9 +516,8 @@ function sheetRegions(sheet, name, known, suggested, update) {
 }
 
 async function extractPictures(bytes, book, rows) {
-  const photos = [],
-    figures = [];
-  if (!bytes.includes(Buffer.from('xl/drawings/'))) return { photos, figures };
+  const figures = [];
+  if (!bytes.includes(Buffer.from('xl/drawings/'))) return figures;
   const { pictures } = await convertDocument(bytes, 'xlsx', { quote: 'quote-pictures' });
   const owners = new Map(
     rows.map((row) => [
@@ -511,32 +525,82 @@ async function extractPictures(bytes, book, rows) {
       row,
     ]),
   );
-  const counts = new Map();
-  for (const row of rows) {
-    const id = JSON.stringify([row.sheet, row.cells[0].value.toLowerCase()]);
-    counts.set(id, (counts.get(id) || 0) + 1);
-  }
+  const description = (record) => ({
+    key: JSON.stringify([record.sheet, record.number]),
+    sheet: record.originalSheet || record.sheet,
+    model: record.cells[0].value,
+    configuration: record.cells.find((cell) => cell.field === labels.configuration)?.value || '',
+  });
+  const identifiable = (record) =>
+    !record.cells[0].quote.issues.some((issue) =>
+      ['缺少完整型号列', '缺少区分重复型号的配置', '同型号的配置及价格条件重复'].includes(issue),
+    );
   for (const { sheet, row, col, source, fits, data } of pictures) {
     const jpeg = Buffer.from(data, 'base64');
     if (jpeg.length > 524288) continue;
     const owner = owners.get(JSON.stringify([sheet, row, col]));
-    const item = owner?.cells[0].value;
-    if (fits && item && counts.get(JSON.stringify([owner.sheet, item.toLowerCase()])) === 1)
-      photos.push({ sheet: owner.sheet, item, origin: source, jpeg });
-    else {
-      const last = XLSX.utils.decode_cell(source.split('!').at(-1).split(':').at(-1));
-      const caption = originalAt(book.Sheets[sheet], last.r + 1, col - 1);
-      const hasCaption = /^(?:共用图|适用型号|适用款式|models?[:：])/iu.test(caption.text);
-      figures.push({
-        label: hasCaption ? caption.text : '待核对图片',
-        ...(hasCaption && { captionRef: caption.ref }),
-        source,
-        jpeg,
-        reviewKey: createHash('sha256').update(source).update(jpeg).digest('hex'),
-      });
-    }
+    const range = source.split('!').at(-1);
+    const first = XLSX.utils.decode_cell(range.split(':')[0]);
+    const last = XLSX.utils.decode_cell(range.split(':').at(-1));
+    const caption = originalAt(book.Sheets[sheet], last.r + 1, col - 1);
+    const hasCaption = /^(?:共用图|适用型号|适用款式|models?[:：])/iu.test(caption.text);
+    const exclusive = fits && owner && identifiable(owner);
+    const candidates = exclusive
+      ? [description(owner)]
+      : hasCaption
+        ? rows
+            .filter(
+              (record) => (record.originalSheet || record.sheet) === sheet && identifiable(record),
+            )
+            .map(description)
+            .filter((record, _, sameSheet) => {
+              const token = tokensMentioning(caption.text, record.model);
+              return (
+                token &&
+                (!sameSheet.some(
+                  (other) =>
+                    other.key !== record.key &&
+                    other.model.toLowerCase() === record.model.toLowerCase() &&
+                    other.configuration !== record.configuration,
+                ) ||
+                  token.some(
+                    (text) =>
+                      record.configuration &&
+                      Array.from(text.matchAll(/[（(]([^）)]+)[）)]/gu), (match) =>
+                        normalized(match[1]),
+                      ).includes(normalized(record.configuration)),
+                  ))
+              );
+            })
+        : [];
+    const sha = createHash('sha256').update(jpeg).digest('hex');
+    const reviewKey = createHash('sha256').update(source).update(jpeg).digest('hex');
+    if (figures.some((figure) => figure.reviewKey === reviewKey)) continue;
+    figures.push({
+      label: hasCaption
+        ? caption.text
+        : exclusive
+          ? '同行配图建议'
+          : first.r === last.r && !owner
+            ? '原表参考图'
+            : '待核对图片',
+      ...(hasCaption && { captionRef: caption.ref, caption: caption.text }),
+      source,
+      sheet,
+      range,
+      jpeg,
+      sha,
+      reviewKey,
+      candidates,
+      suggestion: exclusive ? 'main' : first.r === last.r && !owner ? 'reference' : undefined,
+    });
   }
-  return { photos, figures };
+  return figures;
+}
+
+function tokensMentioning(caption, model) {
+  const mentions = caption.split(/[、,，;；及与和]/u).filter((part) => mentionsModel(part, model));
+  return mentions.length ? mentions : null;
 }
 
 export async function readSupplierQuote(bytes, { known = [], suggested = [], update } = {}) {
@@ -576,11 +640,24 @@ export async function readSupplierQuote(bytes, { known = [], suggested = [], upd
       });
     }
   }
-  const keyForRow = (row) => row.cells[0].quote.regionId + '\0' + row.cells[0].value.toLowerCase();
+  const keyForRow = (row) => row.cells[0].value.toLowerCase();
   const occurrences = new Map();
+  const identities = new Map();
+  const keyForIdentity = (row) =>
+    JSON.stringify([
+      row.cells[0].quote.regionId,
+      keyForRow(row),
+      row.cells
+        .filter((cell) =>
+          [labels.configuration, labels.minimum, labels.conditions].includes(cell.field),
+        )
+        .map((cell) => cell.value),
+    ]);
   for (const row of rows) {
     const model = keyForRow(row);
     occurrences.set(model, (occurrences.get(model) || 0) + 1);
+    const key = keyForIdentity(row);
+    identities.set(key, (identities.get(key) || 0) + 1);
   }
   for (const row of rows) {
     if (
@@ -588,14 +665,14 @@ export async function readSupplierQuote(bytes, { known = [], suggested = [], upd
       !row.cells.some((cell) => cell.field === labels.configuration && cell.value)
     )
       row.cells[0].quote.issues.push('缺少区分重复型号的配置');
+    if (identities.get(keyForIdentity(row)) > 1)
+      row.cells[0].quote.issues.push('同型号的配置及价格条件重复');
   }
   if (update && !regions.some((r) => r.id === update.region)) throw fail(404, '报价区域不存在');
   if (!regions.length) throw fail(422, '没有可预览的工作表，请核对原件。');
   if (rows.length > 3000 || regions.length > 150)
     throw fail(413, '单份报价最多 3000 条、150 个区域，请分册导入');
-  const { photos, figures } = update?.preview
-    ? { photos: [], figures: [] }
-    : await extractPictures(bytes, book, rows);
+  const figures = update?.preview ? [] : await extractPictures(bytes, book, rows);
   return {
     rows: rows.map(({ sheet, number, cells }) => [
       sheet,
@@ -603,7 +680,6 @@ export async function readSupplierQuote(bytes, { known = [], suggested = [], upd
       cells[0].value,
       JSON.stringify(cells),
     ]),
-    photos,
     figures,
     extraction: {
       model: '本机报价表解析',
@@ -614,16 +690,55 @@ export async function readSupplierQuote(bytes, { known = [], suggested = [], upd
       terms: [],
       facts: [],
       warnings: [],
-      figures: figures.map(({ label, source, reviewKey, captionRef }, index) => ({
-        label,
-        source,
-        index,
-        reviewKey,
-        captionRef,
-      })),
+      figures: figures.map(({ jpeg: _jpeg, ...figure }, index) => ({ ...figure, index })),
       extractedAt: new Date().toISOString(),
     },
   };
+}
+
+export function supplierQuoteSource(bytes, region, number, sourceRef, role, value) {
+  const sheet = openWorkbook(bytes).Sheets[region.sheet];
+  const { r, c } = XLSX.utils.decode_cell(sourceRef);
+  const row = r + 1;
+  const { headerStart, headerEnd, dataStart, dataEnd } = region.mapping;
+  const source = originalAt(sheet, r, c);
+  const note =
+    row >= dataStart &&
+    row <= dataEnd &&
+    rowColumns(sheet, r).filter((cell) => cell.column >= region.start && cell.column <= region.end)
+      .length === 1 &&
+    /^(?:本表|本区(?:域)?|本组|以上(?:报价|产品)|all (?:prices|items))/iu.test(source.text);
+  if (
+    c < region.start ||
+    c > region.end ||
+    !source.text ||
+    (row !== number && !(row >= headerStart && row <= headerEnd) && !note)
+  )
+    throw fail(400, '所填单元格不在该报价行、表头或区域说明内');
+  const requested = normalized(value);
+  const original = normalized(source.text);
+  const unitColumn =
+    c + 1 === region.mapping.fields.unit ||
+    /^(?:件|套|盒|箱|卷|米|平方米|千克|个|包|袋|片|组|pcs?|pieces?|sets?|boxes?|cartons?|rolls?|kg|m[²23]?|sqm|units?|each)$/iu.test(
+      original,
+    );
+  const denomination = denominations(original, unitColumn);
+  let compatible = original === requested;
+  if (role === 'currency')
+    compatible =
+      denomination.currency && denomination.currency === denominations(requested).currency;
+  if (role === 'unit')
+    compatible = denomination.unit && unitKey(denomination.unit) === unitKey(requested);
+  if (role === 'price') {
+    const numeric = original.match(/\d[\d,]*(?:\.\d+)?|\.\d+/u)?.[0];
+    compatible =
+      row === number &&
+      c + 1 === region.mapping.fields.price &&
+      numeric &&
+      Number(numeric.replace(/,/gu, '')) === Number(requested);
+  }
+  if (!compatible) throw fail(400, '校正值与所选原文不一致，请核对单元格或使用原位改价');
+  return source;
 }
 
 export function sourceRows(bytes, sheetName, start, focus) {

@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { readSupplierQuote } from './supplier-workbooks.mjs';
+import { reconcileSupplierQuoteState, supplierQuoteSummary } from './supplier-quote-review.mjs';
 
 const previewKey = randomBytes(32);
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -80,11 +81,12 @@ export async function mapQuoteRegion(library, id, document, request) {
   const oldByNumber = new Map(previousRows.map((row) => [row.number, row]));
   const newByNumber = new Map(incoming.map((row) => [row.number, row]));
   const context = (row) =>
-    JSON.stringify(
+    JSON.stringify([
+      row.cells[0].quote.conflicts,
       row.cells
         .filter((cell) => ['配置', '币种', '单位', '起订量', '适用条件'].includes(cell.field))
-        .map((cell) => [cell.field, cell.value, cell.sourceRef]),
-    );
+        .map((cell) => [cell.field, cell.value, cell.sourceRef, cell.raw, cell.formula]),
+    ]);
 
   const affected = [];
   for (const edit of p.cellEdits || []) {
@@ -95,10 +97,20 @@ export async function mapQuoteRegion(library, id, document, request) {
     const original = oldRow?.cells.find((cell) => cell.ref === edit.ref);
     if (!original) continue;
     const candidate = newRow?.cells.find((cell) => cell.ref === edit.ref);
+    const originalEvidenceRow = Number(edit.sourceRef?.match(/\d+$/u)?.[0]);
+    const { headerStart, headerEnd, dataStart, dataEnd } = next.mapping;
+    const scopedEvidence =
+      edit.kind !== 'correction' ||
+      originalEvidenceRow === number ||
+      (originalEvidenceRow >= headerStart && originalEvidenceRow <= headerEnd) ||
+      (originalEvidenceRow >= dataStart && originalEvidenceRow <= dataEnd);
     if (
       candidate &&
+      scopedEvidence &&
       original.field === candidate.field &&
       original.value === candidate.value &&
+      original.raw === candidate.raw &&
+      original.formula === candidate.formula &&
       original.sourceRef === candidate.sourceRef &&
       oldRow.cells[0].value === newRow.cells[0].value &&
       context(oldRow) === context(newRow)
@@ -132,45 +144,27 @@ export async function mapQuoteRegion(library, id, document, request) {
       })),
     };
   }
-  const rows = [],
-    outsideOwners = new Set(),
-    candidateOwners = new Set();
-  const ownerKey = (sheet, label) => JSON.stringify([sheet, label]);
-  for (const row of result.rows) {
-    const [sheet, , label, data] = row;
-    const owner = ownerKey(sheet, label);
-    if (JSON.parse(data)[0]?.quote.regionId === region) {
-      rows.push(row);
-      candidateOwners.add(owner);
-    } else {
-      outsideOwners.add(owner);
-    }
-  }
-  for (const row of previousRows) candidateOwners.add(ownerKey(rowSheet, row.cells[0].value));
-  const photoOwners = [...candidateOwners].filter((owner) => !outsideOwners.has(owner));
-  const scopedOwners = new Set(photoOwners);
-  const photos = result.photos.filter(({ sheet, item }) => scopedOwners.has(ownerKey(sheet, item)));
+  const rows = result.rows.filter(([, , , data]) => JSON.parse(data)[0]?.quote.regionId === region);
   library.db.exec('BEGIN IMMEDIATE');
   try {
     current();
     if (affected.length) next.reviewEdits = [...(next.reviewEdits || []), ...affected];
-    library.k.documents.saveExtraction(
-      document,
-      { ...result, rows, photos, photoOwners },
-      true,
-      region,
-    );
+    library.k.documents.saveExtraction(document, { ...result, rows }, true, region);
     const invalid = new Set(affected.map((entry) => entry.ref));
+    const product = {
+      ...p,
+      cellEdits: (p.cellEdits || []).filter(
+        (edit) => edit.documentId !== document || edit.sheet !== rowSheet || !invalid.has(edit.ref),
+      ),
+    };
+    product.quoteReviewSet = reconcileSupplierQuoteState(library.db, product, document);
+    const summary = supplierQuoteSummary(library.db, product, {
+      id: document,
+      extraction: result.extraction,
+    });
     const updated = library.k.save(
-      {
-        ...p,
-        status: 'draft',
-        cellEdits: (p.cellEdits || []).filter(
-          (edit) =>
-            edit.documentId !== document || edit.sheet !== rowSheet || !invalid.has(edit.ref),
-        ),
-      },
-      { expectedVersion: version },
+      { ...product, status: summary.eligible ? 'approved' : 'draft' },
+      { expectedVersion: version, reviewedDocumentItems: true },
     );
     library.db.exec('COMMIT');
     return {
