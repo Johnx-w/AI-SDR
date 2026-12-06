@@ -298,7 +298,7 @@ export class MailReplies {
         expectedRevision,
         attachments: [...(draft?.attachments || []), attachment],
       },
-      draft?.provenance,
+      undefined,
       {
         ...draft?.materials,
         attachments: [...(draft?.materials?.attachments || []), choice],

@@ -337,6 +337,8 @@ export class MailReception {
     const detail = this.s.conversations.detail(id);
     const thread = detail.conversation;
     this.s.replies.guardMaterials(detail, draft);
+    if (origin === 'automatic' && draft.materials?.attachments?.length)
+      throw fail('手动选择的素材附件需人工审核发送');
     if (draft.attachments?.length)
       this.s.guardPhotos?.(this.s.replies.boundMailbox(thread), draft, this.s.now());
     if (

@@ -128,8 +128,31 @@ test('原线程选择 MP4 原件后重开读回附件，校验草稿修订、外
   const [choice, ...others] = h.s.replies.materialOptions(id, sourceId);
   assert.deepEqual(others, []);
   assert.equal(choice.name, 'demo.mp4');
-  const input = { sourceId, expectedRevision: 0, choiceId: choice.id };
+  const original = h.s.replies.saveDraft(
+    id,
+    {
+      replyToMessageId: sourceId,
+      expectedRevision: 0,
+      bodyText: 'Thanks for your message.',
+    },
+    { generator: 'model', workflow: 'reception', automatic: true },
+  );
+  const input = { sourceId, expectedRevision: original.revision, choiceId: choice.id };
   const saved = h.s.replies.addMaterial(id, input);
+  assert.equal(saved.edited, true);
+  assert.throws(
+    () =>
+      h.s.replies.reply(
+        id,
+        {
+          replyToMessageId: sourceId,
+          draftRevision: saved.revision,
+          idempotencyKey: 'background-attempt',
+        },
+        'automatic',
+      ),
+    { status: 409, message: '手动选择的素材附件需人工审核发送' },
+  );
   assert.throws(() => h.s.replies.addMaterial(id, input), { status: 409 });
   assert.equal(saved.replyToMessageId, sourceId);
   assert.deepEqual(Buffer.from(saved.attachments[0].contentBase64, 'base64'), demo.bytes);
