@@ -192,7 +192,10 @@ export async function handleOutreach({
       return { ok: true };
     }
     if (action === 'material-attachments' && method === 'GET')
-      return { choices: service.replies.materialOptions(id, url.searchParams.get('sourceId')) };
+      return service.replies.materialOptions(id, url.searchParams.get('sourceId'), {
+        page: url.searchParams.get('page') ?? undefined,
+        q: url.searchParams.get('q') ?? undefined,
+      });
     if (action === 'material-attachments' && method === 'POST') {
       const input = await readJson(request);
       return { draft: service.transaction(() => service.replies.addMaterial(id, input)) };

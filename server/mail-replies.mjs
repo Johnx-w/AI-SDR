@@ -4,6 +4,7 @@ import {
   materialDraftAttachment,
   materialDraftError,
   materialDraftOptions,
+  materialDraftOption,
   materialReplyQuery,
   materialReview,
   reviewDraftFacts,
@@ -264,7 +265,7 @@ export class MailReplies {
     };
   }
 
-  materialOptions(id, messageId) {
+  materialOptionsContext(id, messageId) {
     const detail = this.conversations.detail(id);
     const draft = this.draft(id);
     if (draft && draft.replyToMessageId !== messageId)
@@ -272,19 +273,28 @@ export class MailReplies {
     const context = this.context(detail, messageId);
     const box = this.boundMailbox(detail.conversation);
     const knowledge = this.materialKnowledge?.();
-    const query = materialReplyQuery(detail, context.replyToMessageId);
-    if (!knowledge || !query || !context.canReply) return [];
+    const query = context.canReply ? materialReplyQuery(detail, context.replyToMessageId) : '';
+    if (!knowledge || !query) return [knowledge, box, null, draft, query];
     const quoteId = draft?.materials?.explicitId;
     const base = supplierDraftContext(knowledge, box, query, this.now());
     const ctx =
       quoteId && base.ambiguous && base.items.some((item) => item.id === quoteId && item.selectable)
         ? supplierDraftContext(knowledge, box, query, this.now(), [], quoteId)
         : base;
-    return materialDraftOptions(knowledge, box, ctx, draft, query);
+    return [knowledge, box, ctx, draft, query];
+  }
+
+  materialOptions(id, messageId, { page = '1', q = '' } = {}) {
+    if (!/^[1-9]\d{0,3}$/u.test(page) || typeof q !== 'string' || q.length > 200)
+      throw fail(400, '素材搜索或页码有误');
+    return materialDraftOptions(...this.materialOptionsContext(id, messageId), {
+      page: Number(page),
+      search: q.trim(),
+    });
   }
 
   addMaterial(id, input) {
-    const { sourceId, expectedRevision, choiceId } = validInput(input);
+    const { sourceId, expectedRevision, choiceId, productId, documentId } = validInput(input);
     const draft = this.draft(id);
     if (
       !revision(expectedRevision) ||
@@ -295,7 +305,11 @@ export class MailReplies {
       !/^material_[a-f0-9]{40}$/u.test(choiceId || '')
     )
       throw materialDraftError('附件或草稿版本已变化，请重新打开附件选择');
-    const choice = this.materialOptions(id, sourceId).find((item) => item.id === choiceId);
+    const choice = materialDraftOption(...this.materialOptionsContext(id, sourceId), {
+      choiceId,
+      productId,
+      documentId,
+    });
     if (!choice) throw materialDraftError('该素材不再适用、无法外发或超过附件限额');
     const attachment = materialDraftAttachment(this.materialKnowledge(), choice);
     const saved = this.saveDraft(

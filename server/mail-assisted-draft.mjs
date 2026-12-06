@@ -76,6 +76,13 @@ export function mailDraftBasis(s, id, source, except = '', quoteId = '') {
       sources,
       quoteId,
     );
+  const quoteFacts = supplier?.useQuote
+    ? s.answerQuestion(box, question, s.now(), {
+        forDraft: true,
+        subject: mail.subject,
+        independentQuoteFacts: true,
+      }).sources || []
+    : [];
   const threadFacts = [
     s.getScope(),
     box.id,
@@ -104,6 +111,7 @@ export function mailDraftBasis(s, id, source, except = '', quoteId = '') {
     context.to,
     history,
     sources,
+    quoteFacts,
     ...(answer.searchVersions ? [answer.searchVersions] : []),
     ...(box.draftPersona ? [box.draftPersona] : []),
   ]);
@@ -113,6 +121,7 @@ export function mailDraftBasis(s, id, source, except = '', quoteId = '') {
     question,
     history,
     sources,
+    quoteFacts,
     signature,
     stamp,
     answer,
@@ -439,32 +448,8 @@ export async function composeMailDraft(service, basis, model) {
   }
 }
 
-export function signedMailDraft(body, signature) {
-  return {
-    bodyText: [body, signature.text].filter(Boolean).join('\n\n'),
-    bodyHtml: signaturePlainTextHtml(body) + (signature.html ? '<br><br>' + signature.html : ''),
-  };
-}
-
-export async function generateMailDraft(service, id, input, model) {
-  const { sourceId, expectedRevision, quoteId = '', replace = false } = input || {};
-  if (
-    typeof sourceId !== 'string' ||
-    !sourceId ||
-    !Number.isSafeInteger(expectedRevision) ||
-    expectedRevision < 0 ||
-    typeof replace !== 'boolean' ||
-    typeof quoteId !== 'string' ||
-    (quoteId && (!replace || !/^quote_[a-f0-9]{40}$/u.test(quoteId)))
-  )
-    throw fail(400, '请选择来信并提供当前草稿版本');
-  const basis = mailDraftBasis(service, id, sourceId, '', quoteId);
-  const before = draftState(service, id, expectedRevision, sourceId, replace);
-  const row = service.reception.row(sourceId);
-  if (row?.thread_id === id && row.state === 'pending')
-    service.reception.finish(sourceId, 'attention', '业务员已选择起草，请审核后发送');
+export async function composeReviewedDraft(service, basis, model, previous) {
   const supplier = basis.supplier;
-  const previous = replace ? service.replies.draft(id) : null;
   const retain = (previous?.attachments || []).filter(
     (file) =>
       !previous.materials?.attachments?.some(
@@ -482,8 +467,13 @@ export async function generateMailDraft(service, id, input, model) {
       MAX_REPLY_ATTACHMENT_BYTES;
   const body = supplier?.useQuote
     ? {
-        body: supplierQuoteBody(supplier.chosen, basis.question, supplier.items.length),
-        sources: [],
+        body: supplierQuoteBody(
+          supplier.chosen,
+          basis.question,
+          supplier.items.length,
+          basis.quoteFacts,
+        ),
+        sources: basis.quoteFacts,
         needsManager: !supplier.chosen,
       }
     : await composeMailDraft(service, basis, model);
@@ -513,6 +503,39 @@ export async function generateMailDraft(service, id, input, model) {
       : previous?.materials
         ? { attachments: previous.materials.attachments.filter((p) => p.kind !== 'picture') }
         : undefined;
+  return { result, materials };
+}
+
+export function signedMailDraft(body, signature) {
+  return {
+    bodyText: [body, signature.text].filter(Boolean).join('\n\n'),
+    bodyHtml: signaturePlainTextHtml(body) + (signature.html ? '<br><br>' + signature.html : ''),
+  };
+}
+
+export async function generateMailDraft(service, id, input, model) {
+  const { sourceId, expectedRevision, quoteId = '', replace = false } = input || {};
+  if (
+    typeof sourceId !== 'string' ||
+    !sourceId ||
+    !Number.isSafeInteger(expectedRevision) ||
+    expectedRevision < 0 ||
+    typeof replace !== 'boolean' ||
+    typeof quoteId !== 'string' ||
+    (quoteId && (!replace || !/^quote_[a-f0-9]{40}$/u.test(quoteId)))
+  )
+    throw fail(400, '请选择来信并提供当前草稿版本');
+  const basis = mailDraftBasis(service, id, sourceId, '', quoteId);
+  const before = draftState(service, id, expectedRevision, sourceId, replace);
+  const row = service.reception.row(sourceId);
+  if (row?.thread_id === id && row.state === 'pending')
+    service.reception.finish(sourceId, 'attention', '业务员已选择起草，请审核后发送');
+  const { result, materials } = await composeReviewedDraft(
+    service,
+    basis,
+    model,
+    replace ? service.replies.draft(id) : null,
+  );
   return service.transaction(() => {
     const currentBasis = mailDraftBasis(service, id, sourceId, '', quoteId);
     if (

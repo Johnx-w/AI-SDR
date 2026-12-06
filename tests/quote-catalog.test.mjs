@@ -128,6 +128,7 @@ test('sends a minimum-order quote only for the stated model, configuration and o
   const ask = (question) =>
     answerMailQuestion(k, { ...box, knowledgeProductIds: [id] }, question).body;
   assert.match(ask('Please quote WT-007 Standard for 100 pcs.'), /USD 2\.80/u);
+  assert.match(ask('No photos, please quote WT-007 Standard for 100 pcs.'), /USD 2\.80/u);
   assert.match(ask('WT-007 Standard 报价，订购 100 件。'), /USD 2\.80/u);
   const suffix = ask('Please quote WT-007/A Standard for 100 pcs.');
   assert.match(suffix, /USD 8\.50/u);
@@ -801,6 +802,17 @@ test('换版待审时原价可回看，只有无冲突的旧审核价继续用�
   assert.equal(compare().find(({ old }) => old.value.model === 'WT-007').kind, 'mapping');
   assert.match(ask([id], 'WT-010 备选款报价？').body, /7\.20/u);
   await map(next.documentId);
+  const currentComparison = lib.detail(id);
+  const revisions = (options) =>
+    quoteRevisionPage(k.db, currentComparison.product, currentComparison.documents[0], options);
+  const page1 = revisions();
+  const page2 = revisions({ page: '2' });
+  assert.equal(page1.total, 18);
+  assert.deepEqual([page1.entries.length, page2.entries.length], [12, 6]);
+  assert.equal(new Set([...page1.entries, ...page2.entries].map((entry) => entry.id)).size, 18);
+  const filtered = revisions({ q: 'ｅｘ-２４' });
+  assert.equal(filtered.total, 1);
+  assert.equal(filtered.entries[0].old.value.model, 'EX-24');
   const [carry, update, absent] = ['WT-007', 'WT-007-H', 'WT-010'].map((model) =>
     compare().find(({ old }) => old.value.model === model),
   );

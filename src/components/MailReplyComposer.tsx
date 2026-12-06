@@ -121,6 +121,8 @@ export function MailReplyComposer({
   const previewDialog = useRef<HTMLDialogElement>(null);
   const materialDialog = useRef<HTMLDialogElement>(null);
   const [choices, setChoices] = useState<MailMaterialChoice[]>([]);
+  const [choicePage, setChoicePage] = useState({ page: 1, total: 0, pageSize: 20 });
+  const choiceRequest = useRef(0);
   const [choicesLoading, setChoicesLoading] = useState(false);
   const [choicesError, setChoicesError] = useState('');
   const [materialReview, setMaterialReview] = useState<MailReplyDraft['materialReview']>();
@@ -416,22 +418,36 @@ export function MailReplyComposer({
   else if (!replyContext?.draftModel) generateReason = '请先在 API 连接中配置起草模型';
   const busy =
     loading || readFailed || sending || discarding || readingFiles || !!uncertain || !!pendingReply;
-  async function showAttachmentOptions() {
+  async function loadAttachmentOptions(page: number) {
     const source = contentRef.current.replyToMessageId;
-    setChoices([]);
+    const request = ++choiceRequest.current;
     setChoicesError('');
     setChoicesLoading(true);
-    materialDialog.current?.showModal();
     try {
       await persist(contentRef.current);
-      const { choices } = await mailConversationsApi.materialAttachments(conversation.id, source);
-      if (mounted.current) setChoices(choices);
+      const { choices, ...result } = await mailConversationsApi.materialAttachments(
+        conversation.id,
+        source,
+        page,
+      );
+      if (mounted.current && request === choiceRequest.current) {
+        setChoices(choices);
+        setChoicePage(result);
+      }
     } catch (reason) {
-      if (mounted.current) setChoicesError(textError(reason));
+      if (mounted.current && request === choiceRequest.current) setChoicesError(textError(reason));
     } finally {
-      if (mounted.current) setChoicesLoading(false);
+      if (mounted.current && request === choiceRequest.current) setChoicesLoading(false);
     }
   }
+
+  function showAttachmentOptions() {
+    setChoices([]);
+    setChoicePage({ page: 1, total: 0, pageSize: 20 });
+    materialDialog.current?.showModal();
+    void loadAttachmentOptions(1);
+  }
+
   async function addMaterial(choice: MailMaterialChoice) {
     if (generationLock.current) return;
     generationLock.current = true;
@@ -443,7 +459,7 @@ export function MailReplyComposer({
         conversation.id,
         contentRef.current.replyToMessageId,
         revision.current || 0,
-        choice.id,
+        choice,
       );
       if (mounted.current) {
         adoptDraft(draft);
@@ -802,6 +818,33 @@ export function MailReplyComposer({
                     </li>
                   ))}
                 </ul>
+              )}
+              {choicePage.total > choicePage.pageSize && (
+                <nav aria-label="素材分页" className="mail-material-evidence-actions">
+                  <button
+                    type="button"
+                    className="btn subtle"
+                    disabled={choicesLoading || readingFiles || choicePage.page === 1}
+                    onClick={() => void loadAttachmentOptions(choicePage.page - 1)}
+                  >
+                    上一页
+                  </button>
+                  <span>
+                    第 {choicePage.page} / {Math.ceil(choicePage.total / choicePage.pageSize)} 页
+                  </span>
+                  <button
+                    type="button"
+                    className="btn subtle"
+                    disabled={
+                      choicesLoading ||
+                      readingFiles ||
+                      choicePage.page * choicePage.pageSize >= choicePage.total
+                    }
+                    onClick={() => void loadAttachmentOptions(choicePage.page + 1)}
+                  >
+                    下一页
+                  </button>
+                </nav>
               )}
               {choicesError && <p role="alert">{choicesError}</p>}
             </dialog>

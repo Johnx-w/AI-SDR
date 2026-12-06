@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { customerReplyText } from './communication-rounds.mjs';
 import { replyAttachmentFilter } from './mail-knowledge.mjs';
 import { MAX_REPLY_ATTACHMENTS, MAX_REPLY_ATTACHMENT_BYTES } from './mail-content.mjs';
+import { mentionsApplicableValue } from './model-parameters.mjs';
 import { materialVideoChoice, materialVideoChoices } from './material-video.mjs';
 import { effectiveSupplierQuote } from './supplier-quote-revisions.mjs';
 import {
   quoteMatchesModel,
-  quoteMentionsModel,
   quoteTermsStatus,
   supplierQuotePictures,
   supplierQuoteRows,
@@ -82,7 +82,7 @@ function quoteItemsFor(knowledge, box, query, now) {
           reason: row.issues.join('；') || '报价待审核',
         }));
       const matched = [...rows, ...blockedRows, ...pending].filter(({ row }) =>
-        quoteMentionsModel(query, row.model),
+        mentionsApplicableValue(query, row.model),
       );
       const labels = new Map(
         [...new Set(matched.map((item) => item.documentId))].map((id) => [id, metadata.get(id)]),
@@ -232,7 +232,9 @@ export function supplierDraftContext(knowledge, box, query, now, sources = [], e
   );
   const applicable = quotes.filter((item) => item.status === 'candidate');
   const models = new Set(
-    quotes.filter((item) => quoteMentionsModel(query, item.model)).map((item) => norm(item.model)),
+    quotes
+      .filter((item) => mentionsApplicableValue(query, item.model))
+      .map((item) => norm(item.model)),
   );
   const hasRequest = priceRequest.test(query);
   const legacyPrice = sources.some(
@@ -302,21 +304,26 @@ export function supplierDraftContext(knowledge, box, query, now, sources = [], e
   };
 }
 
-export function supplierQuoteBody(quote, question, hasCandidates) {
+export function supplierQuoteBody(quote, question, hasCandidates, facts = []) {
   const zh = /\p{Script=Han}/u.test(question);
   const hello = zh ? '您好，感谢您的询价。' : 'Hello, thank you for your enquiry.';
+  const approvedFacts = facts
+    .map((p) => [p.item, p.field, p.value, p.conditions].filter(Boolean).join(' · '))
+    .join('\n');
   if (!quote)
-    return (
-      hello +
-      '\n\n' +
-      (hasCandidates
+    return [
+      hello,
+      approvedFacts,
+      hasCandidates
         ? zh
           ? '请确认完整型号、配置、订购数量和适用条件。我会核对适用报价后回复您。'
           : 'Could you confirm the full model number, configuration, order quantity and applicable requirements? I will check the applicable quotation and get back to you.'
         : zh
           ? '请提供完整型号、所需配置和订购数量，我核实后会回复报价。'
-          : 'Please share the full model number, configuration and order quantity so I can check the applicable quotation for you.')
-    );
+          : 'Please share the full model number, configuration and order quantity so I can check the applicable quotation for you.',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   const value = (field) => quote.fields.find((c) => c.field === field)?.value || '';
   const model = [quote.model, quote.configuration].filter(Boolean).join(' ');
   const unit = value('单位');
@@ -334,10 +341,13 @@ export function supplierQuoteBody(quote, question, hasCandidates) {
   return [
     hello,
     [amount, moq, value('适用条件')].filter(Boolean).join(zh ? '' : ' '),
+    approvedFacts,
     zh
       ? '如需继续，请告诉我您的交付要求。'
       : 'Please let me know your delivery requirements if you would like to proceed.',
-  ].join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 function videoEvidence(choice) {
@@ -367,26 +377,73 @@ export function materialDraftAttachment(knowledge, item) {
   };
 }
 
-export function materialDraftOptions(knowledge, box, ctx, draft, query) {
-  if (!knowledge) return [];
-  const used = new Set(draft?.attachments.map(({ id }) => id));
-  const count = draft?.attachments.length || 0;
-  const bytes = (draft?.attachments || []).reduce((sum, file) => sum + file.size, 0);
-  if (count >= MAX_REPLY_ATTACHMENTS) return [];
-  const extra = (ctx?.pictures || [])
-    .filter((picture) => picture.purpose !== 'main')
+const materialPageSize = 20;
+function attachmentScope(draft) {
+  const attachments = draft?.attachments || [];
+  return {
+    bytes: MAX_REPLY_ATTACHMENT_BYTES - attachments.reduce((sum, file) => sum + file.size, 0),
+    full: attachments.length >= MAX_REPLY_ATTACHMENTS,
+    ids: new Set(attachments.map(({ id }) => id)),
+    documents: (draft?.materials?.attachments || [])
+      .filter((item) => item.kind === 'video')
+      .map((item) => item.documentId),
+  };
+}
+
+function pictureChoices(knowledge, ctx, scope) {
+  return (ctx?.pictures || [])
+    .filter((picture) => picture.purpose !== 'main' && !scope.ids.has(picture.id))
     .flatMap((picture) => {
       const size = knowledge.db
         .prepare('SELECT length(jpeg) AS size FROM workbook_image_assets WHERE id=? AND active=1')
         .get(picture.assetId)?.size;
-      return size ? [{ ...picture, size, contentType: 'image/jpeg' }] : [];
+      return size && size <= scope.bytes ? [{ ...picture, size, contentType: 'image/jpeg' }] : [];
     });
-  const videos = replyAttachmentFilter(query)('video/mp4')
-    ? materialVideoChoices(knowledge, box).map(videoEvidence)
-    : [];
-  return [...extra, ...videos].filter(
-    (choice) => !used.has(choice.id) && bytes + choice.size <= MAX_REPLY_ATTACHMENT_BYTES,
+}
+
+export function materialDraftOptions(knowledge, box, ctx, draft, query, { page, search }) {
+  const scope = attachmentScope(draft);
+  const pageSize = materialPageSize;
+  if (!knowledge || !query || scope.full) return { choices: [], total: 0, page, pageSize };
+  const offset = (page - 1) * pageSize;
+  const extras = pictureChoices(knowledge, ctx, scope).filter(
+    (picture) => !search || norm(picture.name).includes(norm(search)),
   );
+  const pictures = extras.slice(offset, offset + pageSize);
+  const videos = replyAttachmentFilter(query)('video/mp4')
+    ? materialVideoChoices(knowledge, box, {
+        bytes: scope.bytes,
+        used: scope.documents,
+        limit: pageSize - pictures.length,
+        offset: Math.max(0, offset - extras.length),
+        query: search,
+      })
+    : { items: [], total: 0 };
+  return {
+    choices: [...pictures, ...videos.items.map(videoEvidence)],
+    total: extras.length + videos.total,
+    page,
+    pageSize,
+  };
+}
+
+export function materialDraftOption(
+  knowledge,
+  box,
+  ctx,
+  draft,
+  query,
+  { choiceId, productId, documentId },
+) {
+  const scope = attachmentScope(draft);
+  if (!knowledge || !query || scope.full || scope.ids.has(choiceId)) return;
+  if (documentId !== undefined) {
+    if (!replyAttachmentFilter(query)('video/mp4') || scope.documents.includes(documentId)) return;
+    const selected = materialVideoChoice(knowledge, box, productId, documentId, scope.bytes);
+    const video = selected && videoEvidence(selected);
+    return video?.id === choiceId ? video : undefined;
+  }
+  return pictureChoices(knowledge, ctx, scope).find((picture) => picture.id === choiceId);
 }
 
 export function materialReplyQuery(detail, source) {

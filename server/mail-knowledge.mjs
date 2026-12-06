@@ -191,6 +191,7 @@ export function answerMailQuestion(
     searchWords = [],
     sourceScope = 'all',
     skipSupplierQuotes = false,
+    independentQuoteFacts = false,
   } = {},
 ) {
   const question = String(input || '')
@@ -207,6 +208,10 @@ export function answerMailQuestion(
     ? selected.filter((p) => namedSites.some((website) => siteAllowsProduct(p, { website }, true)))
     : selected;
   if (namedSites.length && !products.length) return fallback(zh, '已选文件无法核实来信所指品牌');
+  if (independentQuoteFacts)
+    return {
+      sources: parameterAnswer(products, knowledge, question, lookup, zh, forDraft, [], true),
+    };
   const structured =
     sourceScope === 'faq'
       ? null
