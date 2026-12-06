@@ -250,17 +250,18 @@ export function answerMailQuestion(
     else if (forDraft) candidates.push({ ...hit, score: -4 + Math.min(1, overlap) });
   }
   for (const faq of faqs) {
+    const attached = faq.attachments.filter((doc) => doc.contentType !== 'video/mp4');
     // A pinned original must still be the selected, approved current file for this mailbox.
-    if (faq.attachments.some((a) => !allowed.get(a.productId)?.documentIds?.includes(a.documentId)))
+    if (attached.some((a) => !allowed.get(a.productId)?.documentIds?.includes(a.documentId)))
       continue;
-    const originals = faq.attachments
+    const originals = attached
       .filter(acceptsFile)
       .map((a) => ({ ...a, version: allowed.get(a.productId).version }));
     if (!faq.answer && !originals.length) continue;
     const tags = [
       faq.category,
       ...faq.keywords,
-      ...faq.attachments.flatMap((a) => {
+      ...attached.flatMap((a) => {
         const p = allowed.get(a.productId);
         return [p.materialCategory || '', ...(p.keywords || [])];
       }),
@@ -294,7 +295,8 @@ export function answerMailQuestion(
         (d) =>
           (d.parseMode !== 'model_parameters' ||
             (d.extraction?.sheets && !d.extraction?.parameters)) &&
-          !d.referencePages,
+          !d.referencePages &&
+          d.contentType !== 'video/mp4',
       );
     for (const d of documents.filter(
       (d) =>

@@ -267,7 +267,7 @@ test('Office 原生表按幻灯片顺序定位，Word、Markdown、TXT 逐段引
         [c.item, c.value, c.ref],
         ['0128', '152 mm', '幻灯片 2 · 表 1 第 2 行 · 第 2 列'],
       );
-    else assert.match(c.ref, /第 2 段/);
+    else assert.match(c.ref, /第 2 (?:段|行)/u);
   }
 });
 test('截图先读版面，视觉候选保留可回读区域；重解析不改变已采用事实', async (t) => {
@@ -329,9 +329,8 @@ test('截图先读版面，视觉候选保留可回读区域；重解析不改�
   assert.equal(region.width, Math.ceil(whole.width / 2));
   lib.edit(r.id, {
     version: detail.currentVersion,
-    status: 'approved',
     approvedBy: 'QA',
-    parameterKeys: [c.key],
+    documentItem: { documentId: r.documentId, key: c.key },
   });
   value = '74 mm';
   await k.documents.extract(r.id, r.documentId, { ...input, material: true, reparse: true });

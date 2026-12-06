@@ -102,6 +102,12 @@
   width: 100%;
   max-width: 100%;
 }
+.material-review-marking {
+  cursor: crosshair;
+}
+.material-review-heading {
+  font-weight: 600;
+}
 .material-review-highlight {
   position: absolute;
   border: 2px solid #a56410;
@@ -115,6 +121,9 @@
 .material-review-word p,
 .material-review-word table {
   margin: 0 0 12px;
+}
+.material-review-word p {
+  white-space: pre-wrap;
 }
 .material-review-word table {
   border-collapse: collapse;

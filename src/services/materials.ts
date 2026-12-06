@@ -68,9 +68,10 @@ export type ReviewImage = {
   evidence: ReviewEvidence[];
   allowAttachment?: boolean;
   issue?: string;
+  internalOnly?: boolean;
 };
 export type ReviewBlock =
-  | { kind: 'text'; ref: string; text: string }
+  | { kind: 'text'; ref: string; text: string; heading?: number }
   | {
       kind: 'row';
       ref: string;
@@ -87,6 +88,7 @@ export type ReviewBlock =
       tableColumn?: number;
       imageKey?: string;
       caption?: string;
+      issue?: string;
     };
 export type DocumentItemChange = {
   documentId: string;
@@ -97,6 +99,8 @@ export type DocumentItemChange = {
   conditions?: string;
   allowAttachment?: boolean;
   remove?: boolean;
+  region?: number[];
+  regionKind?: 'parameter' | 'image';
 };
 export type ModelParameter = {
   key: string;
@@ -201,6 +205,7 @@ export type QuoteRegion = {
   })[];
 };
 export type StoredDocument = {
+  markdownImageFor?: string;
   supplier?: string;
   referencePages?: number;
   id: string;
@@ -213,7 +218,7 @@ export type StoredDocument = {
   extraction: null | {
     photoCount?: number;
     review?: {
-      format: 'pdf' | 'docx';
+      format: 'pdf' | 'docx' | 'image' | 'markdown' | 'txt';
       images: ReviewImage[];
       blocks: ReviewBlock[];
     };
@@ -261,6 +266,7 @@ export type MaterialDetail = {
     approvedPictures: number;
     status: 'partial' | 'approved' | 'pending';
   };
+  externalOriginalAllowed?: boolean;
   confirmedParameters?: ModelParameter[];
   confirmedImages?: ReviewImage[];
   documents: StoredDocument[];
@@ -319,8 +325,12 @@ export async function uploadMaterial(
 ) {
   if (/\.doc$/iu.test(file.name)) throw new Error('请在 Word 中另存为 .docx，再上传原件');
   checkMaterialSize(file.name, file.size);
-  const mode =
-    options.mode === 'rich_layout_recognition' && /\.(pdf|docx)$/iu.test(file.name)
+  const mode = /\.mp4$/iu.test(file.name)
+    ? 'asset_only'
+    : (options.mode === 'rich_layout_recognition' &&
+          /\.(pdf|docx|png|jpe?g|webp|gif)$/iu.test(file.name)) ||
+        (['rich_layout_recognition', 'text_recognition'].includes(options.mode ?? '') &&
+          /\.(txt|md|markdown)$/iu.test(file.name))
       ? 'model_parameters'
       : options.mode;
   const q = new URLSearchParams({ name: file.name });
@@ -350,7 +360,7 @@ export async function uploadMaterial(
     path,
     q,
     key,
-    paged || workbookOrMarkdown || structured || media,
+    mode !== 'asset_only' && (paged || workbookOrMarkdown || structured || media),
     onPage,
   );
 }

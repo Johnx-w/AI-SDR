@@ -17,6 +17,7 @@ import {
 import { MaterialParseMode, modeLabel } from './MaterialParseMode';
 import { fixedCatalogSha256 } from '../domain/workbook-layout.mjs';
 import { isPagedMaterial } from '../domain/material-upload.mjs';
+import { MAIL_ATTACHMENT_LIMIT } from '../services/mailHtml';
 import { MaterialOriginal } from './MaterialOriginal';
 import { MaterialPassages } from './MaterialPassages';
 import { ParameterReview } from './ParameterReview';
@@ -124,12 +125,14 @@ export function MaterialDocument({
   const knowledge = activeSheet?.kind === 'knowledge';
   const structured = doc?.parseMode === 'model_parameters';
   const quote = doc?.parseMode === 'quote_catalog';
+  const originalVideo = doc?.contentType === 'video/mp4';
   const documentReview = doc?.extraction?.review;
   const parameterReview =
     structured && !documentReview && !(!doc?.extraction?.parameters && doc?.extraction?.sheets);
   const visual =
     doc?.parseMode !== 'asset_only' &&
     !doc?.referencePages &&
+    !doc?.markdownImageFor &&
     (structured ||
       quote ||
       /\.xlsx?$/iu.test(doc?.name || '') ||
@@ -518,6 +521,7 @@ export function MaterialDocument({
                     ) : (
                       writable &&
                       !visual &&
+                      !doc.markdownImageFor &&
                       !doc.extraction?.facts.length &&
                       !doc.extraction?.sheets &&
                       doc.extraction?.model !== 'manual' && (
@@ -545,7 +549,7 @@ export function MaterialDocument({
                         pdf={doc.contentType === 'application/pdf'}
                       />
                     )}
-                    {doc.referencePages ? (
+                    {doc.referencePages || doc.markdownImageFor ? (
                       <MaterialOriginal doc={doc} url={original} page={sourcePage} />
                     ) : documentReview ? (
                       <DocumentReview
@@ -559,6 +563,12 @@ export function MaterialDocument({
                         confirmedParameters={data.confirmedParameters ?? []}
                         confirmedImages={data.confirmedImages ?? []}
                         approvedBy={p.approvedBy}
+                        onAttach={(file) =>
+                          void perform(
+                            () => attachParameterSource(id, p.version, file),
+                            '已关联随附图片',
+                          )
+                        }
                         onSave={(documentItem, approvedBy) =>
                           save(
                             { documentItem, approvedBy },
@@ -588,6 +598,36 @@ export function MaterialDocument({
                           )
                         }
                       />
+                    ) : originalVideo ? (
+                      <section className="kb-original" aria-label="MP4 原片">
+                        <MaterialOriginal doc={doc} url={original} page={1} />
+                        {doc.id === p.documentIds?.[0] && (
+                          <>
+                            <p>{data.externalOriginalAllowed ? '已允许外发' : '仅供内部查看'}</p>
+                            {doc.size > MAIL_ATTACHMENT_LIMIT && (
+                              <p>原片超过邮件附件上限 10 MiB。</p>
+                            )}
+                            {writable && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void save(
+                                    { allowExternalOriginal: !data.externalOriginalAllowed },
+                                    data.externalOriginalAllowed
+                                      ? '已取消外发许可'
+                                      : '已允许外发原片',
+                                  )
+                                }
+                              >
+                                {data.externalOriginalAllowed
+                                  ? '取消外发许可'
+                                  : '允许作为邮件附件外发'}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </section>
                     ) : doc.extraction?.model === 'manual' &&
                       !facts.some((f) => f.documentId === doc.id) ? (
                       <MaterialOriginal doc={doc} url={original} page={1} />
@@ -893,21 +933,25 @@ export function MaterialDocument({
                   <dd>{doc ? fileSize(doc.size) : '—'}</dd>
                   <dt>官网</dt>
                   <dd>{data.sites.join('、') || '未分配'}</dd>
-                  <dt>审核状态</dt>
+                  <dt>{originalVideo ? '原片状态' : '审核状态'}</dt>
                   <dd>
-                    {data.quoteReview && p.status === 'approved'
-                      ? data.quoteReview.status === 'partial'
-                        ? '部分已审核'
-                        : '已审核'
-                      : documentReview && p.status === 'approved'
-                        ? '已确认 ' +
-                          ((data.confirmedParameters?.length ?? 0) +
-                            (data.confirmedImages?.length ?? 0)) +
-                          ' 项'
-                        : statusName(p.status)}
+                    {originalVideo
+                      ? p.status === 'archived'
+                        ? '已撤回'
+                        : '已保存原片'
+                      : data.quoteReview && p.status !== 'archived'
+                        ? { partial: '部分已审核', approved: '已审核', pending: '待审核' }[
+                            data.quoteReview.status
+                          ]
+                        : documentReview && p.status === 'approved'
+                          ? '已确认 ' +
+                            ((data.confirmedParameters?.length ?? 0) +
+                              (data.confirmedImages?.length ?? 0)) +
+                            ' 项'
+                          : statusName(p.status)}
                   </dd>
                 </dl>
-                {doc?.extraction?.mode && (
+                {!originalVideo && doc?.extraction?.mode && (
                   <p>
                     {doc.extraction.model === 'failed' ? '上次尝试' : '最近解析'} ·{' '}
                     {doc.extraction.model} · {modeLabel(doc.extraction.mode)}
@@ -1017,47 +1061,54 @@ export function MaterialDocument({
                         上传新版本
                       </button>
                     )}
-                    {p.status === 'draft' && !documentReview && !quoteRegions?.length && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const reviewer = String(
-                            new FormData(e.currentTarget).get('reviewer') || '',
-                          ).trim();
-                          if (reviewer)
-                            void save(
-                              {
-                                status: 'approved',
-                                approvedBy: reviewer,
-                                ...(parameterReview ? { parameterKeys } : doc ? reviewFields : {}),
-                              },
-                              '已审核通过',
-                            );
-                        }}
-                      >
-                        <input
-                          required
-                          name="reviewer"
-                          aria-label="审核人"
-                          placeholder="审核人姓名"
-                          maxLength={100}
-                        />
-                        <button
-                          disabled={
-                            busy ||
-                            editingChunk ||
-                            (data.documents[0]?.parseMode === 'model_parameters' &&
-                              (!data.documents[0]?.extraction?.sheets ||
-                                !!data.documents[0]?.extraction?.parameters) &&
-                              (!structured || !parameterKeys.length)) ||
-                            incompleteFact ||
-                            (!doc && !p.sourceUrl && !p.attachments.length)
-                          }
+                    {p.status === 'draft' &&
+                      !documentReview &&
+                      !originalVideo &&
+                      !quoteRegions?.length && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const reviewer = String(
+                              new FormData(e.currentTarget).get('reviewer') || '',
+                            ).trim();
+                            if (reviewer)
+                              void save(
+                                {
+                                  status: 'approved',
+                                  approvedBy: reviewer,
+                                  ...(parameterReview
+                                    ? { parameterKeys }
+                                    : doc
+                                      ? reviewFields
+                                      : {}),
+                                },
+                                '已审核通过',
+                              );
+                          }}
                         >
-                          审核通过
-                        </button>
-                      </form>
-                    )}
+                          <input
+                            required
+                            name="reviewer"
+                            aria-label="审核人"
+                            placeholder="审核人姓名"
+                            maxLength={100}
+                          />
+                          <button
+                            disabled={
+                              busy ||
+                              editingChunk ||
+                              (data.documents[0]?.parseMode === 'model_parameters' &&
+                                (!data.documents[0]?.extraction?.sheets ||
+                                  !!data.documents[0]?.extraction?.parameters) &&
+                                (!structured || !parameterKeys.length)) ||
+                              incompleteFact ||
+                              (!doc && !p.sourceUrl && !p.attachments.length)
+                            }
+                          >
+                            审核通过
+                          </button>
+                        </form>
+                      )}
                     {parameterReview && p.status === 'approved' && (
                       <button
                         disabled={busy || !parameterKeys.length}
@@ -1071,7 +1122,9 @@ export function MaterialDocument({
                         修改已采用参数
                       </button>
                     )}
-                    {p.status === 'approved' && <small>审核人 {p.approvedBy}</small>}
+                    {!originalVideo && p.status === 'approved' && (
+                      <small>审核人 {p.approvedBy}</small>
+                    )}
                     <button
                       disabled={busy}
                       type="button"

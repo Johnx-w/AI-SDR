@@ -45,6 +45,7 @@ export function DocumentReview({
   confirmedImages,
   approvedBy,
   onSave,
+  onAttach,
 }: {
   document: StoredDocument;
   original: string;
@@ -56,6 +57,7 @@ export function DocumentReview({
   confirmedParameters: ModelParameter[];
   confirmedImages: ReviewImage[];
   onSave: (change: DocumentItemChange, reviewer: string) => Promise<boolean>;
+  onAttach?: (image: File) => void;
 }) {
   const review = document.extraction?.review;
   const [filter, setFilter] = useState<Filter>(initialKey || historical ? '全部' : '待核对');
@@ -64,6 +66,7 @@ export function DocumentReview({
   const source = useRef<HTMLElement>(null);
   const list = useRef<HTMLElement>(null);
   const [reviewer, setReviewer] = useState(approvedBy);
+  const [mark, setMark] = useState<number[]>();
   const all: Entry[] = [
     ...entries(
       'parameter',
@@ -189,7 +192,9 @@ export function DocumentReview({
                   >
                     {entry.kind === 'parameter'
                       ? entry.value.field + ' · ' + entry.value.value
-                      : '配图'}
+                      : review.format === 'image' && !entry.value.internalOnly
+                        ? '完整原图'
+                        : '配图'}
                     {entry.value.conditions && ' · ' + entry.value.conditions}
                     {entry.kind === 'image' && entry.confirmed && (
                       <small>{entry.value.allowAttachment ? '可外发主图' : '已确认归属'}</small>
@@ -267,7 +272,7 @@ export function DocumentReview({
                 disabled={!editable}
               />
             </label>
-            {current.kind === 'image' && (
+            {current.kind === 'image' && !current.value.internalOnly && (
               <label className="material-review-permission">
                 <input
                   name="allowAttachment"
@@ -341,6 +346,14 @@ export function DocumentReview({
             {document.name} · v{version}
           </a>
         </header>
+        {review.format === 'image' && editable && (
+          <div className="material-review-evidence">
+            <button type="button" onClick={() => setMark(mark ? undefined : [])}>
+              {mark ? '取消区域标注' : '标注原图区域'}
+            </button>
+            {mark && mark.length < 4 && <span>依次点选区域的两个对角</span>}
+          </div>
+        )}
         {evidence.length > 1 && (
           <div className="material-review-evidence" aria-label="此项的原文位置">
             {evidence.map((e, i) => (
@@ -361,8 +374,60 @@ export function DocumentReview({
             position={position}
             pageCount={document.extraction?.pageCount ?? 1}
           />
+        ) : review.format === 'image' ? (
+          <div className="material-review-preview">
+            <OriginalFrame
+              src={original}
+              alt={document.name}
+              box={mark ? (mark.length === 4 ? mark : undefined) : position?.box}
+              onPoint={
+                mark &&
+                ((x, y) => {
+                  setMark(
+                    mark.length !== 2
+                      ? [x, y]
+                      : [
+                          Math.min(mark[0], x),
+                          Math.min(mark[1], y),
+                          Math.max(mark[0], x),
+                          Math.max(mark[1], y),
+                        ],
+                  );
+                })
+              }
+            />
+          </div>
         ) : (
-          <WordReview original={original} blocks={review.blocks} position={position} />
+          <TextAndTableReview original={original} blocks={review.blocks} position={position} />
+        )}
+        {editable && mark && (
+          <ImageRegionReview
+            mark={mark}
+            documentId={document.id}
+            reviewer={reviewer}
+            onSave={async (change, author) => {
+              if (await onSave(change, author)) {
+                setReviewer(author);
+                setMark(undefined);
+                setFilter('已确认');
+              }
+            }}
+          />
+        )}
+        {review.format === 'markdown' && onAttach && editable && (
+          <label>
+            添加随附图片
+            <input
+              aria-label="添加随附图片"
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp,.gif"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) onAttach(file);
+              }}
+            />
+          </label>
         )}
         <button
           type="button"
@@ -373,6 +438,90 @@ export function DocumentReview({
         </button>
       </section>
     </div>
+  );
+}
+
+function ImageRegionReview({
+  mark,
+  documentId,
+  reviewer,
+  onSave,
+}: {
+  mark: number[];
+  documentId: string;
+  reviewer: string;
+  onSave: (change: DocumentItemChange, reviewer: string) => Promise<void>;
+}) {
+  const [kind, setKind] = useState<'parameter' | 'image'>('parameter');
+  return (
+    <form
+      className="material-review-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const value = (key: string) => String(form.get(key) ?? '');
+        void onSave(
+          {
+            documentId,
+            key: '',
+            region: ['left', 'top', 'right', 'bottom'].map((key) => Number(value(key))),
+            regionKind: kind,
+            item: value('item'),
+            field: value('field'),
+            value: value('value'),
+            conditions: value('conditions'),
+          },
+          value('reviewer'),
+        );
+      }}
+    >
+      <label>
+        标注内容
+        <select
+          value={kind}
+          onChange={(e) => setKind(e.target.value === 'image' ? 'image' : 'parameter')}
+        >
+          <option value="parameter">型号参数</option>
+          <option value="image">产品图区域</option>
+        </select>
+      </label>
+      <details>
+        <summary>区域坐标（千分比）</summary>
+        {Object.entries({ left: '左', top: '上', right: '右', bottom: '下' }).map(
+          ([key, label], i) => (
+            <label key={key + mark.join(',')}>
+              {label}
+              <input name={key} type="number" min={0} max={1000} defaultValue={mark[i] ?? ''} />
+            </label>
+          ),
+        )}
+      </details>
+      <label>
+        完整型号
+        <input name="item" maxLength={160} required />
+      </label>
+      {kind === 'parameter' && (
+        <>
+          <label>
+            参数名
+            <input name="field" maxLength={160} required />
+          </label>
+          <label>
+            参数值与单位
+            <input name="value" maxLength={2000} required />
+          </label>
+        </>
+      )}
+      <label>
+        适用条件
+        <input name="conditions" maxLength={500} />
+      </label>
+      <label>
+        审核人
+        <input name="reviewer" maxLength={100} required defaultValue={reviewer} />
+      </label>
+      <button className="kb-primary">确认标注</button>
+    </form>
   );
 }
 
@@ -421,13 +570,42 @@ function PdfReview({
   );
 }
 
-function OriginalFrame({ src, alt, box }: { src: string; alt: string; box?: number[] }) {
+function OriginalFrame({
+  src,
+  alt,
+  box,
+  onPoint,
+}: {
+  src: string;
+  alt: string;
+  box?: number[];
+  onPoint?: (x: number, y: number) => void;
+}) {
   const [state, setState] = useState<'reading' | 'ready' | 'error'>('reading');
   return (
     <div className="material-review-image-frame">
       {state === 'reading' && <p role="status">正在打开原文…</p>}
       {state === 'error' && <p role="alert">预览失败，请打开原件核对。</p>}
-      <img src={src} alt={alt} onLoad={() => setState('ready')} onError={() => setState('error')} />
+      <img
+        src={src}
+        alt={alt}
+        draggable={false}
+        className={onPoint ? 'material-review-marking' : undefined}
+        onLoad={() => setState('ready')}
+        onError={() => setState('error')}
+        onClick={
+          onPoint &&
+          ((event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const coordinate = (value: number, start: number, length: number) =>
+              Math.max(0, Math.min(1000, Math.round((1000 * (value - start)) / length)));
+            onPoint(
+              coordinate(event.clientX, rect.left, rect.width),
+              coordinate(event.clientY, rect.top, rect.height),
+            );
+          })
+        }
+      />
       {state === 'ready' && box && (
         <span
           className="material-review-highlight"
@@ -444,7 +622,7 @@ function OriginalFrame({ src, alt, box }: { src: string; alt: string; box?: numb
   );
 }
 
-function WordReview({
+function TextAndTableReview({
   original,
   blocks,
   position,
@@ -479,7 +657,7 @@ function WordReview({
           box={current(block.ref) ? position?.box : undefined}
         />
       ) : (
-        <p>此插图无法预览，请打开原件核对。</p>
+        <p>{block.issue || '此插图无法预览，请打开原件核对。'}</p>
       )}
       {block.caption && <figcaption>{block.caption}</figcaption>}
     </figure>
@@ -499,12 +677,13 @@ function WordReview({
           return (
             <p
               key={block.ref}
+              className={block.heading ? 'material-review-heading' : undefined}
               data-located={current(block.ref)}
               ref={(node) => {
                 if (current(block.ref)) target.current = node;
               }}
             >
-              {block.text}
+              {block.text || '\u00a0'}
             </p>
           );
         const table = [block, ...following];
