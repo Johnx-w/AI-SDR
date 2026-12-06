@@ -725,8 +725,7 @@ export function supplierQuoteSource(bytes, region, number, sourceRef, role, valu
   const denomination = denominations(original, unitColumn);
   let compatible = original === requested;
   if (role === 'currency')
-    compatible =
-      denomination.currency && denomination.currency === denominations(requested).currency;
+    compatible = denomination.currency && denomination.currency === requested;
   if (role === 'unit')
     compatible = denomination.unit && unitKey(denomination.unit) === unitKey(requested);
   if (role === 'price') {
