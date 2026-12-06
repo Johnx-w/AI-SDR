@@ -457,123 +457,64 @@ def word_catalog(data, cat):
                         )
 
 
-def excel_catalog(data, cat):
+def picture_fits_cell(sheet, anchor):
+    start = getattr(anchor, "_from", None)
+    if not start or sheet.cell(start.row + 1, start.col + 1).coordinate in sheet.merged_cells:
+        return False
+    end = getattr(anchor, "to", None)
+    if end:
+        return (end.row == start.row or end.row == start.row + 1 and end.rowOff == 0) and (
+            end.col == start.col or end.col == start.col + 1 and end.colOff == 0
+        )
+    if not getattr(anchor, "ext", None):
+        return False
+
+    from openpyxl.utils import get_column_letter
+
+    height = sheet.row_dimensions[start.row + 1].height or sheet.sheet_format.defaultRowHeight or 15
+    dimension = sheet.column_dimensions.get(get_column_letter(start.col + 1))
+    width = dimension.width if dimension and dimension.width else sheet.sheet_format.defaultColWidth or 8.43
+    return (
+        start.rowOff + anchor.ext.cy <= (height + 1) * 12700
+        and start.colOff + anchor.ext.cx <= (7 * width + 6) * 9525
+    )
+
+
+def quote_pictures(source):
     from openpyxl import load_workbook
 
-    book = load_workbook(data, data_only=True, keep_links=False)
-    for sheet in book.worksheets:
-        if sheet.sheet_state != "visible":
-            continue
-        if sheet.max_row > 20000 or sheet.max_column > 150:
-            raise ValueError("工作表超出 20000 行或 150 列")
-        loc, assigned = None, {}
-        for n, values in enumerate(sheet.values, 1):
-            if sheet.row_dimensions[n].hidden:
+    pictures, total = [], 0
+    book = load_workbook(io.BytesIO(source), data_only=True, keep_links=False)
+    try:
+        for sheet in book.worksheets:
+            if sheet.sheet_state != "visible":
                 continue
-            found = layout(values)
-            if found:
-                loc, headers = found, [clean(v) for v in values]
-                header_number = n
-            elif ambiguous_header(values):
-                loc = None
-                cat.warnings.append(f"{sheet.title} · 行 {n} 报价列需人工确认。")
-            elif loc and any(v is not None for v in values):
-                model = loc.get("model")
-                if model is not None:
-                    cell = sheet.cell(n, model + 1)
-                    if isinstance(cell.value, int) and re.fullmatch(
-                        r"0{2,20}", cell.number_format
-                    ):
-                        values = list(values)
-                        values[model] = str(cell.value).zfill(len(cell.number_format))
-                record = cat.row(
-                    headers, loc, values, sheet.title, n, f"{sheet.title} · 行 {n}"
-                )
-                if record:
-                    columns = {
-                        h: i for i, h in enumerate(headers) if h in record["fields"]
-                    }
-                    for field, kind in [
-                        ("型号或品名", "model" if "model" in loc else "name"),
-                        ("参考价格", "price"),
-                        ("币种", "currency"),
-                        ("单位", "unit"),
-                    ]:
-                        if kind in loc:
-                            columns[field] = loc[kind]
-                    if "model" not in loc and record["fields"]["型号或品名"] != clean(
-                        values[loc["name"]]
-                    ):
-                        columns.pop("型号或品名", None)
-                    record["columns"] = columns
-                    record["width"] = len(headers)
-                    if "currency" not in loc and record["fields"]["币种"]:
-                        in_value = (
-                            record["fields"]["币种"].casefold()
-                            in clean(values[loc["price"]]).casefold()
-                        )
-                        record["sourceRefs"] = {
-                            "币种": sheet.cell(
-                                n if in_value else header_number, loc["price"] + 1
-                            ).coordinate
-                        }
-                if record and "photo" in loc:
-                    assigned[n - 1, loc["photo"]] = record
-        sheet_photos(sheet, assigned, cat)
-    book.close()
-
-
-def sheet_photos(sheet, assigned, cat):
-    for image in sheet._images:
-        a = image.anchor
-        start = getattr(a, "_from", None)
-        end = getattr(a, "to", None)
-        if not start:
-            continue
-        row = assigned.get((start.row, start.col))
-        height = (
-            sheet.row_dimensions[start.row + 1].height
-            or sheet.sheet_format.defaultRowHeight
-            or 15
-        )
-        fits = (
-            end
-            and (
-                end.row == start.row or end.row == start.row + 1 and end.rowOff == 0
-            )
-            and (
-                end.col == start.col or end.col == start.col + 1 and end.colOff == 0
-            )
-        )
-        if end is None and getattr(a, "ext", None):
-            from openpyxl.utils import get_column_letter
-
-            letter = get_column_letter(start.col + 1)
-            dimension = sheet.column_dimensions.get(letter)
-            width = (
-                dimension.width
-                if dimension and dimension.width
-                else sheet.sheet_format.defaultColWidth or 8.43
-            )
-            fits = (
-                start.rowOff + a.ext.cy <= (height + 1) * 12700
-                and start.colOff + a.ext.cx <= (7 * width + 6) * 9525
-            )
-        if (
-            sheet.cell(start.row + 1, start.col + 1).coordinate
-            in sheet.merged_cells
-        ):
-            fits = False
-        if row and fits:
-            cat.photo(
-                row,
-                f"{sheet.title} · 行 {start.row + 1} 同格嵌图",
-                lambda image=image: picture(image._data()),
-            )
-        elif row:
-            cat.warnings.append(
-                f"{sheet.title} · 行 {start.row + 1} 图片跨行，请核对。"
-            )
+            for image in sheet._images:
+                anchor = image.anchor
+                start = getattr(anchor, "_from", None)
+                if not start:
+                    continue
+                end = getattr(anchor, "to", None)
+                position = sheet.cell(start.row + 1, start.col + 1).coordinate
+                last = sheet.cell(
+                    max(start.row + 1, end.row + bool(end.rowOff)),
+                    max(start.col + 1, end.col + bool(end.colOff)),
+                ).coordinate if end else position
+                locator = f"{sheet.title}!{position}" + (":" + last if last != position else "")
+                try:
+                    data = picture(image._data())
+                except (ValueError, OSError, KeyError):
+                    continue
+                total += len(data)
+                if total > 32 * 1024**2:
+                    raise ValueError("配图总量过大，请分册导入")
+                pictures.append({
+                    "sheet": sheet.title, "row": start.row + 1, "col": start.col + 1,
+                    "source": locator, "fits": picture_fits_cell(sheet, anchor), "data": data,
+                })
+    finally:
+        book.close()
+    return {"pictures": pictures}
 
 
 def markdown_catalog(data, cat):
@@ -642,7 +583,6 @@ def read_catalog(data, kind):
     readers = {
         "pdf": pdf_catalog,
         "docx": word_catalog,
-        "xlsx": excel_catalog,
         "md": markdown_catalog,
     }
     readers[kind](data, cat)

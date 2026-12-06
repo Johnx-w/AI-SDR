@@ -70,6 +70,52 @@ export interface MailReplyAttachment {
   contentType: string;
   size: number;
   contentBase64: string;
+  restricted?: boolean;
+}
+
+export interface MailMaterialEvidence {
+  id: string;
+  kind: 'quote' | 'picture' | 'video' | 'fact';
+  status: 'candidate' | 'used' | 'blocked' | 'stale';
+  used?: boolean;
+  selectable?: boolean;
+  restricted?: boolean;
+  reason?: string;
+  productId?: string;
+  documentId?: string;
+  file?: string;
+  supplier?: string;
+  conflictRefs?: string[];
+  version?: number;
+  sheet?: string;
+  ref?: string;
+  range?: string;
+  assetId?: string;
+  model?: string;
+  configuration?: string;
+  purpose?: 'main' | 'detail' | 'shared';
+  name?: string;
+  fields?: {
+    field: string;
+    value: string;
+    raw: string;
+    sourceRef?: string;
+    originalRef?: string;
+    edited?: boolean;
+  }[];
+  alternatives?: MailMaterialEvidence[];
+}
+
+export interface MailMaterialReview {
+  reason?: string;
+  photoNote?: string;
+  canRegenerate?: boolean;
+  items: MailMaterialEvidence[];
+}
+
+export interface MailMaterialChoice extends MailMaterialEvidence {
+  name: string;
+  size: number;
 }
 
 export interface MailDraftContent {
@@ -79,6 +125,7 @@ export interface MailDraftContent {
   attachments: MailReplyAttachment[];
 }
 export interface MailReplyDraft extends MailDraftContent {
+  materialReview?: MailMaterialReview;
   edited?: boolean;
   provenance?: {
     sources: ReplySource[];
@@ -229,12 +276,52 @@ export const mailConversationsApi = {
       { signal },
     );
   },
-  generateDraft(id: string, sourceId: string, expectedRevision: number) {
+  generateDraft(
+    id: string,
+    sourceId: string,
+    expectedRevision: number,
+    options?: { replace: true; quoteId?: string },
+  ) {
     return outreachApi<{ draft: MailReplyDraft }>(
       `/conversations/${encodeURIComponent(id)}/generate-draft`,
       {
         method: 'POST',
-        body: JSON.stringify({ sourceId, expectedRevision }),
+        body: JSON.stringify({ sourceId, expectedRevision, ...options }),
+      },
+    );
+  },
+  materialAttachments(id: string, sourceId: string, page: number) {
+    return outreachApi<{
+      choices: MailMaterialChoice[];
+      total: number;
+      page: number;
+      pageSize: number;
+    }>(
+      '/conversations/' +
+        encodeURIComponent(id) +
+        '/material-attachments?' +
+        new URLSearchParams({ sourceId, page: String(page) }),
+    );
+  },
+  addMaterialAttachment(
+    id: string,
+    sourceId: string,
+    expectedRevision: number,
+    choice: MailMaterialChoice,
+  ) {
+    return outreachApi<{ draft: MailReplyDraft }>(
+      '/conversations/' + encodeURIComponent(id) + '/material-attachments',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          sourceId,
+          expectedRevision,
+          choiceId: choice.id,
+          ...(choice.kind === 'video' && {
+            productId: choice.productId,
+            documentId: choice.documentId,
+          }),
+        }),
       },
     );
   },

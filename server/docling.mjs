@@ -32,7 +32,11 @@ export function convertDocument(bytes, extension, { quote = false } = {}) {
         const cache = join(tmpdir(), 'shadeflow-docling-' + (process.getuid?.() ?? 'local'));
         const worker = execFile(
           command,
-          [...(packaged ? [] : [source]), extension, ...(quote ? ['quote'] : [])],
+          [
+            ...(packaged ? [] : [source]),
+            extension,
+            ...(quote ? [typeof quote === 'string' ? quote : 'quote'] : []),
+          ],
           {
             windowsHide: true,
             timeout: 150000,

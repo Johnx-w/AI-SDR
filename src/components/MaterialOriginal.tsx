@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { messageOf, type StoredDocument } from '../services/materials';
+import { decodeMaterialText } from '../domain/material-upload.mjs';
 function PdfOriginal({ name, url, page }: { name: string; url: string; page: number }) {
   const [inlineUrl, setInlineUrl] = useState('');
   useEffect(() => {
@@ -44,8 +45,7 @@ function TextOriginal({ url, size }: { url: string; size: number }) {
       .then(async (response) => {
         if (!response.ok) throw new Error('原文读取失败，请下载原件核对。');
         const bytes = await response.arrayBuffer();
-        if (!controller.signal.aborted)
-          setText(new TextDecoder().decode(bytes, { stream: size > limit }));
+        if (!controller.signal.aborted) setText(decodeMaterialText(bytes, size > limit));
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(messageOf(e));
@@ -72,7 +72,8 @@ export function MaterialOriginal({
   page: number;
 }) {
   if (doc.contentType.startsWith('image/')) return <img src={url} alt={doc.name} />;
-  if (doc.contentType.startsWith('video/')) return <video src={url} controls preload="metadata" />;
+  if (doc.contentType.startsWith('video/'))
+    return <video aria-label={doc.name} src={url} controls playsInline preload="metadata" />;
   if (doc.contentType === 'application/pdf')
     return <PdfOriginal name={doc.name} url={url} page={page} />;
   if (doc.contentType.startsWith('text/'))

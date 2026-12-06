@@ -14,7 +14,15 @@ import { parameterMode, mentionsModel } from './model-parameters.mjs';
 import { materialType, types, validateFile, extractText } from './material-formats.mjs';
 import { platformJson, providerBaseUrl } from './acquisition-config.mjs';
 import { parseWorkbook, workbookType } from './product-workbooks.mjs';
+import { convertLegacyWorkbook, legacyWorkbookType } from './legacy-workbooks.mjs';
+import { hasSupplierQuote, readSupplierQuote } from './supplier-workbooks.mjs';
 import { quoteMode, readQuoteCatalog } from './quote-catalog.mjs';
+import { initSupplierQuoteRevisions } from './supplier-quote-revisions.mjs';
+import {
+  initSupplierQuoteReviews,
+  supplierPictureId,
+  supplierPictureSheet,
+} from './supplier-quote-review.mjs';
 
 // The product JSON endpoint accepts Base64; the material library uploads original bytes.
 export const MAX_PRODUCT_DOCUMENT_BYTES = 10 * 1024 * 1024;
@@ -116,15 +124,13 @@ function extracted(data, contentType) {
 }
 
 async function documentExtraction(file, options) {
-  if (file.parseMode === 'asset_only' || options.mode === 'asset_only')
+  if (
+    file.contentType === types.mp4 ||
+    file.parseMode === 'asset_only' ||
+    options.mode === 'asset_only'
+  )
     return {
-      extraction: {
-        facts: [],
-        warnings: [],
-        model: 'manual',
-        mode: 'asset_only',
-        extractedAt: new Date().toISOString(),
-      },
+      extraction: { ...originalOnlyExtraction(), extractedAt: new Date().toISOString() },
     };
   const result = await readDocument(file, options);
   const data = result.extraction;
@@ -148,7 +154,30 @@ async function documentExtraction(file, options) {
   return result;
 }
 async function readDocument(file, options) {
-  if (options.material && options.mode === quoteMode) return readQuoteCatalog(file);
+  if (file.contentType === legacyWorkbookType) {
+    const bytes = await convertLegacyWorkbook(file.bytes, options.env);
+    const converted = {
+      ...file,
+      name: file.name.replace(/\.xls$/iu, '.xlsx'),
+      contentType: workbookType,
+      bytes,
+    };
+    const mode =
+      options.material &&
+      !file.workbookMappings &&
+      options.mode !== parameterMode &&
+      hasSupplierQuote(bytes)
+        ? quoteMode
+        : options.mode;
+    return { ...(await readDocument(converted, { ...options, mode })), convertedWorkbook: bytes };
+  }
+  if (options.material && options.mode === quoteMode)
+    return file.contentType === workbookType
+      ? readSupplierQuote(file.bytes, {
+          suggested: options.suggestedQuoteMappings,
+          known: options.knownQuoteMappings,
+        })
+      : readQuoteCatalog(file);
   if (
     options.material &&
     file.contentType === types.md &&
@@ -187,6 +216,20 @@ async function readDocument(file, options) {
   return { extraction };
 }
 
+const originalOnlyExtraction = () => ({
+  facts: [],
+  warnings: [],
+  model: 'manual',
+  mode: 'asset_only',
+});
+
+function documentView(row) {
+  const file = JSON.parse(row.metadata);
+  if (file.contentType === types.mp4)
+    return { ...file, parseMode: 'asset_only', extraction: originalOnlyExtraction() };
+  return { ...file, extraction: row.extraction ? JSON.parse(row.extraction) : null };
+}
+
 export class ProductDocuments {
   constructor(db) {
     this.db = db;
@@ -199,6 +242,13 @@ export class ProductDocuments {
       content BLOB NOT NULL, extraction TEXT
     ); CREATE INDEX IF NOT EXISTS product_documents_product ON product_documents(product_id);
     CREATE INDEX IF NOT EXISTS product_documents_sha ON product_documents(json_extract(metadata,'$.sha256'));
+    CREATE TABLE IF NOT EXISTS product_review_images(
+      document_id TEXT NOT NULL, id TEXT NOT NULL, sha TEXT NOT NULL, jpeg BLOB NOT NULL,
+      PRIMARY KEY(document_id,id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS material_external_videos(
+      product_id TEXT PRIMARY KEY, document_id TEXT NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS product_parameter_sets(id TEXT PRIMARY KEY, document_id TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS product_quote_figures(document_id TEXT NOT NULL, idx INTEGER NOT NULL, jpeg BLOB NOT NULL, PRIMARY KEY(document_id,idx)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS product_workbook_photos(
@@ -210,7 +260,12 @@ export class ProductDocuments {
       document_id TEXT NOT NULL, sheet TEXT NOT NULL, row_number INTEGER NOT NULL, label TEXT NOT NULL,
       data TEXT NOT NULL, PRIMARY KEY(document_id,sheet,row_number)
     ) WITHOUT ROWID;`);
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS product_converted_workbooks (document_id TEXT PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID',
+    );
     this.photos = new WorkbookPhotos(db);
+    initSupplierQuoteReviews(db);
+    initSupplierQuoteRevisions(db);
   }
   draftPhotos(
     sources,
@@ -226,9 +281,17 @@ export class ProductDocuments {
       question,
     );
   }
-  parameterRecords(id) {
+  sealedRecords(id) {
     const row = this.db.prepare('SELECT data FROM product_parameter_sets WHERE id=?').get(id);
     return row ? JSON.parse(row.data) : [];
+  }
+  parameterRecords(id) {
+    const row = this.db
+      .prepare(
+        "SELECT 1 FROM product_parameter_sets s JOIN product_documents d ON d.id=s.document_id WHERE s.id=? AND json_extract(d.metadata,'$.contentType')=?",
+      )
+      .get(id, types.mp4);
+    return row ? [] : this.sealedRecords(id).filter((p) => p.kind !== 'image');
   }
   matchParameters(id, question) {
     let index = this.parameterIndexes.get(id);
@@ -270,10 +333,7 @@ export class ProductDocuments {
         'SELECT metadata, extraction FROM product_documents WHERE product_id=? ORDER BY rowid',
       )
       .all(productId)
-      .map((row) => ({
-        ...JSON.parse(row.metadata),
-        extraction: row.extraction ? JSON.parse(row.extraction) : null,
-      }));
+      .map(documentView);
   }
   get(productId, id) {
     const row = this.db
@@ -281,10 +341,23 @@ export class ProductDocuments {
       .get(id, productId);
     if (!row) throw fail(404, '产品原文件不存在');
     return {
-      ...JSON.parse(row.metadata),
+      ...documentView(row),
       bytes: Buffer.from(row.content),
-      extraction: row.extraction ? JSON.parse(row.extraction) : null,
     };
+  }
+  workbookBytes(productId, id) {
+    const row = this.db
+      .prepare(
+        'SELECT metadata, c.bytes AS converted, CASE WHEN c.document_id IS NULL THEN d.content END AS original FROM product_documents d LEFT JOIN product_converted_workbooks c ON c.document_id=d.id WHERE d.id=? AND d.product_id=?',
+      )
+      .get(id, productId);
+    if (!row) throw fail(404, '产品原文件不存在');
+    const { contentType } = JSON.parse(row.metadata);
+    if (contentType === legacyWorkbookType && !row.converted)
+      throw fail(422, '无法转换旧版 Excel。请在 Excel 中另存为 .xlsx 后重新上传。');
+    if (![workbookType, legacyWorkbookType].includes(contentType))
+      throw fail(400, '请选择 Excel 原件。');
+    return Buffer.from(row.converted || row.original);
   }
   upload(productId, value) {
     if (!this.db.prepare('SELECT id FROM product_knowledge WHERE id=?').get(productId))
@@ -309,10 +382,16 @@ export class ProductDocuments {
       id,
       productId,
       name: file.name,
-      ...(file.mode ? { parseMode: file.mode } : {}),
+      ...(file.contentType === types.mp4
+        ? { parseMode: 'asset_only' }
+        : file.mode
+          ? { parseMode: file.mode }
+          : {}),
+      ...(file.supplier ? { supplier: file.supplier } : {}),
       ...(file.workbookMappings ? { workbookMappings: file.workbookMappings } : {}),
       contentType: file.contentType,
       ...(file.referencePages ? { referencePages: file.referencePages } : {}),
+      ...(file.markdownImageFor ? { markdownImageFor: file.markdownImageFor } : {}),
       size: file.bytes.length,
       sha256,
       createdAt: new Date().toISOString(),
@@ -334,15 +413,29 @@ export class ProductDocuments {
     }
   }
   prepareReplacement(file, options) {
+    if (file.contentType === types.mp4) return { extraction: originalOnlyExtraction() };
     if (options.mode === 'asset_only') return documentExtraction(file, options);
     return this.runExtraction(file, () => documentExtraction(file, options));
   }
-  saveExtraction(id, { extraction, rows, photos, figures }, replace = false) {
+  saveExtraction(
+    id,
+    { extraction, rows, photos, figures, reviewImages, convertedWorkbook, photoOwners },
+    replace = false,
+    region,
+  ) {
     // Also used inside the transaction that switches the active version.
     this.db.exec('SAVEPOINT material_extraction');
     try {
-      if (replace && rows)
-        this.db.prepare('DELETE FROM product_workbook_rows WHERE document_id=?').run(id);
+      if (convertedWorkbook)
+        this.db
+          .prepare('INSERT OR REPLACE INTO product_converted_workbooks VALUES (?,?)')
+          .run(id, convertedWorkbook);
+      if (replace && rows) {
+        const from = 'DELETE FROM product_workbook_rows WHERE document_id=?';
+        if (region)
+          this.db.prepare(from + " AND json_extract(data,'$[0].quote.regionId')=?").run(id, region);
+        else this.db.prepare(from).run(id);
+      }
       if (photos) {
         const existing = this.db.prepare(
           'SELECT id,active,origin,sha FROM workbook_image_assets WHERE document_id=? AND sheet=? AND item=? AND slot=? ORDER BY rowid DESC LIMIT 1',
@@ -372,9 +465,14 @@ export class ProductDocuments {
         if (replace)
           this.db
             .prepare(
-              "UPDATE workbook_image_assets SET active=0 WHERE document_id=? AND active=1 AND origin LIKE '原件 · %' AND id NOT IN(SELECT value FROM json_each(?))",
+              "UPDATE workbook_image_assets SET active=0 WHERE document_id=? AND active=1 AND origin LIKE '原件 · %' AND id NOT IN(SELECT value FROM json_each(?)) AND (? IS NULL OR json_array(sheet,item) IN(SELECT value FROM json_each(?)))",
             )
-            .run(id, JSON.stringify([...retained]));
+            .run(
+              id,
+              JSON.stringify([...retained]),
+              photoOwners?.length ?? null,
+              JSON.stringify(photoOwners || []),
+            );
       }
       if (rows) {
         const insert = this.db.prepare(
@@ -382,10 +480,32 @@ export class ProductDocuments {
         );
         for (const row of rows) insert.run(id, ...row);
       }
+      if (reviewImages?.length) {
+        const insert = this.db.prepare(
+          'INSERT OR IGNORE INTO product_review_images VALUES(?,?,?,?)',
+        );
+        for (const picture of reviewImages) insert.run(id, picture.key, picture.sha, picture.jpeg);
+      }
       if (figures) {
         this.db.prepare('DELETE FROM product_quote_figures WHERE document_id=?').run(id);
         const insert = this.db.prepare('INSERT INTO product_quote_figures VALUES(?,?,?)');
-        figures.forEach((f, i) => insert.run(id, i, f.jpeg));
+        const saveImage = this.db.prepare(
+          'INSERT OR IGNORE INTO workbook_image_assets(id,document_id,sheet,item,slot,origin,sha,jpeg) VALUES(?,?,?,?,?,?,?,?)',
+        );
+        figures.forEach((f, i) => {
+          if (extraction.quoteRegions && f.sha)
+            saveImage.run(
+              supplierPictureId(id, f.reviewKey),
+              id,
+              supplierPictureSheet,
+              f.reviewKey,
+              '原表图片',
+              f.source,
+              f.sha,
+              f.jpeg,
+            );
+          else insert.run(id, i, f.jpeg);
+        });
       }
       this.db
         .prepare(
@@ -415,10 +535,20 @@ export class ProductDocuments {
   async extract(
     productId,
     id,
-    { env, fetchImpl = fetch, material = false, onPage, mode, reparse = false },
+    {
+      env,
+      fetchImpl = fetch,
+      material = false,
+      onPage,
+      mode,
+      reparse = false,
+      suggestedQuoteMappings,
+    },
   ) {
     const file = this.get(productId, id);
-    if (file.referencePages) throw fail(400, '这是用于核对的来源 PDF，可独立导入以提取参数');
+    if (file.contentType === types.mp4) throw fail(400, 'MP4 仅保存原件，无需解析。');
+    if (file.referencePages || file.markdownImageFor)
+      throw fail(400, '这是关联的来源原件，可独立导入以提取参数');
     if (file.parseMode === 'asset_only') {
       if (reparse || (mode && mode !== 'asset_only'))
         throw fail(400, '请按需要的解析方式另行导入原件');
@@ -437,7 +567,7 @@ export class ProductDocuments {
     const paged =
       material &&
       (structured ||
-        [workbookType, types.md, types.txt].includes(file.contentType) ||
+        [workbookType, legacyWorkbookType, types.md, types.txt].includes(file.contentType) ||
         isPagedMaterial(file.contentType) ||
         file.parseMode === 'rich_layout_recognition');
     const chosen = structured
@@ -450,7 +580,9 @@ export class ProductDocuments {
       throw fail(409, '该原件正在使用另一种方式解析，请稍后重试。');
     const visual = file.contentType === types.pdf || file.contentType.startsWith('image/');
     if (
-      (!reparse || (chosen === quoteMode && file.extraction?.sheets)) &&
+      (!reparse ||
+        file.extraction?.quoteRegions ||
+        (chosen === quoteMode && file.extraction?.sheets)) &&
       file.extraction &&
       file.extraction.model !== 'failed' &&
       !(
@@ -466,12 +598,20 @@ export class ProductDocuments {
       if (paged) this.runningModes.set(id, chosen);
       try {
         if (material || !visual) {
+          const related =
+            file.contentType === types.md &&
+            this.list(productId).filter((d) => d.markdownImageFor === id);
           const result = await documentExtraction(file, {
             material,
             env,
             fetchImpl,
             onPage,
             mode: chosen,
+            relatedImage: (name) => {
+              const picture = related && related.find((entry) => entry.name === name);
+              return picture ? this.get(productId, picture.id) : undefined;
+            },
+            suggestedQuoteMappings,
           });
           if (reparse) {
             const row = this.db

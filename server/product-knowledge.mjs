@@ -33,6 +33,8 @@ const factKeys = [
   'keywords',
   'sourceFacts',
   'parameterSet',
+  'quoteReviewSet',
+  'quoteRevisionSet',
 ];
 const allowedKeys = new Set([
   ...factKeys,
@@ -189,6 +191,14 @@ function normalize(value) {
       sheet: text(edit.sheet, '工作表', 100, true),
       ref: edit.ref,
       value: text(edit.value, '校对值', 4000),
+      ...(edit.kind && {
+        kind: ['adjustment', 'correction'].includes(edit.kind) ? edit.kind : undefined,
+        raw: text(edit.raw, '原表值', 4000),
+        candidate: text(edit.candidate, '识别候选', 4000),
+        sourceRef: text(edit.sourceRef, '原文单元格', 30),
+        sourceText: text(edit.sourceText, '校对原文', 4000),
+        changedAt: text(edit.changedAt, '校对时间', 40),
+      }),
     };
   });
   if (value.materialOnly !== undefined && value.materialOnly !== true)
@@ -231,6 +241,12 @@ function normalize(value) {
     ...(keywords.length ? { keywords } : {}),
     ...(value.parameterSet
       ? { parameterSet: text(value.parameterSet, '参数审核记录', 64, true) }
+      : {}),
+    ...(value.quoteReviewSet
+      ? { quoteReviewSet: text(value.quoteReviewSet, '报价审核记录', 64, true) }
+      : {}),
+    ...(value.quoteRevisionSet
+      ? { quoteRevisionSet: text(value.quoteRevisionSet, '报价换版对照', 64, true) }
       : {}),
     ...(checked.length ? { sourceFacts: checked } : {}),
     ...(documentIds.length ? { documentIds } : {}),
@@ -277,7 +293,11 @@ export class ProductKnowledge {
       .prepare(
         `SELECT p.data FROM json_each(?) selection JOIN product_knowledge p ON p.id=selection.value
       WHERE json_extract(p.data,'$.status')='approved' AND COALESCE(json_extract(p.data,'$.effectiveDate'),'')<=?
-      AND json_array_length(json_extract(p.data,'$.documentIds'))>0 ORDER BY selection.key`,
+      AND json_array_length(json_extract(p.data,'$.documentIds'))>0
+      AND NOT EXISTS (
+        SELECT 1 FROM product_documents d WHERE d.id=json_extract(p.data,'$.documentIds[0]')
+          AND json_extract(d.metadata,'$.contentType')='video/mp4'
+      ) ORDER BY selection.key`,
       )
       .all(JSON.stringify(ids), day)
       .map(storedProduct);
@@ -299,7 +319,10 @@ export class ProductKnowledge {
               (!product.effectiveDate || product.effectiveDate <= today))),
       );
   }
-  save(value, { expectedVersion, idempotencyKey, initialUpload = false } = {}) {
+  save(
+    value,
+    { expectedVersion, idempotencyKey, initialUpload = false, reviewedDocumentItems = false } = {},
+  ) {
     const normalized = normalize(value);
     if (
       idempotencyKey !== undefined &&
@@ -348,6 +371,22 @@ export class ProductKnowledge {
         if (!set || !normalized.documentIds?.includes(set.document_id))
           throw fail(400, '参数确认记录不属于关联的原件');
       }
+      if (normalized.quoteReviewSet) {
+        const set = this.db
+          .prepare('SELECT document_id FROM supplier_quote_review_sets WHERE id=?')
+          .get(normalized.quoteReviewSet);
+        if (!set || !normalized.documentIds?.includes(set.document_id))
+          throw fail(400, '报价审核记录不属于关联原件');
+      }
+      if (
+        normalized.quoteRevisionSet &&
+        !this.db
+          .prepare(
+            'SELECT 1 FROM supplier_quote_revision_sets WHERE id=? AND product_id=? AND document_id=?',
+          )
+          .get(normalized.quoteRevisionSet, prior?.id, normalized.documentIds?.[0])
+      )
+        throw fail(400, '报价换版对照不属于当前原件');
       for (const edit of normalized.cellEdits || []) {
         const row = this.db
           .prepare(
@@ -361,7 +400,10 @@ export class ProductKnowledge {
         prior &&
         factKeys.some((key) => JSON.stringify(prior[key]) !== JSON.stringify(normalized[key]));
       const needsReview =
-        prior?.status === 'approved' && changedFacts && normalized.status !== 'archived';
+        prior?.status === 'approved' &&
+        changedFacts &&
+        normalized.status !== 'archived' &&
+        !reviewedDocumentItems;
       if (needsReview) normalized.status = 'draft';
       if (
         normalized.status === 'approved' &&

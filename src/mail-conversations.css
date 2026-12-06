@@ -1414,3 +1414,53 @@
   border-radius: 4px;
   font-size: 12px;
 }
+
+.mail-material-evidence {
+  border-block-start: 1px solid var(--line, #e3e7eb);
+  overflow-wrap: anywhere;
+  padding-block: 0.65rem;
+}
+.mail-material-evidence ul,
+.reply-attachment-dialog ul {
+  list-style: none;
+  margin: 0.4rem 0;
+  padding: 0;
+}
+.mail-material-evidence-actions,
+.reply-attachment-dialog header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.8rem;
+}
+.reply-attachment-dialog {
+  border: 1px solid var(--line, #e3e7eb);
+  border-radius: 0.75rem;
+  color: inherit;
+  max-height: min(80dvh, 36rem);
+  max-width: calc(100vw - 2rem);
+  padding: 1rem;
+  width: 30rem;
+}
+.reply-attachment-dialog::backdrop {
+  background: rgb(15 23 42 / 36%);
+}
+.reply-attachment-dialog header,
+.reply-attachment-dialog li {
+  justify-content: space-between;
+}
+.reply-attachment-dialog h3 {
+  font-size: inherit;
+  margin-block: 1rem 0.4rem;
+}
+.reply-attachment-dialog li {
+  align-items: center;
+  border-block-start: 1px solid var(--line, #e3e7eb);
+  display: flex;
+  gap: 0.6rem;
+  overflow-wrap: anywhere;
+  padding-block: 0.55rem;
+}
+.reply-attachment-dialog li small {
+  display: block;
+}

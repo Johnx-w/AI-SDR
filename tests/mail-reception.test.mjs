@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { generateMailDraft } from '../server/mail-assisted-draft.mjs';
 import { mailDraftModel } from '../server/mail-draft-model.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
+import { mapQuoteRegion } from '../server/quote-mapping.mjs';
 import { MaterialLibrary } from '../server/materials.mjs';
 import { ProductKnowledge } from '../server/product-knowledge.mjs';
 import { answerMailQuestion, replyAttachmentFilter } from '../server/mail-knowledge.mjs';
@@ -25,7 +26,7 @@ test('回信附件区分格式限制和正文里提到的文件', () => {
 
 test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮箱待审草稿', async (t) => {
   const k = new ProductKnowledge(),
-    h = harness(t, 'manual');
+    h = harness(t, 'auto');
   t.after(() => k.close());
   const box = h.s.mailboxes.get('own');
   box.website = 'https://honeybadgerblinds.com';
@@ -38,51 +39,316 @@ test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮�
     bytes: readFileSync(new URL('./fixtures/quote-table.xlsx', import.meta.url)),
   });
   assert.equal(warning, '');
-  const edit = lib.edit(id, {
-    version: lib.get(id).version,
-    cellEdits: [{ documentId, sheet: 'Supplier', ref: 'E3', value: '3.125' }],
+  const [region] = lib.detail(id).documents[0].extraction.quoteRegions;
+  const request = { version: lib.get(id).version, region: region.id, mapping: region.mapping };
+  const { token } = await mapQuoteRegion(lib, id, documentId, request);
+  await mapQuoteRegion(lib, id, documentId, { ...request, token });
+  const change = (fields) =>
+    lib.edit(id, {
+      version: lib.get(id).version,
+      quoteReview: { documentId, reviewer: 'QA', ...fields },
+    });
+  const key = '["Supplier",3]';
+  change({ action: 'edit', key, ref: 'E3', kind: 'adjustment', value: '3.125' });
+  change({ action: 'approve', keys: [key] });
+  const [figure] = lib.detail(id).documents[0].extraction.figures;
+  change({
+    action: 'picture',
+    key: figure.reviewKey,
+    purpose: 'main',
+    keys: [key],
+    allowAttachment: true,
   });
-  lib.edit(id, { version: edit.version, status: 'approved', approvedBy: 'QA' });
-  box.knowledgeProductIds = [id];
+  const spec = await lib.upload({
+    name: 'qf-width.docx',
+    mode: 'model_parameters',
+    key: 'independent-width',
+    bytes: readFileSync(new URL('./fixtures/document-review-catalog.docx', import.meta.url)),
+    fetchImpl: () => {
+      throw Error('offline');
+    },
+  });
+  const [width] = lib.detail(spec.id).documents[0].extraction.parameters;
+  lib.edit(spec.id, {
+    version: lib.get(spec.id).version,
+    approvedBy: 'QA',
+    documentItem: { documentId: spec.documentId, key: width.key, item: 'QF-019' },
+  });
+  box.knowledgeProductIds = [id, spec.id];
   h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
-  h.s.draftPhotos = (sources, q) => k.documents.draftPhotos(sources, q);
+  h.s.materialKnowledge = () => k;
   h.incoming({
     subject: 'Supplier quotation',
-    bodyText: 'What is the price of QF-019? Please include a photo.',
+    bodyText:
+      'What is the price of QF-019? Our target was USD 0.13 per PC. How wide is QF-019? Please include a photo.',
   });
   await h.sync();
   const thread = h.thread().id,
     sourceId = h.s.conversations.detail(thread).messages[0].id;
-  await generateMailDraft(
+  const model = {
+    name: 'local-test',
+    generate: async () =>
+      JSON.stringify({
+        coverage: 'answered',
+        body: 'The reference price for QF-019 is USD 0.13 per PC.',
+        sourceIndexes: [],
+      }),
+  };
+  await h.s.reception.tick();
+  const backgroundDraft = h.s.replies.publicDraft(thread);
+  assert.match(backgroundDraft.bodyText, /USD 3\.125 per PC/u);
+  assert.match(backgroundDraft.bodyText, /37 mm/u);
+  assert.equal(backgroundDraft.provenance.automatic, false);
+  assert.deepEqual(h.sends, []);
+  const { draft } = await generateMailDraft(
     h.s,
     thread,
-    { sourceId, expectedRevision: 0 },
-    {
-      name: 'local-test',
-      generate: async (messages) => {
-        const { evidence } = JSON.parse(messages[1].content);
-        const indexes = ['QF-019', '3.125', 'USD', 'PC'].map((value) =>
-          evidence.findIndex((s) => s.value === value),
-        );
-        assert.ok(indexes.every((i) => i >= 0));
-        return JSON.stringify({
-          coverage: 'answered',
-          body: 'The reference price for QF-019 is USD 3.125 per PC.',
-          sourceIndexes: indexes,
-        });
-      },
-    },
+    { sourceId, expectedRevision: backgroundDraft.revision, replace: true },
+    model,
   );
-  const draft = h.s.replies.draft(thread);
   assert.equal(draft.provenance.automatic, false);
+  assert.equal(draft.provenance.reason, '标准报价已按本邮箱资料核实');
   assert.match(draft.bodyText, /USD 3\.125 per PC/);
-  assert.equal(draft.provenance.sources.find((s) => s.field === '参考价格').original, '2.750');
+  assert.doesNotMatch(draft.bodyText, /0\.13/);
+  assert.match(draft.bodyText, /37 mm/u);
+  assert.equal(draft.provenance.sources[0].documentId, spec.documentId);
+  assert.equal(
+    draft.materialReview.items[0].fields.find((s) => s.field === '参考价格').raw,
+    '2.750',
+  );
   assert.deepEqual(
     draft.attachments.map((a) => a.name),
     ['QF-019.jpg'],
   );
+  box.knowledgeProductIds = [];
+  const stale = h.s.replies.publicDraft(thread);
+  assert.equal(stale.bodyText, draft.bodyText);
+  assert.equal(stale.materialReview.items[0].status, 'stale');
+  assert.equal(stale.materialReview.items[0].file, undefined);
+  assert.throws(() => h.approve(draft), { status: 409 });
+  box.knowledgeProductIds = [spec.id];
+  const { draft: held } = await generateMailDraft(
+    h.s,
+    thread,
+    { sourceId, expectedRevision: draft.revision, replace: true },
+    model,
+  );
+  assert.match(held.bodyText, /37 mm/u);
+  assert.doesNotMatch(held.bodyText, /3\.125|0\.13/u);
+  assert.deepEqual(held.attachments, []);
   assert.equal(h.sends.length, 0);
 });
+test('同一原线程重开时核对已审核 Word 参数，换值和取消勾选均阻止发送', async (t) => {
+  const k = new ProductKnowledge();
+  const h = harness(t, 'manual');
+  t.after(() => k.close());
+  const box = h.s.mailboxes.get('own');
+  const lib = new MaterialLibrary(k, [box]);
+  const { id, documentId } = await lib.upload({
+    name: 'case-reference-only.docx',
+    mode: 'model_parameters',
+    key: 'approved-draft-source',
+    fetchImpl: () => {
+      throw Error('offline');
+    },
+    bytes: readFileSync(new URL('./fixtures/document-review-catalog.docx', import.meta.url)),
+  });
+  const [record] = lib.detail(id).documents[0].extraction.parameters;
+  const confirm = (change = {}) =>
+    lib.edit(id, {
+      version: lib.get(id).version,
+      approvedBy: 'QA',
+      documentItem: { documentId, key: record.key, ...change },
+    });
+  confirm();
+  h.s.materialKnowledge = () => k;
+  h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
+  h.incoming({ subject: 'Track width', bodyText: 'How wide is WD-47?' });
+  await h.sync();
+  const thread = h.thread().id;
+  const sourceId = h.s.conversations.detail(thread).messages[0].id;
+  const model = {
+    name: 'local-test',
+    generate: async (messages) =>
+      JSON.stringify(
+        JSON.parse(messages.at(-1).content).evidence?.length
+          ? { coverage: 'answered', body: 'WD-47 is 37 mm wide.', sourceIndexes: [0] }
+          : { coverage: 'unanswered', sourceIndexes: [] },
+      ),
+  };
+  const input = { sourceId, expectedRevision: 0 };
+  const boxB = { ...box, id: 'secondary', email: 'secondary@seller.test', knowledgeProductIds: [] };
+  h.s.mailboxes.list = () => [box, boxB];
+  h.s.conversations.putMessage(boxB, {
+    direction: 'inbound',
+    source: 'imap',
+    classification: 'normal',
+    from: 'another@dealer.test',
+    to: boxB.email,
+    toAddresses: [boxB.email],
+    subject: 'Track width',
+    bodyText: 'How wide is WD-47?',
+    messageId: '<secondary@dealer.test>',
+    occurredAt: new Date(h.now).toISOString(),
+  });
+  const [other] = h.s.conversations.listCached({ mailboxId: boxB.id }).items;
+  const [otherSource] = h.s.conversations.detail(other.id).messages;
+  const { draft: noSelection } = await generateMailDraft(
+    h.s,
+    other.id,
+    { sourceId: otherSource.id, expectedRevision: 0 },
+    model,
+  );
+  assert.doesNotMatch(JSON.stringify(noSelection), /case-reference-only|37 mm/u);
+  box.knowledgeProductIds = [id];
+  const { draft } = await generateMailDraft(h.s, thread, input, model);
+  assert.match(draft.bodyText, /37 mm/u);
+  assert.equal(draft.provenance.sources[0].documentId, documentId);
+  assert.equal(draft.provenance.sources[0].ref, record.ref);
+  function assertRestricted() {
+    const opened = h.s.replies.detailExtras(thread).draft;
+    assert.equal(opened.bodyText, draft.bodyText);
+    assert.deepEqual(opened.attachments, draft.attachments);
+    assert.deepEqual(opened.provenance.sources, []);
+    assert.ok(
+      opened.materialReview.items.some(
+        (item) => item.kind === 'fact' && item.used && item.restricted && item.status === 'stale',
+      ),
+    );
+    const evidence = JSON.stringify([opened.provenance, opened.materialReview]);
+    assert.doesNotMatch(evidence, /case-reference-only|37 mm|Word 正文/u);
+    assert.ok(!evidence.includes(documentId));
+    assert.throws(() => h.approve(draft), { status: 409 });
+  }
+  box.knowledgeProductIds = [];
+  assertRestricted();
+  box.knowledgeProductIds = [id];
+  assert.equal(h.s.replies.detailExtras(thread).draft.provenance.sources[0].value, '37 mm');
+  confirm({ value: '38 mm' });
+  assertRestricted();
+  confirm({ remove: true });
+  assertRestricted();
+  assert.deepEqual(h.sends, []);
+});
+
+test('原线程选择 MP4 原件后重开读回附件，校验草稿修订、外发许可和总大小', async (t) => {
+  const k = new ProductKnowledge(),
+    h = harness(t, 'manual');
+  const box = h.s.mailboxes.get('own');
+  t.after(() => k.close());
+  h.s.materialKnowledge = () => k;
+  const lib = new MaterialLibrary(k, [box]);
+  const upload = async (name, size, withPermission) => {
+    const bytes = Buffer.alloc(size, 17);
+    Buffer.from('000000186674797069736f6d0000000069736f6d6d703432000000096d6f6f7600', 'hex').copy(
+      bytes,
+    );
+    bytes.writeUInt32BE(size - 33, 33);
+    bytes.write('mdat', 37, 'ascii');
+    const material = await lib.upload({ name, key: 'original-' + name.replace('.', '-'), bytes });
+    if (withPermission)
+      lib.edit(material.id, { version: lib.get(material.id).version, allowExternalOriginal: true });
+    return { ...material, bytes };
+  };
+  const demo = await upload('demo.mp4', 128, true);
+  await upload('too-big.mp4', 10 * 1024 * 1024 + 1, true);
+  await upload('internal.mp4', 192, false);
+  h.incoming({ bodyText: 'Could you send the walkthrough video?' });
+  await h.sync();
+  const id = h.thread().id;
+  const sourceId = h.s.conversations.detail(id).messages[0].id;
+  const {
+    choices: [choice, ...others],
+  } = h.s.replies.materialOptions(id, sourceId);
+  assert.deepEqual(others, []);
+  assert.equal(choice.name, 'demo.mp4');
+  const original = h.s.replies.saveDraft(
+    id,
+    {
+      replyToMessageId: sourceId,
+      expectedRevision: 0,
+      bodyText: 'Thanks for your message.',
+    },
+    { generator: 'model', workflow: 'reception', automatic: true },
+  );
+  const input = {
+    sourceId,
+    expectedRevision: original.revision,
+    choiceId: choice.id,
+    productId: choice.productId,
+    documentId: choice.documentId,
+  };
+  const saved = h.s.replies.addMaterial(id, input);
+  assert.equal(saved.edited, true);
+  assert.throws(
+    () =>
+      h.s.replies.reply(
+        id,
+        {
+          replyToMessageId: sourceId,
+          draftRevision: saved.revision,
+          idempotencyKey: 'background-attempt',
+        },
+        'automatic',
+      ),
+    { status: 409, message: '手动选择的素材附件需人工审核发送' },
+  );
+  assert.throws(() => h.s.replies.addMaterial(id, input), { status: 409 });
+  assert.equal(saved.replyToMessageId, sourceId);
+  assert.deepEqual(Buffer.from(saved.attachments[0].contentBase64, 'base64'), demo.bytes);
+  assert.throws(
+    () =>
+      h.s.replies.saveDraft(id, {
+        ...saved,
+        attachments: [{ ...saved.attachments[0], name: 'spoofed.mp4' }],
+      }),
+    { status: 409 },
+  );
+  lib.edit(demo.id, { version: lib.get(demo.id).version, allowExternalOriginal: false });
+  const reopened = h.s.replies.publicDraft(id);
+  assert.equal(reopened.materialReview.items[0].status, 'stale');
+  assert.equal(reopened.materialReview.items[0].file, undefined);
+  assert.equal(reopened.attachments[0].contentBase64, '');
+  assert.deepEqual(
+    Buffer.from(h.s.replies.draft(id).attachments[0].contentBase64, 'base64'),
+    demo.bytes,
+  );
+  const savedAgain = h.s.replies.saveDraft(id, {
+    ...reopened,
+    bodyText: 'Thanks for your message.',
+  });
+  assert.throws(() => h.approve(savedAgain), { status: 409 });
+  for (let i = 0; i < 21; i++) await upload('paging-' + i + '.mp4', 132 + i, true);
+  const first = h.s.replies.materialOptions(id, sourceId);
+  const last = h.s.replies.materialOptions(id, sourceId, { page: '2' });
+  assert.equal(first.total, 21);
+  assert.equal(last.total, 21);
+  assert.equal(first.choices.length, 20);
+  assert.equal(last.choices.length, 1);
+  const [onSecondPage] = last.choices;
+  assert.ok(!first.choices.some((choice) => choice.id === onSecondPage.id));
+  assert.equal(h.s.replies.materialOptions(id, sourceId, { q: onSecondPage.name }).total, 1);
+  assert.throws(
+    () =>
+      h.s.replies.addMaterial(id, {
+        ...input,
+        expectedRevision: savedAgain.revision,
+        choiceId: onSecondPage.id,
+      }),
+    { status: 409 },
+  );
+  const selectedFromSecondPage = h.s.replies.addMaterial(id, {
+    ...input,
+    expectedRevision: savedAgain.revision,
+    choiceId: onSecondPage.id,
+    productId: onSecondPage.productId,
+    documentId: onSecondPage.documentId,
+  });
+  assert.equal(selectedFromSecondPage.attachments.at(-1).name, onSecondPage.name);
+  assert.equal(h.s.replies.materialOptions(id, sourceId).total, 20);
+  assert.deepEqual(h.sends, []);
+});
+
 function harness(t, mode = 'auto') {
   const dir = mkdtempSync(join(tmpdir(), 'sdr-reception-')),
     path = join(dir, 'mail.sqlite');
@@ -872,6 +1138,7 @@ test('上传并审核的正文能回答保养问题，缺项转上级并保留�
     const h = harness(t, 'review');
     const box = h.s.mailboxes.get('own');
     Object.assign(box, { website, knowledgeProductIds: [id] });
+    h.s.materialKnowledge = () => k;
     h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
     h.model = live
       ? mailDraftModel(process.env, fetch)
@@ -931,6 +1198,7 @@ test('大资料的跨语言问题能找到候选窗口之外的已审核段落',
     .documents[0].extraction.facts.map(({ text, location }) => ({ documentId, text, location }));
   lib.edit(id, { version: 1, status: 'approved', approvedBy: 'QA', sourceFacts: facts });
   box.knowledgeProductIds = [id];
+  h.s.materialKnowledge = () => k;
   h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
   h.incoming({ subject: 'Care', bodyText: 'What should I use to wipe down the slats?' });
   await h.sync();
@@ -961,6 +1229,12 @@ test('大资料的跨语言问题能找到候选窗口之外的已审核段落',
     draft.provenance.sources.map((s) => s.ref),
     ['第 200 段'],
   );
+  box.knowledgeProductIds = [];
+  const reopened = h.s.replies.publicDraft(thread);
+  assert.equal(reopened.bodyText, draft.bodyText);
+  assert.deepEqual(reopened.provenance.sources, []);
+  assert.equal(reopened.materialReview.items[0].status, 'stale');
+  assert.throws(() => h.approve(draft), { status: 409 });
   assert.equal(h.sends.length, 0);
 });
 
@@ -1019,10 +1293,10 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
     id: 'faq_' + 'a'.repeat(32),
     version: 0,
     question: '如何获取产品目录？',
-    answer: '可提供产品目录和安装演示。',
+    answer: '可提供产品目录。',
     category: '选型',
     keywords: ['catalogue'],
-    attachments: files,
+    attachments: [pdf],
   };
   const care = {
     id: 'faq_' + 'b'.repeat(32),
@@ -1041,7 +1315,7 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
     answerMailQuestion(k, settings, '安装培训').sources.some(
       (s) => s.documentId === video.documentId,
     ),
-    true,
+    false,
   );
   assert.deepEqual(answerMailQuestion(k, settings, 'How many holidays?').sources, []);
   const cases = [
@@ -1054,10 +1328,8 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
     },
     {
       question: 'Could you send the installation walkthrough video, no PDF?',
-      target: lib.get(video.productId).name,
-      file: video,
-      body: 'The installation video is attached.',
-      explicitFormat: true,
+      body: '',
+      noAutomaticOriginal: true,
     },
     { question: 'What do you recommend for cleaning?', target: care.question, body: care.answer },
     { question: 'How many holidays?', body: '' },
@@ -1106,6 +1378,7 @@ test('邮箱按问题、品类与关键词起草，审核发送选中的原件�
               const i = c.target ? evidence.findIndex((s) => s.item === c.target) : -1;
               if (c.target) assert.ok(i >= 0, 'missing ' + c.target);
               if (c.target === faq.question) assert.match(evidence[i].field, /选型.*catalogue/);
+              if (c.noAutomaticOriginal) assert.ok(evidence.every((s) => !s.originals?.length));
               if (c.explicitFormat)
                 assert.deepEqual(
                   [...new Set(evidence.flatMap((s) => (s.originals || []).map((a) => a.name)))],

@@ -1,7 +1,11 @@
+import { reviewedImageSheet } from './document-review.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { mentionsModel } from './model-parameters.mjs';
 import { otherSitesInText, siteAllowsProduct } from '../src/domain/mail-site.mjs';
+import { quoteMatchesModel, supplierPictureSheet } from './supplier-quote-review.mjs';
+
+import { effectiveSupplierQuote } from './supplier-quote-revisions.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const conflict = () => fail(409, '图片、型号或资料版本已变化，请刷新后重新核对');
@@ -82,6 +86,22 @@ export class WorkbookPhotos {
       const p = this.db.prepare('SELECT data FROM product_knowledge WHERE id=?').get(product);
       const current = JSON.parse(p.data);
       if (current.status === 'archived' || current.documentIds?.[0] !== doc) throw conflict();
+      if (
+        this.db
+          .prepare(
+            "SELECT json_type(extraction,'$.quoteRegions') present FROM product_documents WHERE id=?",
+          )
+          .get(doc)?.present
+      )
+        throw fail(400, '请按原表型号和配置审核供应商配图');
+      if (
+        this.db
+          .prepare(
+            "SELECT json_type(extraction,'$.review') present FROM product_documents WHERE id=?",
+          )
+          .get(doc)?.present
+      )
+        throw fail(400, '请在解析详情中审核文档配图');
     }
   }
   forItem(product, doc, sheet, item, row) {
@@ -125,11 +145,18 @@ export class WorkbookPhotos {
     const page = Math.min(Math.max(1, Math.ceil(total / 20)), Math.max(1, parseInt(q.page) || 1));
     const rows = this.db
       .prepare(
-        'SELECT sheet,label AS item,count(*) AS occurrences' +
-          grouped +
-          ' ORDER BY r.sheet,min(r.row_number) LIMIT 20 OFFSET ?',
+        `WITH page_rows AS MATERIALIZED (
+          SELECT r.sheet,r.label AS item,count(*) AS occurrences,min(r.row_number) AS firstRow
+          ${grouped} ORDER BY r.sheet,firstRow LIMIT 20 OFFSET ?
+        )
+        SELECT p.sheet,p.item,p.occurrences,
+          (SELECT json_extract(value,'$.value') FROM json_each(r.data)
+           WHERE json_extract(value,'$.field') IN ('配置','款式','Variant','Configuration') LIMIT 1) AS variant
+        FROM page_rows p JOIN product_workbook_rows r
+          ON r.document_id=? AND r.sheet=p.sheet AND r.row_number=p.firstRow
+        ORDER BY p.sheet,p.firstRow`,
       )
-      .all(...args, (page - 1) * 20);
+      .all(...args, (page - 1) * 20, doc);
     const photos = this.db
       .prepare(
         'SELECT ' +
@@ -155,7 +182,17 @@ export class WorkbookPhotos {
     return Buffer.from(row.jpeg);
   }
   async change(product, doc, input) {
-    const { sheet, item, slot, expectedId, remove, contentBase64 } = input;
+    const { sheet, item, slot, expectedId, remove, contentBase64, figure } = input;
+    if (
+      figure != null &&
+      (slot !== '共用图' ||
+        remove === true ||
+        !Number.isSafeInteger(figure.index) ||
+        figure.index < 0 ||
+        typeof figure.key !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(figure.key))
+    )
+      throw fail(400, '请选择原表中的待核对图片');
     if (
       ![sheet, item, slot].every(
         (v) => typeof v === 'string' && v.trim() === v && v.length > 0 && v.length <= 255,
@@ -167,7 +204,7 @@ export class WorkbookPhotos {
       throw fail(400, '请指定工作表、型号、图片用途及当前版本');
     this.owned(product, doc, true);
     let bytes;
-    if (remove !== true) {
+    if (remove !== true && !figure) {
       if (typeof contentBase64 !== 'string' || contentBase64.length > 8 * 1024 * 1024)
         throw fail(413, '请选择 6 MB 以内的图片');
       try {
@@ -193,6 +230,22 @@ export class WorkbookPhotos {
     return transaction(this.db, () => {
       this.owned(product, doc, true);
       if (this.count(doc, sheet, item) !== 1) throw conflict();
+      let origin = '人工上传';
+      if (figure) {
+        const source = this.db
+          .prepare(
+            `SELECT f.jpeg, json_extract(meta.value,'$.source') AS source
+            FROM product_quote_figures f
+            JOIN product_documents d ON d.id=f.document_id
+            JOIN json_each(d.extraction,'$.figures') meta
+              ON json_extract(meta.value,'$.index')=f.idx
+            WHERE f.document_id=? AND f.idx=? AND json_extract(meta.value,'$.reviewKey')=?`,
+          )
+          .get(doc, figure.index, figure.key);
+        if (!source?.source || source.jpeg.length > 524288) throw conflict();
+        bytes = Buffer.from(source.jpeg);
+        origin = '原表共用图 · ' + source.source;
+      }
       const old = this.db
         .prepare(
           'SELECT id FROM workbook_image_assets WHERE active=1 AND document_id=? AND sheet=? AND item=? AND slot=?',
@@ -206,7 +259,7 @@ export class WorkbookPhotos {
           .prepare(
             'INSERT INTO workbook_image_assets(id,document_id,sheet,item,slot,origin,sha,jpeg) VALUES(?,?,?,?,?,?,?,?)',
           )
-          .run(id, doc, sheet, item, slot, '人工上传', digest(bytes), bytes);
+          .run(id, doc, sheet, item, slot, origin, digest(bytes), bytes);
       return { id };
     });
   }
@@ -279,7 +332,7 @@ export class WorkbookPhotos {
       )
       .get(sheet, item, doc);
   }
-  options(documents, query, sourceItems = []) {
+  options(documents, query, sourceItems = [], { supplier = true } = {}) {
     if (!documents.length) return [];
     const terms = [
       ...new Set([
@@ -297,11 +350,15 @@ export class WorkbookPhotos {
     const rows = this.db
       .prepare(
         `SELECT r.document_id AS documentId,d.product_id AS productId,r.sheet,r.label AS item,count(*) occurrences
-    FROM product_workbook_rows r JOIN product_documents d ON d.id=r.document_id WHERE r.document_id IN(SELECT value FROM json_each(?)) AND r.label COLLATE NOCASE IN(SELECT value FROM json_each(?))
+    FROM product_workbook_rows r JOIN product_documents d ON d.id=r.document_id WHERE r.document_id IN(SELECT value FROM json_each(?)) AND json_type(d.extraction,'$.quoteRegions') IS NULL AND r.label COLLATE NOCASE IN(SELECT value FROM json_each(?))
     GROUP BY r.document_id,r.sheet,r.label`,
       )
       .all(JSON.stringify(documents), JSON.stringify(terms));
-    if (!rows.length) return [];
+    const reviewed = [
+      ...this.reviewedOptions(documents, query),
+      ...(supplier ? this.supplierOptions(documents, query) : []),
+    ];
+    if (!rows.length) return reviewed;
     const sheets = this.db
       .prepare(
         `SELECT r.document_id id,r.sheet,json_extract(r.data,'$[1].field') field,json_extract(r.data,'$[1].value') category
@@ -348,16 +405,108 @@ export class WorkbookPhotos {
         });
       }
     }
-    return result;
+    const all = [...result, ...reviewed];
+    for (const group of Map.groupBy(
+      all.filter((p) => p.photos.length),
+      (p) => p.item.toLowerCase(),
+    ).values())
+      if (
+        group.length > 1 &&
+        group.some((p) => [reviewedImageSheet, supplierPictureSheet].includes(p.sheet))
+      )
+        group.forEach((p) => {
+          p.ambiguous = true;
+        });
+    return all;
   }
-  attachment(id) {
+  supplierOptions(documents, query) {
+    const docs = this.db
+      .prepare(
+        `SELECT p.data FROM json_each(?) scope JOIN product_documents d ON d.id=scope.value
+      JOIN product_knowledge p ON p.id=d.product_id
+      WHERE json_extract(p.data,'$.documentIds[0]')=d.id
+        AND (json_type(d.extraction,'$.quoteRegions')='array' OR json_type(p.data,'$.quoteRevisionSet')='text')
+        AND json_extract(p.data,'$.status')='approved'`,
+      )
+      .all(JSON.stringify(documents));
+    const matches = new Map();
+    for (const { data } of docs) {
+      const product = JSON.parse(data);
+      const { pictures } = effectiveSupplierQuote(this.db, product, { rows: false });
+      for (const { documentId, picture } of pictures) {
+        if (picture.purpose !== 'main' || !picture.allowAttachment) continue;
+        for (const binding of picture.bindings.filter((target) =>
+          quoteMatchesModel(target, query),
+        )) {
+          const id = JSON.stringify([documentId, binding.key]);
+          const option = matches.get(id) || {
+            documentId,
+            sheet: supplierPictureSheet,
+            item: binding.model,
+            photos: [],
+          };
+          option.photos.push({ id: picture.assetId, slot: '主图', item: binding.model });
+          matches.set(id, option);
+        }
+      }
+    }
+    const options = [...matches.values()];
+    const groups = Map.groupBy(options, (option) => option.item.toLowerCase());
+    return options.map((option) => ({
+      ...option,
+      ambiguous: groups.get(option.item.toLowerCase()).length > 1 || option.photos.length !== 1,
+    }));
+  }
+  reviewedOptions(documents, query) {
+    const rows = this.db
+      .prepare(
+        `SELECT a.id,a.document_id AS documentId,a.sheet,a.item,a.origin,d.product_id AS productId,
+        json_extract(r.value,'$.conditions') AS conditions
+      FROM product_documents d
+      JOIN product_knowledge p ON p.id=d.product_id
+      JOIN product_parameter_sets s ON s.id=json_extract(p.data,'$.parameterSet') AND s.document_id=d.id
+      JOIN json_each(s.data) r
+      JOIN workbook_image_assets a ON a.id=json_extract(r.value,'$.assetId') AND a.document_id=d.id
+      WHERE d.id IN (SELECT value FROM json_each(?)) AND a.sheet=? AND a.active=1
+        AND json_extract(p.data,'$.status')='approved'`,
+      )
+      .all(JSON.stringify(documents), reviewedImageSheet);
+    const eligible = rows.filter(
+      (r) => mentionsModel(query, r.item) && (!r.conditions || mentionsModel(query, r.conditions)),
+    );
+    return eligible.map((r) => ({
+      documentId: r.documentId,
+      sheet: r.sheet,
+      item: r.item,
+      ambiguous: eligible.some(
+        (other) => other.id !== r.id && other.item.toLowerCase() === r.item.toLowerCase(),
+      ),
+      photos: [{ ...r, slot: '主图' }],
+    }));
+  }
+  reviewedImageCurrent(document, asset) {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM product_documents d
+      JOIN product_knowledge p ON p.id=d.product_id
+      JOIN product_parameter_sets s ON s.id=json_extract(p.data,'$.parameterSet') AND s.document_id=d.id
+      JOIN json_each(s.data) r
+      WHERE d.id=? AND json_extract(r.value,'$.assetId')=? AND json_extract(p.data,'$.status')='approved'`,
+      )
+      .get(document, asset);
+  }
+  attachment(id, model) {
     const r = this.db
-      .prepare('SELECT item,slot,jpeg FROM workbook_image_assets WHERE id=? AND active=1')
+      .prepare('SELECT item,slot,sheet,jpeg FROM workbook_image_assets WHERE id=? AND active=1')
       .get(id);
     if (!r) throw conflict();
     return {
       id,
-      name: r.item + (r.slot === '主图' ? '' : '-' + r.slot) + '.jpg',
+      name:
+        (r.sheet === supplierPictureSheet
+          ? model || '原表图片'
+          : r.item + (r.slot === '主图' || r.sheet === reviewedImageSheet ? '' : '-' + r.slot)) +
+        '.jpg',
       contentType: 'image/jpeg',
       size: r.jpeg.byteLength,
       contentBase64: Buffer.from(r.jpeg).toString('base64'),
@@ -381,7 +530,7 @@ export class WorkbookPhotos {
       .filter((o) => !o.ambiguous)
       .flatMap((o) => o.photos.filter((p) => p.slot === '主图'))
       .slice(0, 5)
-      .map((p) => this.attachment(p.id));
+      .map((p) => this.attachment(p.id, p.item));
   }
   guard(documents, draft) {
     for (const a of draft.attachments || []) {
@@ -405,7 +554,11 @@ export class WorkbookPhotos {
           (r) =>
             r.active &&
             documents.includes(r.document_id) &&
-            this.modelUnchanged(r.document_id, r.sheet, r.item) &&
+            (r.sheet === reviewedImageSheet
+              ? this.reviewedImageCurrent(r.document_id, a.id)
+              : r.sheet === supplierPictureSheet
+                ? this.supplierImageCurrent(r.document_id, a.id)
+                : this.legacyImageCurrent(r.document_id, r.sheet, r.item)) &&
             digest(Buffer.from(a.contentBase64, 'base64')) === r.sha,
         )
       )
@@ -420,15 +573,54 @@ export class WorkbookPhotos {
         );
     }
   }
+  supplierImageCurrent(documentId, id) {
+    const saved = this.db
+      .prepare(
+        `SELECT p.data FROM product_documents d
+      JOIN product_knowledge p ON p.id=d.product_id WHERE d.id=?
+        AND json_extract(p.data,'$.status')='approved'`,
+      )
+      .get(documentId);
+    if (!saved) return false;
+    return effectiveSupplierQuote(this.db, JSON.parse(saved.data), { rows: false }).pictures.some(
+      (entry) =>
+        entry.documentId === documentId &&
+        entry.picture.assetId === id &&
+        entry.picture.allowAttachment &&
+        entry.picture.bindings.length,
+    );
+  }
+  legacyImageCurrent(documentId, sheet, item) {
+    const supplier = this.db
+      .prepare(
+        "SELECT json_type(extraction,'$.quoteRegions') AS present FROM product_documents WHERE id=?",
+      )
+      .get(documentId)?.present;
+    return !supplier && this.modelUnchanged(documentId, sheet, item);
+  }
 }
 
 export function scopedPhotoDocs(knowledge, box, now, query = '') {
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(now));
   const sites = otherSitesInText(query, box);
-  return knowledge
+  const ids = knowledge
     .replyProducts(box, day)
     .filter(
       (p) => !sites.length || sites.some((website) => siteAllowsProduct(p, { website }, true)),
     )
-    .flatMap((p) => p.documentIds || []);
+    .flatMap((p) => [
+      ...(p.documentIds || []),
+      ...(p.quoteRevisionSet
+        ? effectiveSupplierQuote(knowledge.db, p, { rows: false }).pictures.map(
+            (entry) => entry.documentId,
+          )
+        : []),
+    ]);
+  const unique = [...new Set(ids)];
+  return knowledge.db
+    .prepare(
+      "SELECT d.id FROM json_each(?) j JOIN product_documents d ON d.id=j.value WHERE json_extract(d.metadata,'$.contentType') IS NOT 'video/mp4' ORDER BY j.key",
+    )
+    .all(JSON.stringify(unique))
+    .map(({ id }) => id);
 }

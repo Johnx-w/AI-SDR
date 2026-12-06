@@ -19,10 +19,21 @@ export const materialFormats = [
   '视频',
 ];
 export const acceptMaterials =
-  '.pdf,.docx,.pptx,.xlsx,.md,.markdown,.txt,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov';
+  '.pdf,.docx,.doc,.pptx,.xlsx,.xls,.md,.markdown,.txt,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov';
 export type Site = { site: string; brand: string };
 export type Reference = { documentId: string; location: string; text: string };
-export type Correction = { documentId: string; sheet: string; ref: string; value: string };
+export type Correction = {
+  documentId: string;
+  sheet: string;
+  ref: string;
+  value: string;
+  kind?: 'correction' | 'adjustment';
+  raw?: string;
+  candidate?: string;
+  sourceRef?: string;
+  sourceText?: string;
+  changedAt?: string;
+};
 export type Material = {
   id: string;
   name: string;
@@ -49,6 +60,48 @@ export type MaterialList = {
   sites: Site[];
   categories: string[];
 };
+export type ReviewEvidence = { page?: number; ref: string; box?: number[] };
+export type ReviewImage = {
+  key: string;
+  item: string;
+  conditions?: string;
+  evidence: ReviewEvidence[];
+  allowAttachment?: boolean;
+  issue?: string;
+  internalOnly?: boolean;
+};
+export type ReviewBlock =
+  | { kind: 'text'; ref: string; text: string; heading?: number }
+  | {
+      kind: 'row';
+      ref: string;
+      tableRef: string;
+      tableRow: number;
+      row: string[];
+      headers: string[];
+    }
+  | {
+      kind: 'image';
+      ref: string;
+      tableRef?: string;
+      tableRow?: number;
+      tableColumn?: number;
+      imageKey?: string;
+      caption?: string;
+      issue?: string;
+    };
+export type DocumentItemChange = {
+  documentId: string;
+  key: string;
+  item?: string;
+  field?: string;
+  value?: string;
+  conditions?: string;
+  allowAttachment?: boolean;
+  remove?: boolean;
+  region?: number[];
+  regionKind?: 'parameter' | 'image';
+};
 export type ModelParameter = {
   key: string;
   item: string;
@@ -56,6 +109,8 @@ export type ModelParameter = {
   value: string;
   conditions?: string;
   quote: string;
+  evidence?: ReviewEvidence[];
+  originalValue?: string;
   issue?: string;
   origin?: string;
   page?: number;
@@ -72,7 +127,94 @@ export type ProductField = {
   sheet?: string;
   ownerRef?: string;
 };
+export type QuoteTarget = {
+  key: string;
+  model: string;
+  configuration: string;
+  sheet: string;
+  number?: number;
+  ready?: boolean;
+  regionId?: string;
+};
+export type QuotePictureUse = 'pending' | 'main' | 'detail' | 'shared' | 'reference';
+export type QuoteFigure = {
+  label: string;
+  source: string;
+  index: number;
+  reviewKey?: string;
+  assetId?: string;
+  sheet?: string;
+  range?: string;
+  captionRef?: string;
+  caption?: string;
+  purpose?: QuotePictureUse;
+  suggestion?: QuotePictureUse;
+  allowAttachment?: boolean;
+  candidates?: QuoteTarget[];
+  bindings?: QuoteTarget[];
+  reviewer?: string;
+};
+export type QuoteReviewChange =
+  | {
+      action: 'edit';
+      key: string;
+      ref: string;
+      value: string;
+      kind: 'correction' | 'adjustment';
+      sourceRef?: string;
+    }
+  | {
+      action: 'approve' | 'withdraw' | 'history';
+      keys: string[];
+      reviewer: string;
+      reason?: string;
+    }
+  | { action: 'carry'; reviewer: string; keys: string[]; region?: never }
+  | { action: 'carry'; reviewer: string; region: string; keys?: never }
+  | {
+      action: 'picture';
+      key: string;
+      purpose: QuotePictureUse;
+      keys: string[];
+      allowAttachment: boolean;
+      reviewer: string;
+      reason?: string;
+    };
+export type QuoteMapping = {
+  headerStart: number;
+  headerEnd: number;
+  dataStart: number;
+  dataEnd: number;
+  fields: Record<string, number>;
+};
+export type QuoteSource = { ref: string; text: string; formula?: string; range?: string };
+export type QuoteRowEvidence = {
+  regionId: string;
+  mappingStatus: QuoteRegion['status'];
+  issues: string[];
+  conflicts: QuoteSource[];
+  evidence: Record<string, QuoteSource>;
+};
+export type QuoteRegion = {
+  id: string;
+  sheet: string;
+  rowSheet?: string;
+  title?: string;
+  index: number;
+  status: 'suggested' | 'confirmed' | 'unmapped';
+  historical?: boolean;
+  mapping: QuoteMapping;
+  columns: { column: number; label: string; sources: QuoteSource[] }[];
+  reviewEdits?: (Correction & {
+    field: string;
+    model: string;
+    original: string;
+    revision: number;
+  })[];
+};
 export type StoredDocument = {
+  markdownImageFor?: string;
+  supplier?: string;
   referencePages?: number;
   id: string;
   name: string;
@@ -83,10 +225,16 @@ export type StoredDocument = {
   createdAt: string;
   extraction: null | {
     photoCount?: number;
+    review?: {
+      format: 'pdf' | 'docx' | 'image' | 'markdown' | 'txt';
+      images: ReviewImage[];
+      blocks: ReviewBlock[];
+    };
     productFields?: ProductField[];
     parameters?: ModelParameter[];
     facts: { text: string; page: number; location: string }[];
     warnings: string[];
+    quoteRegions?: QuoteRegion[];
     sheets?: {
       name: string;
       rows: number;
@@ -95,7 +243,7 @@ export type StoredDocument = {
       headers?: string[];
     }[];
     terms?: string[];
-    figures?: { label: string; source: string; index: number }[];
+    figures?: QuoteFigure[];
     model: string;
     pageCount?: number;
     mode?: ParseMode;
@@ -119,9 +267,67 @@ export type Product = {
   documentIds?: string[];
   attachments: string[];
 };
+export type QuoteRevisionStatus = {
+  phase: 'pending' | 'failed' | 'ready';
+  attemptType: 'replacement' | 'reparse';
+  message?: string;
+  complete: boolean;
+  unresolved: number;
+  carryRegions: { id: string; count: number }[];
+  recheckCount: number;
+};
+export type QuoteRevisionRow = {
+  key: string;
+  model: string;
+  configuration: string;
+  sheet: string;
+  number: number;
+  regionId: string;
+  mappingStatus: QuoteRegion['status'];
+  issues: string[];
+  values: {
+    field: string;
+    raw: string;
+    candidate: string;
+    value: string;
+    sourceRef: string;
+    originalRef: string;
+  }[];
+};
+export type QuoteRevisionEntry = {
+  id: string;
+  type: 'row' | 'picture';
+  kind: 'carry' | 'mapping' | 'changed' | 'ambiguous' | 'picture' | 'unknown' | 'missing';
+  reason?: string;
+  old: {
+    documentId: string;
+    version: number;
+    file: string;
+    effective: boolean;
+    value: QuoteRevisionRow | QuoteFigure;
+  };
+  candidates: (QuoteRevisionRow | QuoteFigure)[];
+  candidateCount: number;
+  decision?: {
+    choice: string;
+    reason: string;
+    reviewer: string;
+    at: string;
+    selected?: QuoteRevisionRow | QuoteFigure;
+  };
+  decisions?: NonNullable<QuoteRevisionEntry['decision']>[];
+};
 export type MaterialDetail = {
   product: Product;
+  quoteReview?: {
+    approvedRows: number;
+    approvedPictures: number;
+    status: 'partial' | 'approved' | 'pending';
+  };
+  quoteRevision?: QuoteRevisionStatus;
+  externalOriginalAllowed?: boolean;
   confirmedParameters?: ModelParameter[];
+  confirmedImages?: ReviewImage[];
   documents: StoredDocument[];
   history: number[];
   sites: string[];
@@ -167,6 +373,7 @@ export async function uploadMaterial(
   options: {
     site?: string;
     category?: string;
+    supplier?: string;
     id?: string;
     version?: number;
     mappings?: Record<string, WorkbookMapping>;
@@ -175,34 +382,44 @@ export async function uploadMaterial(
   key: string,
   onPage?: ExtractionProgress,
 ) {
+  if (/\.doc$/iu.test(file.name)) throw new Error('请在 Word 中另存为 .docx，再上传原件');
   checkMaterialSize(file.name, file.size);
+  const mode = /\.mp4$/iu.test(file.name)
+    ? 'asset_only'
+    : (options.mode === 'rich_layout_recognition' &&
+          /\.(pdf|docx|png|jpe?g|webp|gif)$/iu.test(file.name)) ||
+        (['rich_layout_recognition', 'text_recognition'].includes(options.mode ?? '') &&
+          /\.(txt|md|markdown)$/iu.test(file.name))
+      ? 'model_parameters'
+      : options.mode;
   const q = new URLSearchParams({ name: file.name });
   const paged = /\.(?:pdf|docx|pptx)$/iu.test(file.name);
   const structured =
-    (options.mode === 'model_parameters' || options.mode === 'quote_catalog') &&
+    (mode === 'model_parameters' || mode === 'quote_catalog') &&
     !/\.(?:webm|mp4|mov)$/iu.test(file.name);
   const media = /\.(?:png|jpe?g|webp|gif|mp4|mov|webm)$/iu.test(file.name);
   if (
-    (options.mode === 'asset_only' ||
+    (mode === 'asset_only' ||
       paged ||
       structured ||
-      (media && ['rich_layout_recognition', 'asset_only'].includes(options.mode ?? ''))) &&
-    options.mode
+      (media && ['rich_layout_recognition', 'asset_only'].includes(mode ?? ''))) &&
+    mode
   )
-    q.set('mode', options.mode);
+    q.set('mode', mode);
   if (options.mappings) q.set('mappings', JSON.stringify(options.mappings));
   if (options.site) q.set('site', options.site);
+  if (options.supplier?.trim()) q.set('supplier', options.supplier.trim());
   if (options.category) q.set('category', options.category);
   if (options.version) q.set('version', String(options.version));
   const path = options.id ? '/' + options.id + '/versions' : '';
   type Result = { id: string; documentId: string; warning: string; reused: boolean };
-  const workbookOrMarkdown = /\.(?:xlsx|md|markdown)$/iu.test(file.name);
+  const workbookOrMarkdown = /\.(?:xlsx?|md|markdown)$/iu.test(file.name);
   return uploadBytes<Result>(
     file,
     path,
     q,
     key,
-    paged || workbookOrMarkdown || structured || media,
+    mode !== 'asset_only' && (paged || workbookOrMarkdown || structured || media),
     onPage,
   );
 }

@@ -1,3 +1,4 @@
+import { DocumentReview } from './DocumentReview';
 import { MaterialModels } from './MaterialModels';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -14,7 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import { MaterialParseMode, modeLabel } from './MaterialParseMode';
+import { fixedCatalogSha256 } from '../domain/workbook-layout.mjs';
 import { isPagedMaterial } from '../domain/material-upload.mjs';
+import { MAIL_ATTACHMENT_LIMIT } from '../services/mailHtml';
 import { MaterialOriginal } from './MaterialOriginal';
 import { MaterialPassages } from './MaterialPassages';
 import { ParameterReview } from './ParameterReview';
@@ -22,6 +25,8 @@ import { lazy, Suspense } from 'react';
 import { WorkbookPhotos } from './WorkbookPhotos';
 import { KnowledgeSheet } from './KnowledgeSheet';
 import { WorkbookPreview } from './WorkbookPreview';
+import { SupplierRevision } from './price-catalog/SupplierRevision';
+import { SupplierQuote } from './price-catalog/SupplierQuote';
 import { UploadedQuote } from './price-catalog/UploadedQuote';
 import {
   type ParseMode,
@@ -114,19 +119,24 @@ export function MaterialDocument({
   const [sheetName, setSheetName] = useState('');
   const sheets = doc?.extraction?.sheets || [];
   const activeSheet = sheets.find((s) => s.name === sheetName) || sheets[0];
-  const automatic = !!activeSheet?.kind;
+  const quoteRegions = doc?.extraction?.quoteRegions;
+  const automatic = !!activeSheet?.kind && (!quoteRegions?.length || workbookView === 'fields');
   const selectedSheets = automatic ? [activeSheet] : sheets;
   const showQuote = activeSheet?.kind === 'quote' || doc?.parseMode === 'quote_catalog';
   const knowledge = activeSheet?.kind === 'knowledge';
   const structured = doc?.parseMode === 'model_parameters';
   const quote = doc?.parseMode === 'quote_catalog';
-  const parameterReview = structured && !(!doc?.extraction?.parameters && doc?.extraction?.sheets);
+  const originalVideo = doc?.contentType === 'video/mp4';
+  const documentReview = doc?.extraction?.review;
+  const parameterReview =
+    structured && !documentReview && !(!doc?.extraction?.parameters && doc?.extraction?.sheets);
   const visual =
     doc?.parseMode !== 'asset_only' &&
     !doc?.referencePages &&
+    !doc?.markdownImageFor &&
     (structured ||
       quote ||
-      doc?.contentType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+      /\.xlsx?$/iu.test(doc?.name || '') ||
       doc?.contentType === 'text/markdown' ||
       doc?.contentType === 'text/plain' ||
       isPagedMaterial(doc?.contentType) ||
@@ -140,6 +150,7 @@ export function MaterialDocument({
     p?.status !== 'archived' &&
     doc &&
     visual &&
+    !data?.quoteRevision &&
     !doc.extraction?.facts.length &&
     !doc.extraction?.sheets &&
     !doc.extraction?.parameters &&
@@ -309,7 +320,7 @@ export function MaterialDocument({
               <FileText size={23} />
             </span>
             <h1>{doc?.name || p.name}</h1>
-            {doc && !doc.extraction?.sheets && (
+            {doc && !documentReview && !doc.extraction?.sheets && (
               <button
                 className="kb-secondary"
                 onClick={() => {
@@ -385,6 +396,36 @@ export function MaterialDocument({
                   </button>
                 )}
               </section>
+            )}
+            {view === 'preview' && data.quoteRevision && doc && doc.id === p.documentIds?.[0] && (
+              <SupplierRevision
+                key={doc.id + revision}
+                product={id}
+                version={p.version}
+                document={doc}
+                status={data.quoteRevision}
+                writable={!!writable}
+                onRetry={() =>
+                  void perform(
+                    () =>
+                      materialsRequest(
+                        '/' + id + '/extract/' + doc.id + '?reparse=1&version=' + p.version,
+                        {
+                          method: 'POST',
+                          headers: { Prefer: 'respond-async' },
+                        },
+                      ).catch(async (error) => {
+                        display(await materialsRequest<Detail>('/' + id));
+                        throw error;
+                      }),
+                    '解析完成，请核对报价差异',
+                  )
+                }
+                onReview={(change) =>
+                  save({ quoteReview: { documentId: doc.id, ...change } }, '换版审核已保存')
+                }
+                onPictures={() => setWorkbookView('photos')}
+              />
             )}
             {view === 'edit' && (
               <form
@@ -512,6 +553,7 @@ export function MaterialDocument({
                     ) : (
                       writable &&
                       !visual &&
+                      !doc.markdownImageFor &&
                       !doc.extraction?.facts.length &&
                       !doc.extraction?.sheets &&
                       doc.extraction?.model !== 'manual' && (
@@ -530,7 +572,7 @@ export function MaterialDocument({
                         </button>
                       )
                     )}
-                    {!!modelFields.length && (
+                    {!documentReview && !!modelFields.length && (
                       <MaterialModels
                         key={doc.id + revision}
                         fields={modelFields}
@@ -539,8 +581,33 @@ export function MaterialDocument({
                         pdf={doc.contentType === 'application/pdf'}
                       />
                     )}
-                    {doc.referencePages ? (
+                    {doc.referencePages || doc.markdownImageFor ? (
                       <MaterialOriginal doc={doc} url={original} page={sourcePage} />
+                    ) : documentReview ? (
+                      <DocumentReview
+                        key={doc.id + revision}
+                        document={doc}
+                        original={original}
+                        version={p.version}
+                        initialKey={initialParameter}
+                        editable={!!writable && !initialParameter}
+                        historical={!active || !!initialParameter}
+                        confirmedParameters={data.confirmedParameters ?? []}
+                        confirmedImages={data.confirmedImages ?? []}
+                        approvedBy={p.approvedBy}
+                        onAttach={(file) =>
+                          void perform(
+                            () => attachParameterSource(id, p.version, file),
+                            '已关联随附图片',
+                          )
+                        }
+                        onSave={(documentItem, approvedBy) =>
+                          save(
+                            { documentItem, approvedBy },
+                            documentItem.remove ? '已撤销确认' : '已保存确认',
+                          )
+                        }
+                      />
                     ) : structured && doc.extraction?.parameters ? (
                       <ParameterReview
                         key={doc.id + revision}
@@ -563,11 +630,40 @@ export function MaterialDocument({
                           )
                         }
                       />
+                    ) : originalVideo ? (
+                      <section className="kb-original" aria-label="MP4 原片">
+                        <MaterialOriginal doc={doc} url={original} page={1} />
+                        {doc.id === p.documentIds?.[0] && (
+                          <>
+                            <p>{data.externalOriginalAllowed ? '已允许外发' : '仅供内部查看'}</p>
+                            {doc.size > MAIL_ATTACHMENT_LIMIT && (
+                              <p>原片超过邮件附件上限 10 MiB。</p>
+                            )}
+                            {writable && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void save(
+                                    { allowExternalOriginal: !data.externalOriginalAllowed },
+                                    data.externalOriginalAllowed
+                                      ? '已取消外发许可'
+                                      : '已允许外发原片',
+                                  )
+                                }
+                              >
+                                {data.externalOriginalAllowed
+                                  ? '取消外发许可'
+                                  : '允许作为邮件附件外发'}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </section>
                     ) : doc.extraction?.model === 'manual' &&
                       !facts.some((f) => f.documentId === doc.id) ? (
                       <MaterialOriginal doc={doc} url={original} page={1} />
-                    ) : doc.sha256 ===
-                      '3e487b6ab273320260798410732d49749898c04b696b0f733ad932a2c4a8eac4' ? (
+                    ) : doc.sha256 === fixedCatalogSha256 ? (
                       <Suspense fallback={<p>正在读取价格清单…</p>}>
                         <PriceCatalog
                           key={doc.id + revision}
@@ -607,7 +703,7 @@ export function MaterialDocument({
                           >
                             {showQuote ? '图文清单' : knowledge ? '答复规则' : '工作表数据'}
                           </button>
-                          {(showQuote || knowledge) && (
+                          {((showQuote && !quoteRegions?.length) || knowledge) && (
                             <button
                               className="kb-text"
                               aria-pressed={workbookView === 'fields'}
@@ -634,13 +730,52 @@ export function MaterialDocument({
                             sheet={activeSheet.name}
                             revision={p.version}
                           />
-                        ) : workbookView === 'photos' ? (
+                        ) : workbookView === 'photos' && !quoteRegions?.length ? (
                           <WorkbookPhotos
                             key={doc.id + revision}
                             product={id}
                             doc={doc.id}
                             sheets={selectedSheets}
+                            figures={doc.extraction.figures?.filter((figure) => figure.reviewKey)}
                             writable={!!writable && p.documentIds?.[0] === doc.id}
+                          />
+                        ) : quoteRegions?.length && workbookView !== 'fields' ? (
+                          <SupplierQuote
+                            key={doc.id + revision}
+                            product={id}
+                            doc={doc.id}
+                            file={doc.name}
+                            supplier={doc.supplier}
+                            version={p.version}
+                            revision={p.version}
+                            hasRevision={!!data.quoteRevision}
+                            photosOnly={workbookView === 'photos'}
+                            canReview={
+                              active && p.status !== 'archived' && p.documentIds?.[0] === doc.id
+                            }
+                            regions={quoteRegions}
+                            sheets={sheets}
+                            terms={doc.extraction.terms || []}
+                            figures={doc.extraction.figures || []}
+                            edits={edits}
+                            writable={!!writable && p.documentIds?.[0] === doc.id}
+                            onSave={savePrice}
+                            onConfirm={(action) => perform(action, '区域映射已确认')}
+                            onReview={(change) =>
+                              save(
+                                { quoteReview: { documentId: doc.id, ...change } },
+                                change.action === 'edit'
+                                  ? '报价校对已保存'
+                                  : change.action === 'picture'
+                                    ? '配图审核已保存'
+                                    : change.action === 'withdraw'
+                                      ? '报价审核已撤回'
+                                      : '报价已审核',
+                              )
+                            }
+                            pdf={false}
+                            workbook
+                            onPage={viewOriginal}
                           />
                         ) : showQuote && workbookView !== 'fields' ? (
                           <UploadedQuote
@@ -654,6 +789,7 @@ export function MaterialDocument({
                             writable={!!writable && p.documentIds?.[0] === doc.id}
                             onSave={savePrice}
                             pdf={doc.contentType === 'application/pdf'}
+                            workbook={/\.xlsx?$/iu.test(doc.name)}
                             onPage={viewOriginal}
                           />
                         ) : (
@@ -830,10 +966,25 @@ export function MaterialDocument({
                   <dd>{doc ? fileSize(doc.size) : '—'}</dd>
                   <dt>官网</dt>
                   <dd>{data.sites.join('、') || '未分配'}</dd>
-                  <dt>审核状态</dt>
-                  <dd>{statusName(p.status)}</dd>
+                  <dt>{originalVideo ? '原片状态' : '审核状态'}</dt>
+                  <dd>
+                    {originalVideo
+                      ? p.status === 'archived'
+                        ? '已撤回'
+                        : '已保存原片'
+                      : data.quoteReview && p.status !== 'archived'
+                        ? { partial: '部分已审核', approved: '已审核', pending: '待审核' }[
+                            data.quoteReview.status
+                          ]
+                        : documentReview && p.status === 'approved'
+                          ? '已确认 ' +
+                            ((data.confirmedParameters?.length ?? 0) +
+                              (data.confirmedImages?.length ?? 0)) +
+                            ' 项'
+                          : statusName(p.status)}
+                  </dd>
                 </dl>
-                {doc?.extraction?.mode && (
+                {!originalVideo && doc?.extraction?.mode && (
                   <p>
                     {doc.extraction.model === 'failed' ? '上次尝试' : '最近解析'} ·{' '}
                     {doc.extraction.model} · {modeLabel(doc.extraction.mode)}
@@ -885,25 +1036,40 @@ export function MaterialDocument({
                             disabled={busy || !!ocrDocument}
                           />
                         )}
-                        {visual && doc && !(quote && doc.extraction?.sheets) && (
-                          <button
-                            type="button"
-                            disabled={busy || !!ocrDocument}
-                            onClick={() =>
-                              void perform(async () => {
-                                setNotice(quote ? '正在读取报价行与配图…' : '正在解析原文件…');
-                                return materialsRequest(
-                                  '/' + id + '/extract/' + doc.id + '?reparse=1&mode=' + parseMode,
-                                  { method: 'POST', headers: { Prefer: 'respond-async' } },
-                                  (n, total) =>
-                                    setNotice('正在解析第 ' + n + ' / ' + total + ' 页'),
-                                );
-                              }, '解析结果已更新，请核对片段')
-                            }
-                          >
-                            重新解析
-                          </button>
-                        )}
+                        {visual &&
+                          doc &&
+                          data.quoteRevision?.phase !== 'failed' &&
+                          data.quoteRevision?.phase !== 'pending' && (
+                            <button
+                              type="button"
+                              disabled={busy || !!ocrDocument}
+                              onClick={() =>
+                                void perform(
+                                  async () => {
+                                    setNotice(quote ? '正在读取报价行与配图…' : '正在解析原文件…');
+                                    return materialsRequest(
+                                      '/' +
+                                        id +
+                                        '/extract/' +
+                                        doc.id +
+                                        '?reparse=1&version=' +
+                                        p.version +
+                                        '&mode=' +
+                                        parseMode,
+                                      { method: 'POST', headers: { Prefer: 'respond-async' } },
+                                      (n, total) =>
+                                        setNotice('正在解析第 ' + n + ' / ' + total + ' 页'),
+                                    );
+                                  },
+                                  documentReview
+                                    ? '解析结果已更新，请核对条目'
+                                    : '解析结果已更新，请核对片段',
+                                )
+                              }
+                            >
+                              重新解析
+                            </button>
+                          )}
                       </>
                     )}
 
@@ -933,48 +1099,55 @@ export function MaterialDocument({
                         上传新版本
                       </button>
                     )}
-                    {p.status === 'draft' && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const reviewer = String(
-                            new FormData(e.currentTarget).get('reviewer') || '',
-                          ).trim();
-                          if (reviewer)
-                            void save(
-                              {
-                                status: 'approved',
-                                approvedBy: reviewer,
-                                ...(parameterReview ? { parameterKeys } : doc ? reviewFields : {}),
-                              },
-                              '已审核通过',
-                            );
-                        }}
-                      >
-                        <input
-                          required
-                          name="reviewer"
-                          aria-label="审核人"
-                          placeholder="审核人姓名"
-                          maxLength={100}
-                        />
-                        <button
-                          disabled={
-                            busy ||
-                            editingChunk ||
-                            (data.documents[0]?.parseMode === 'model_parameters' &&
-                              (!data.documents[0]?.extraction?.sheets ||
-                                !!data.documents[0]?.extraction?.parameters) &&
-                              (!structured || !parameterKeys.length)) ||
-                            incompleteFact ||
-                            (!doc && !p.sourceUrl && !p.attachments.length)
-                          }
+                    {p.status === 'draft' &&
+                      !documentReview &&
+                      !originalVideo &&
+                      !quoteRegions?.length && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const reviewer = String(
+                              new FormData(e.currentTarget).get('reviewer') || '',
+                            ).trim();
+                            if (reviewer)
+                              void save(
+                                {
+                                  status: 'approved',
+                                  approvedBy: reviewer,
+                                  ...(parameterReview
+                                    ? { parameterKeys }
+                                    : doc
+                                      ? reviewFields
+                                      : {}),
+                                },
+                                '已审核通过',
+                              );
+                          }}
                         >
-                          审核通过
-                        </button>
-                      </form>
-                    )}
-                    {structured && p.status === 'approved' && (
+                          <input
+                            required
+                            name="reviewer"
+                            aria-label="审核人"
+                            placeholder="审核人姓名"
+                            maxLength={100}
+                          />
+                          <button
+                            disabled={
+                              busy ||
+                              editingChunk ||
+                              (data.documents[0]?.parseMode === 'model_parameters' &&
+                                (!data.documents[0]?.extraction?.sheets ||
+                                  !!data.documents[0]?.extraction?.parameters) &&
+                                (!structured || !parameterKeys.length)) ||
+                              incompleteFact ||
+                              (!doc && !p.sourceUrl && !p.attachments.length)
+                            }
+                          >
+                            审核通过
+                          </button>
+                        </form>
+                      )}
+                    {parameterReview && p.status === 'approved' && (
                       <button
                         disabled={busy || !parameterKeys.length}
                         onClick={() =>
@@ -987,7 +1160,9 @@ export function MaterialDocument({
                         修改已采用参数
                       </button>
                     )}
-                    {p.status === 'approved' && <small>审核人 {p.approvedBy}</small>}
+                    {!originalVideo && p.status === 'approved' && (
+                      <small>审核人 {p.approvedBy}</small>
+                    )}
                     <button
                       disabled={busy}
                       type="button"

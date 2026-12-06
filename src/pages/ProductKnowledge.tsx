@@ -33,6 +33,7 @@ import {
   acceptMaterials,
   fileSize,
   materialFormats,
+  materialApi,
   materialsRequest,
   sendJson,
   messageOf,
@@ -95,6 +96,7 @@ export function ProductKnowledgePage() {
     [error, setError] = useState(''),
     [loading, setLoading] = useState(true),
     [tick, setTick] = useState(0);
+  const [supplier, setSupplier] = useState('');
   const [parseMode, setParseMode] = useState<ParseMode>('rich_layout_recognition');
   const [importing, setImporting] = useState(false),
     [busy, setBusy] = useState(false),
@@ -171,7 +173,7 @@ export function ProductKnowledgePage() {
     let added = 0,
       reused = 0;
     const problems: string[] = [];
-    const books = files.filter((f) => /\.xlsx$/iu.test(f.name));
+    const books = files.filter((f) => /\.xlsx?$/iu.test(f.name));
     const grouped = parseMode === 'model_parameters' && books.length === 1;
     const ordered = grouped ? [books[0], ...files.filter((f) => f !== books[0])] : files;
     let sourceBook: MaterialDetail | null = null;
@@ -200,7 +202,7 @@ export function ProductKnowledgePage() {
         }
         const r = await uploadMaterial(
           f,
-          { site: site === 'unassigned' ? '' : site, mode: parseMode },
+          { site: site === 'unassigned' ? '' : site, mode: parseMode, supplier },
           crypto.randomUUID(),
           (n, total) => setProgress(label + ' · 正在解析第 ' + n + ' / ' + total + ' 页'),
         );
@@ -213,6 +215,7 @@ export function ProductKnowledgePage() {
         problems.push(f.name + ' · ' + messageOf(e));
       }
     }
+    setSupplier('');
     setReport(
       [
         '已导入 ' +
@@ -614,7 +617,9 @@ export function ProductKnowledgePage() {
                                       {[
                                         m.format,
                                         m.size ? fileSize(m.size) : '',
-                                        statusName(m.status),
+                                        m.contentType === 'video/mp4' && m.status !== 'archived'
+                                          ? '已保存原片'
+                                          : statusName(m.status),
                                       ]
                                         .filter(Boolean)
                                         .join(' · ')}
@@ -624,17 +629,19 @@ export function ProductKnowledgePage() {
                               </div>
                             </td>
                             <td>
-                              {m.parseMode === 'asset_only'
-                                ? '不解析 · 原件直发'
-                                : m.parseMode === 'quote_catalog'
-                                  ? '图文报价清单'
-                                  : m.parseMode === 'model_parameters'
-                                    ? '型号参数'
-                                    : m.extractionStatus === 'manual'
-                                      ? '人工录入'
-                                      : m.format === 'Excel'
-                                        ? '表格解析'
-                                        : '分块存储'}
+                              {m.contentType === 'video/mp4'
+                                ? 'MP4 原片'
+                                : m.parseMode === 'asset_only'
+                                  ? '不解析 · 原件直发'
+                                  : m.parseMode === 'quote_catalog'
+                                    ? '图文报价清单'
+                                    : m.parseMode === 'model_parameters'
+                                      ? '型号参数'
+                                      : m.extractionStatus === 'manual'
+                                        ? '人工录入'
+                                        : m.format === 'Excel'
+                                          ? '表格解析'
+                                          : '分块存储'}
                             </td>
                             <td>
                               {m.format === 'Excel' &&
@@ -646,7 +653,9 @@ export function ProductKnowledgePage() {
                             <td>{m.updatedAt.slice(0, 10)}</td>
                             <td>
                               <span className={'kb-state ' + m.extractionStatus}>
-                                {statuses[m.extractionStatus]}
+                                {m.contentType === 'video/mp4'
+                                  ? '可播放'
+                                  : statuses[m.extractionStatus]}
                               </span>
                             </td>
                             <td>
@@ -800,6 +809,21 @@ export function ProductKnowledgePage() {
                 </button>
               </header>
               <MaterialParseMode value={parseMode} onChange={setParseMode} />
+              {parseMode !== 'asset_only' && parseMode !== 'model_parameters' && (
+                <>
+                  <label className="kb-parse-mode">
+                    Excel 供应商（选填）
+                    <input
+                      value={supplier}
+                      onChange={(e) => setSupplier(e.target.value)}
+                      maxLength={120}
+                    />
+                  </label>
+                  <a className="kb-text" href={materialApi + '/quote-template'} download>
+                    下载供应商报价模板（.xlsx）
+                  </a>
+                </>
+              )}
               {dropped.length > 0 && (
                 <>
                   <p>{dropped.map((f) => f.name).join('、')}</p>
@@ -807,6 +831,9 @@ export function ProductKnowledgePage() {
                     导入所选文件（{dropped.length}）
                   </button>
                 </>
+              )}
+              {parseMode === 'rich_layout_recognition' && (
+                <p>PDF、Word、图片、TXT 和 Markdown 可在解析详情中对照原文并分项审核。</p>
               )}
               {parseMode === 'quote_catalog' && (
                 <p>
@@ -836,8 +863,8 @@ export function ProductKnowledgePage() {
                 onChange={(e) => void upload(Array.from(e.target.files || []))}
               />
               <p>
-                文档和图片每份最多 {documentLimitMiB} MiB，视频 {videoLimitMiB} MiB。选择“不解析 ·
-                原件直发”可保留完整文件。在已有的“编辑资料”中填写品类和关键词，用于匹配客户问题。
+                文档和图片每份最多 {documentLimitMiB} MiB，视频 {videoLimitMiB} MiB。MP4 自动保存为
+                原片，可在素材详情播放和设置外发许可。
               </p>
             </dialog>
           )}

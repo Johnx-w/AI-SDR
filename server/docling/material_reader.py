@@ -22,9 +22,27 @@ def image_data(picture):
     return uri.split(",", 1)[1] if uri.startswith("data:image/") else None
 
 
-def spreadsheet(doc):
+def spreadsheet(doc, source):
     sheets = {}
     pictures = []
+    native_cells = {}
+    if doc.pictures:
+        from openpyxl import load_workbook
+        from quote_catalog import picture_fits_cell
+
+        # Docling's inclusive drawing box drops Excel's zero offsets at cell boundaries.
+        book = load_workbook(BytesIO(source), data_only=True, keep_links=False)
+        try:
+            for sheet in book.worksheets:
+                for image in sheet._images:
+                    origin = getattr(image.anchor, "_from", None)
+                    if origin:
+                        key = (sheet.title, origin.row, origin.col)
+                        native_cells[key] = native_cells.get(key, True) and picture_fits_cell(
+                            sheet, image.anchor
+                        )
+        finally:
+            book.close()
     for group in doc.groups:
         if group.label.value == "sheet":
             sheets[group.self_ref] = {"sheet": group.name, "data": [], "merges": []}
@@ -77,7 +95,9 @@ def spreadsheet(doc):
                     "sheet": sheet["sheet"],
                     "row": row + 1,
                     "col": col,
-                    "singleRow": box.b == box.t + 1,
+                    "singleRow": native_cells.get(
+                        (sheet["sheet"], row, col), box.b == box.t + 1
+                    ),
                     "image": image_data(item),
                 }
             )
@@ -87,8 +107,7 @@ def spreadsheet(doc):
 
 
 def office(doc):
-    blocks, cells, nearby = [], {}, {}
-    cell_contents = set()
+    blocks, cell_contents = [], set()
     for table in doc.tables:
         for cell in table.data.table_cells:
             ref = getattr(cell, "ref", None)
@@ -100,62 +119,67 @@ def office(doc):
     items = [
         item for item, _ in doc.iterate_items() if item.self_ref not in cell_contents
     ]
+
+    def image(picture, caption="", table_row=None, table_col=None, headers=None, row=None):
+        return {
+            "page": picture.prov[0].page_no if picture.prov else 1,
+            "picture": True,
+            "image": image_data(picture),
+            "caption": " ".join(filter(None, [picture.caption_text(doc), caption])),
+            "sourceCaption": picture.caption_text(doc),
+            "headers": headers or [],
+            "row": row or [],
+            "tableRow": table_row,
+            "tableColumn": table_col,
+        }
+
     for index, item in enumerate(items):
         page = item.prov[0].page_no if item.prov else 1
         if isinstance(item, PictureItem):
             neighbors = items[max(0, index - 1) : index] + items[index + 1 : index + 2]
-            nearby[item.self_ref] = " ".join(
+            context = " ".join(
                 other.text
                 for other in neighbors
                 if isinstance(other, TextItem)
                 and (not other.prov or other.prov[0].page_no == page)
             )
+            blocks.append(image(item, context))
         elif isinstance(item, TextItem):
             if item.text.strip():
                 blocks.append({"page": page, "text": item.text})
         elif isinstance(item, TableItem):
             rows = [[c.text for c in row] for row in item.data.grid]
-            blocks.append({"page": page, "rows": rows})
+            if not rows:
+                continue
+            embedded = []
             for cell in item.data.table_cells:
                 ref = getattr(cell, "ref", None)
                 if ref:
-                    cells[ref.cref] = (rows[0], rows[cell.start_row_offset_idx])
-    for picture in doc.pictures:
-        page = picture.prov[0].page_no if picture.prov else 1
-        node = picture
-        while node.parent and node.self_ref not in cells:
-            node = node.parent.resolve(doc)
-        headers, row = cells.get(node.self_ref, ([], []))
-        blocks.append(
-            {
-                "page": page,
-                "picture": True,
-                "image": image_data(picture),
-                "caption": " ".join(
-                    filter(
-                        None, [picture.caption_text(doc), nearby.get(picture.self_ref)]
+                    r = cell.start_row_offset_idx
+                    embedded.extend(
+                        image(
+                            child, table_row=r + 1, table_col=cell.start_col_offset_idx + 1,
+                            headers=rows[0], row=rows[r],
+                        )
+                        for child, _ in doc.iterate_items(root=ref.resolve(doc))
+                        if isinstance(child, PictureItem)
                     )
-                ),
-                "headers": headers,
-                "row": row,
-            }
-        )
+            blocks.append({"page": page, "rows": rows, "embedded": embedded})
     return {"blocks": blocks, "pageCount": max(len(doc.pages), 1)}
 
 
 def pdf(doc):
-    pages = {page: {"regions": [], "lines": []} for page in doc.pages}
+    pages = {page: {"regions": [], "lines": [], "tables": []} for page in doc.pages}
     for item in [*doc.texts, *doc.pictures]:
         for prov in item.prov:
             page = pages[prov.page_no]
             size = doc.pages[prov.page_no].size
             box = prov.bbox.to_top_left_origin(page_height=size.height)
             if isinstance(item, PictureItem):
-                if (
-                    box.width < 5
-                    or box.height < 5
-                    or box.area() > size.width * size.height * 0.8
-                ):
+                if box.area() > size.width * size.height * 0.8:
+                    page["scannedImage"] = True
+                    continue
+                if box.width < 5 or box.height < 5:
                     continue
                 norm = box.normalized(size)
                 page["regions"].append(
@@ -165,7 +189,12 @@ def pdf(doc):
                     ]
                 )
             else:
-                page["lines"].append([item.text, (box.t + box.b) * 500 / size.height])
+                norm = box.normalized(size)
+                page["lines"].append([
+                    item.text,
+                    (box.t + box.b) * 500 / size.height,
+                    [max(0, min(1000, round(v * 1000))) for v in (norm.l, norm.t, norm.r, norm.b)],
+                ])
     return {"pages": pages}
 
 
@@ -176,12 +205,26 @@ def pdf_table_images(pages, source):
     with pdfplumber.open(BytesIO(source)) as pdf_file:
         for page in pdf_file.pages:
             original = pages.get(page.page_number)
-            if not original or not original["regions"]:
+            if not original:
                 continue
             matches = {}
             for table in page.find_tables():
                 header, image_cols = [], []
-                for row, values in zip(table.rows, table.extract()):
+                def normalized(cell):
+                    if not cell:
+                        return None
+                    return [
+                        max(0, min(1000, round(v * 1000 / (page.width if i % 2 == 0 else page.height))))
+                        for i, v in enumerate(cell)
+                    ]
+
+                raw = table.extract()
+                original["tables"].append([
+                    {"values": [" ".join((v or "").split()) for v in values],
+                     "boxes": [normalized(cell) for cell in row.cells]}
+                    for row, values in zip(table.rows, raw)
+                ])
+                for row, values in zip(table.rows, raw):
                     values = [" ".join((v or "").split()) for v in values]
                     cols = [
                         i
@@ -235,6 +278,12 @@ def main():
         output = parse_quote(sys.stdin.buffer.read(), ext)
         sys.stdout.buffer.write(json.dumps(output, ensure_ascii=False).encode("utf-8"))
         return
+    if len(sys.argv) == 3 and sys.argv[2] == "quote-pictures":
+        from quote_catalog import quote_pictures
+
+        output = quote_pictures(sys.stdin.buffer.read())
+        sys.stdout.buffer.write(json.dumps(output, ensure_ascii=False).encode("utf-8"))
+        return
     fmt = {
         "xlsx": InputFormat.XLSX,
         "docx": InputFormat.DOCX,
@@ -246,7 +295,9 @@ def main():
         allowed_formats=[fmt],
         format_options={
             InputFormat.MD: MarkdownFormatOption(
-                backend_options=MarkdownBackendOptions(fetch_images=True)
+                backend_options=MarkdownBackendOptions(
+                    fetch_images=True, enable_local_fetch=False, enable_remote_fetch=False
+                )
             ),
             InputFormat.PDF: NativePdfFormatOption(
                 pipeline_options=NativePdfPipelineOptions(
@@ -261,9 +312,10 @@ def main():
     )
     if result.status != ConversionStatus.SUCCESS:
         raise ValueError("文档未完整解析")
-    output = (spreadsheet if ext == "xlsx" else pdf if ext == "pdf" else office)(
-        result.document
-    )
+    if ext == "xlsx":
+        output = spreadsheet(result.document, source)
+    else:
+        output = (pdf if ext == "pdf" else office)(result.document)
     if ext == "pdf":
         pdf_table_images(output["pages"], source)
     sys.stdout.buffer.write(

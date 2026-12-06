@@ -70,6 +70,7 @@ export function changeFaq(db, method, input) {
         if (seen.has(ref.documentId)) continue;
         seen.add(ref.documentId);
         const { name, size, contentType } = JSON.parse(saved.metadata);
+        if (contentType === 'video/mp4') throw fail(400, 'MP4 原片请在客户原邮件中手动选择。');
         attachments.push({
           productId: ref.productId,
           documentId: ref.documentId,
@@ -119,6 +120,7 @@ export function replyOriginals(knowledge, originals, existing = []) {
     ...existing,
     ...originals.map((a) => {
       const doc = knowledge.documents.get(a.productId, a.documentId);
+      if (doc.contentType === 'video/mp4') throw fail(409, 'MP4 原片请在客户原邮件中手动选择。');
       return {
         id: a.documentId,
         name: doc.name,

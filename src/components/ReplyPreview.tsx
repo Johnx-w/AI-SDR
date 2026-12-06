@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import type { MailMaterialEvidence, MailMaterialReview } from '../services/mailConversations';
+import { OriginalRows } from './price-catalog/SupplierQuote';
 import { sourceUrl } from '../services/materials';
 
 export interface ReplySource {
@@ -90,6 +93,182 @@ export function ReplySources({ sources, reason }: { sources: ReplySource[]; reas
           </p>
         );
       })}
+    </details>
+  );
+}
+
+const materialKinds = { quote: '报价', picture: '配图', video: '视频原片', fact: '资料事实' };
+const materialStates = { used: '已采用', candidate: '候选', blocked: '待核对', stale: '需复核' };
+
+function EvidenceItem({
+  item,
+  onSource,
+  onChoose,
+  disabled,
+}: {
+  item: MailMaterialEvidence;
+  onSource: (item: MailMaterialEvidence) => void;
+  onChoose?: (id: string) => void;
+  disabled?: boolean;
+}) {
+  const { file, version, productId, documentId } = item;
+  const original = productId && documentId ? sourceUrl(productId, documentId) : '';
+  const label = [item.model, item.configuration].filter(Boolean).join(' ');
+  return (
+    <article className="mail-material-evidence">
+      <strong>
+        {materialKinds[item.kind]} · {materialStates[item.status]}
+        {label && ' · ' + label}
+      </strong>
+      {item.reason && <p>{item.reason}</p>}
+      {file && (
+        <p>
+          {item.supplier && item.supplier + ' · '}
+          {file} · v{version}
+          {item.sheet && ' · ' + item.sheet}
+          {item.ref && ' · ' + item.ref}
+        </p>
+      )}
+      {!!item.conflictRefs?.length && <p>需核对的原表位置 {item.conflictRefs.join('、')}</p>}
+      {!!item.fields?.length && (
+        <ul>
+          {item.fields
+            .filter((field) => field.value || field.raw)
+            .map((field) => (
+              <li key={field.field}>
+                {field.field}　原值 {field.raw || '空白'} · {field.edited ? '人工值' : '校对值'}{' '}
+                {field.value || '空白'}
+              </li>
+            ))}
+        </ul>
+      )}
+      {item.name && item.kind === 'picture' && <p>{item.name}</p>}
+      {original && (
+        <div className="mail-material-evidence-actions">
+          {item.sheet ? (
+            <button type="button" className="kb-text" onClick={() => onSource(item)}>
+              查看原表位置
+            </button>
+          ) : (
+            <a href={original} target="_blank" rel="noreferrer">
+              打开原件
+            </a>
+          )}
+          {item.assetId && (
+            <a
+              href={original + '/photos/' + encodeURIComponent(item.assetId)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              查看原图
+            </a>
+          )}
+          {item.selectable && item.status === 'candidate' && onChoose && (
+            <button
+              type="button"
+              className="btn subtle"
+              onClick={() => onChoose(item.id)}
+              disabled={disabled}
+            >
+              采用此报价
+            </button>
+          )}
+        </div>
+      )}
+      {!!item.alternatives?.length && (
+        <details>
+          <summary>查看现行资料</summary>
+          {item.alternatives.map((candidate) => (
+            <EvidenceItem key={candidate.id} item={candidate} onSource={onSource} />
+          ))}
+        </details>
+      )}
+    </article>
+  );
+}
+
+export function ReplyMaterialSources({
+  review,
+  onChoose,
+  onRegenerate,
+  disabled,
+}: {
+  review: MailMaterialReview;
+  onChoose: (id: string) => void;
+  onRegenerate: () => void;
+  disabled: boolean;
+}) {
+  const [source, setSource] = useState<{
+    id: string;
+    name: string;
+    sheet: string;
+    path: string;
+    refs: string[];
+  }>();
+  const openSource = (item: MailMaterialEvidence) => {
+    if (!item.file || !item.sheet || !item.productId || !item.documentId) return;
+    const positions = item.fields?.length
+      ? [
+          item.ref,
+          ...(item.conflictRefs || []),
+          ...item.fields.flatMap((field) => [field.originalRef, field.sourceRef]),
+        ]
+      : [item.range || item.ref];
+    const refs = [
+      ...new Set(positions.flatMap((position) => position?.match(/\b[A-Z]+\d+\b/gu) || [])),
+    ];
+    setSource({
+      id: item.id,
+      name: item.file,
+      sheet: item.sheet,
+      refs,
+      path:
+        '/' +
+        encodeURIComponent(item.productId) +
+        '/document/' +
+        encodeURIComponent(item.documentId),
+    });
+  };
+  const visibleSource =
+    source &&
+    review.items.some((item) =>
+      [item, ...(item.alternatives || [])].some(
+        (evidence) => !evidence.restricted && evidence.id === source.id,
+      ),
+    );
+  const stale = review.items.filter((item) => item.status === 'stale' && item.used).length;
+  return (
+    <details className="mail-conversation-source mail-material-review">
+      <summary>
+        查看回复依据{review.items.length ? ' · ' + review.items.length : ''}
+        {stale ? ' · ' + stale + ' 项需复核' : ''}
+      </summary>
+      {review.reason && <p>{review.reason}</p>}
+      {review.photoNote && <p>{review.photoNote}</p>}
+      {review.items.map((item) => (
+        <EvidenceItem
+          key={item.id}
+          item={item}
+          onSource={openSource}
+          onChoose={onChoose}
+          disabled={disabled}
+        />
+      ))}
+      {visibleSource && source && (
+        <OriginalRows
+          key={source.id}
+          path={source.path}
+          name={source.name}
+          region={{ sheet: source.sheet, mapping: { headerStart: 1 } }}
+          focus={source.refs}
+          onClose={() => setSource(undefined)}
+        />
+      )}
+      {review.canRegenerate && (
+        <button type="button" className="btn subtle" onClick={onRegenerate} disabled={disabled}>
+          按当前资料重新起草
+        </button>
+      )}
     </details>
   );
 }

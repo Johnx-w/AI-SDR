@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import { convertDocument } from './docling.mjs';
 import { checkOfficeArchive, columnName } from './product-workbooks.mjs';
@@ -10,9 +11,9 @@ export async function readQuoteCatalog(file) {
     .slice(1)
     .toLowerCase()
     .replace(/^markdown$/, 'md');
-  if (!['pdf', 'docx', 'xlsx', 'md'].includes(kind))
+  if (!['pdf', 'docx', 'md'].includes(kind))
     throw fail(400, '报价清单支持 PDF、Excel、Word 和 Markdown。');
-  if (['docx', 'xlsx'].includes(kind)) checkOfficeArchive(file.bytes);
+  if (kind === 'docx') checkOfficeArchive(file.bytes);
   const data = await convertDocument(file.bytes, kind, { quote: true });
   if (data.error) throw fail(422, data.error);
   const sheets = new Map(),
@@ -43,6 +44,9 @@ export async function readQuoteCatalog(file) {
     f.images.map((im) => ({
       label: f.label,
       source: f.source,
+      ...(f.review
+        ? { reviewKey: createHash('sha256').update(f.source).update(im.data).digest('hex') }
+        : {}),
       jpeg: Buffer.from(im.data, 'base64'),
     })),
   );
@@ -56,7 +60,12 @@ export async function readQuoteCatalog(file) {
       sheets: [...sheets].map(([name, rows]) => ({ name, rows })),
       rowCount: rows.length,
       terms: data.terms,
-      figures: figures.map(({ label, source }, index) => ({ label, source, index })),
+      figures: figures.map(({ label, source, reviewKey }, index) => ({
+        label,
+        source,
+        index,
+        ...(reviewKey ? { reviewKey } : {}),
+      })),
       pageCount: data.pageCount || undefined,
       facts: [],
       // File-level footnotes have no verified product scope; keep them out of reply evidence.

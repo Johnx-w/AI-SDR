@@ -12,6 +12,30 @@ export function mentionsModel(text, model) {
     new RegExp('(?<!' + token + ')' + escape(model) + '(?!' + token + ')', 'iu').test(text)
   );
 }
+const applicableToken = '[a-z0-9_/\\-‐‑–]';
+const inapplicablePrefix =
+  /(?:不适用|不需要|不接受|不要|没有|不是|排除|\b(?:no|not|without|except|excluding)\b)\s*(?:(?:the|a|an)\s+)?$/iu;
+
+export function mentionsApplicableValue(query, value) {
+  if (!value) return false;
+  const term = new RegExp(
+    '(?<!' +
+      applicableToken +
+      ')' +
+      escape(value.normalize('NFKC')) +
+      '(?!' +
+      applicableToken +
+      ')',
+    'giu',
+  );
+  const text = query.normalize('NFKC');
+  const mentions = [...text.matchAll(term)];
+  return (
+    mentions.length > 0 &&
+    mentions.every(({ index }) => !inapplicablePrefix.test(text.slice(0, index)))
+  );
+}
+
 const meta =
   /来源|出处|备注|待核|核对|source|warning|notes?|别名|aliases?|配置|适用条件|conditions?|configuration|variant|^单位$|^unit$/iu;
 const modelHeader =
@@ -71,7 +95,7 @@ export function workbookParameters(rows) {
 export function prepareParameters(items) {
   const grouped = new Map();
   for (const p of items) {
-    if (!clean(p.item) || !clean(p.field) || !clean(p.value))
+    if ((!clean(p.item) && !p.evidence?.length) || !clean(p.field) || !clean(p.value))
       throw fail('每个参数须包含型号、参数名和原值');
     if (dimensions.test(p.field) && /\d/u.test(p.value) && !unit.test(p.value))
       p.issue = '请在原值中补齐计量单位';
@@ -181,6 +205,7 @@ function pickFields(rows, question) {
 }
 const commerce =
   /报价|价格|定金|付款|库存|认证|交期|运费|price|quote|deposit|payment|stock|certif|lead time|shipping|warranty/iu;
+const identifiersIn = (query) => query.match(/\b[a-z]+[-_]?\d+[a-z0-9_/-]*\b/giu) || [];
 export function parameterAnswer(
   products,
   knowledge,
@@ -189,6 +214,7 @@ export function parameterAnswer(
   zh,
   forDraft,
   searchWords = [],
+  independentQuoteFacts = false,
 ) {
   const sources = [];
   let requestedCount = 0,
@@ -212,7 +238,17 @@ export function parameterAnswer(
       : requestedConfigurations.length
         ? matches.filter((p) => requestedConfigurations.every((re) => re.test(p.conditions || '')))
         : matches;
-    const picked = pickFields(scoped, [lookup, ...searchWords].join(' '));
+    const applicable = independentQuoteFacts
+      ? matches.filter(
+          (p) =>
+            p.evidence?.length &&
+            mentionsApplicableValue(identifiers, p.item) &&
+            (!p.conditions || mentionsApplicableValue(lookup, p.conditions)) &&
+            !commerce.test([p.field, p.value, p.conditions].join(' ')) &&
+            !/[$€£]|\b(?:usd|eur|gbp|cny|rmb|aud|cad)\b/iu.test(p.value),
+        )
+      : scoped;
+    const picked = pickFields(applicable, [lookup, ...searchWords].join(' '));
     requestedCount = Math.max(requestedCount, picked.requested.length);
     if (
       !explicit.length &&
@@ -229,6 +265,22 @@ export function parameterAnswer(
         parameter: true,
       });
     }
+  }
+  if (independentQuoteFacts) {
+    const modelNames = new Set(sources.map((s) => norm(s.item)));
+    const mentionedModels = identifiersIn(lookup);
+    if (modelNames.size !== 1 || mentionedModels.some((model) => !modelNames.has(norm(model))))
+      return [];
+    return [...Map.groupBy(sources, (p) => norm(p.field)).values()]
+      .flatMap((group) => {
+        const explicit = group.filter((p) => p.conditions);
+        const applicable = explicit.length ? explicit : group;
+        const unique = new Set(
+          applicable.map((p) => JSON.stringify([norm(p.value), norm(p.conditions)])),
+        );
+        return unique.size === 1 ? [applicable[0]] : [];
+      })
+      .slice(0, 12);
   }
   if (!mentioned) return null;
   const keys = new Set(

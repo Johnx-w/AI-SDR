@@ -4,6 +4,7 @@ import { LoaderCircle, Paperclip, Send, Sparkles, Trash2, Type, X } from 'lucide
 import type {
   MailConversationDetail,
   MailDraftContent,
+  MailMaterialChoice,
   MailReplyAttachment,
   MailReplyDraft,
   MailReplyRecord,
@@ -12,7 +13,7 @@ import { mailConversationsApi } from '../services/mailConversations';
 import { plainTextHtml, replyRecipient, validateMailAttachments } from '../services/mailHtml';
 import { MailRichEditor } from './MailRichEditor';
 import { outreachApi } from '../outreachApi';
-import { ReplySources } from './ReplyPreview';
+import { ReplyMaterialSources, ReplySources } from './ReplyPreview';
 
 const contentKey = (draft: MailDraftContent) => JSON.stringify(draft);
 const textError = (error: unknown) =>
@@ -118,6 +119,14 @@ export function MailReplyComposer({
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'changed' | 'error'>('saved');
   const [sending, setSending] = useState(false);
   const previewDialog = useRef<HTMLDialogElement>(null);
+  const materialDialog = useRef<HTMLDialogElement>(null);
+  const [choices, setChoices] = useState<MailMaterialChoice[]>([]);
+  const [choicePage, setChoicePage] = useState({ page: 1, total: 0, pageSize: 20 });
+  const choiceRequest = useRef(0);
+  const [choicesLoading, setChoicesLoading] = useState(false);
+  const [choicesError, setChoicesError] = useState('');
+  const [materialReview, setMaterialReview] = useState<MailReplyDraft['materialReview']>();
+  const materialsStale = materialReview?.items.some((item) => item.status === 'stale' && item.used);
   const [previewPhoto, setPreviewPhoto] = useState<MailReplyAttachment>();
   const [generating, setGenerating] = useState(false);
   const generationLock = useRef(false);
@@ -160,7 +169,7 @@ export function MailReplyComposer({
       bodyText: draft.bodyText,
       attachments: draft.attachments || [],
     };
-    appendSignature.current = false;
+    appendSignature.current = !value.bodyText.trim();
     revision.current = draft.revision;
     savedKey.current = contentKey(value);
     contentRef.current = value;
@@ -168,6 +177,7 @@ export function MailReplyComposer({
     setEditorHtml(value.bodyHtml || plainTextHtml(value.bodyText));
     setEditorReset((n) => n + 1);
     setProvenance(draft.provenance);
+    setMaterialReview(draft.materialReview);
     setSaveState('saved');
   }, []);
 
@@ -209,6 +219,7 @@ export function MailReplyComposer({
           savedKey.current = contentKey(value);
           if (mounted.current) {
             setProvenance(draft.provenance);
+            setMaterialReview(draft.materialReview);
             setSaveState(contentKey(contentRef.current) === savedKey.current ? 'saved' : 'changed');
           }
           return draft;
@@ -284,6 +295,7 @@ export function MailReplyComposer({
       setEditorReset((n) => n + 1);
       appendSignature.current = true;
       setProvenance(undefined);
+      setMaterialReview(undefined);
       setSaveState('saved');
     } catch (reason) {
       if (mounted.current) setError(textError(reason));
@@ -292,7 +304,15 @@ export function MailReplyComposer({
     }
   }
   async function send() {
-    if (sending || !canSend || readFailed || uncertain || readingFiles || generationLock.current)
+    if (
+      sending ||
+      !canSend ||
+      readFailed ||
+      uncertain ||
+      readingFiles ||
+      materialsStale ||
+      generationLock.current
+    )
       return;
     if (!content.bodyText.trim() || content.bodyText.trim() === replyContext?.signature?.trim()) {
       setError('请填写回复内容。');
@@ -347,6 +367,7 @@ export function MailReplyComposer({
         setEditorReset((n) => n + 1);
         appendSignature.current = true;
         setProvenance(undefined);
+        setMaterialReview(undefined);
         attempt.current = null;
       } else if (response.reply.status === 'failed') attempt.current = null;
     } catch (reason) {
@@ -397,18 +418,76 @@ export function MailReplyComposer({
   else if (!replyContext?.draftModel) generateReason = '请先在 API 连接中配置起草模型';
   const busy =
     loading || readFailed || sending || discarding || readingFiles || !!uncertain || !!pendingReply;
-  async function generateDraft() {
-    if (generateReason || busy || generationLock.current) return;
+  async function loadAttachmentOptions(page: number) {
+    const source = contentRef.current.replyToMessageId;
+    const request = ++choiceRequest.current;
+    setChoicesError('');
+    setChoicesLoading(true);
+    try {
+      await persist(contentRef.current);
+      const { choices, ...result } = await mailConversationsApi.materialAttachments(
+        conversation.id,
+        source,
+        page,
+      );
+      if (mounted.current && request === choiceRequest.current) {
+        setChoices(choices);
+        setChoicePage(result);
+      }
+    } catch (reason) {
+      if (mounted.current && request === choiceRequest.current) setChoicesError(textError(reason));
+    } finally {
+      if (mounted.current && request === choiceRequest.current) setChoicesLoading(false);
+    }
+  }
+
+  function showAttachmentOptions() {
+    setChoices([]);
+    setChoicePage({ page: 1, total: 0, pageSize: 20 });
+    materialDialog.current?.showModal();
+    void loadAttachmentOptions(1);
+  }
+
+  async function addMaterial(choice: MailMaterialChoice) {
+    if (generationLock.current) return;
+    generationLock.current = true;
+    setReadingFiles(true);
+    setChoicesError('');
+    try {
+      await persist(contentRef.current);
+      const { draft } = await mailConversationsApi.addMaterialAttachment(
+        conversation.id,
+        contentRef.current.replyToMessageId,
+        revision.current || 0,
+        choice,
+      );
+      if (mounted.current) {
+        adoptDraft(draft);
+        materialDialog.current?.close();
+      }
+    } catch (reason) {
+      if (mounted.current) setChoicesError(textError(reason));
+    } finally {
+      generationLock.current = false;
+      if (mounted.current) setReadingFiles(false);
+    }
+  }
+  async function generateDraft(replace = false, quoteId?: string) {
+    if ((!replace && generateReason) || busy || generationLock.current || !sourceEligible) return;
+    if (replace && !window.confirm('重新起草会替换当前正文和报价配图。保留其他已添加的附件。'))
+      return;
     generationLock.current = true;
     setGenerating(true);
     setError('');
     try {
-      await saving.current.catch(() => null);
+      if (replace) await persist(contentRef.current);
+      else await saving.current.catch(() => null);
       if (!mounted.current) return;
       const { draft } = await mailConversationsApi.generateDraft(
         conversation.id,
         contentRef.current.replyToMessageId,
         revision.current || 0,
+        replace ? { replace: true, quoteId } : undefined,
       );
       if (mounted.current) adoptDraft(draft);
     } catch (reason) {
@@ -513,17 +592,27 @@ export function MailReplyComposer({
               {provenance.photoNote.replace('请从该型号选图并核对品类', '请核对品类')}
             </p>
           )}
-          {provenance && (
+          {provenance && (!materialReview || provenance.sources.length > 0) && (
             <ReplySources
               sources={provenance.sources}
               reason={provenance.reason?.replace('请从该型号选图并核对品类', '请核对品类')}
+            />
+          )}
+          {materialReview && (
+            <ReplyMaterialSources
+              review={materialReview}
+              onChoose={(quoteId) => void generateDraft(true, quoteId)}
+              onRegenerate={() => void generateDraft(true)}
+              disabled={busy || generating || !sourceEligible}
             />
           )}
           <MailRichEditor
             key={editorReset}
             formatting={formatting}
             initialHtml={editorHtml}
-            disabled={!canReply || sending || generating || !!uncertain || !!pendingReply}
+            disabled={
+              !canReply || sending || generating || readingFiles || !!uncertain || !!pendingReply
+            }
             onChange={(value) => {
               if (generationLock.current) return;
               const sig =
@@ -652,6 +741,7 @@ export function MailReplyComposer({
                 !!uncertain ||
                 !!pendingReply ||
                 readingFiles ||
+                materialsStale ||
                 discarding
               }
               onClick={() => void send()}
@@ -666,11 +756,98 @@ export function MailReplyComposer({
                 !canReply || sending || generating || readingFiles || !!uncertain || !!pendingReply
               }
               title="添加附件（最多 10 个，共 10 MB）"
-              onClick={() => fileInput.current?.click()}
+              onClick={() => void showAttachmentOptions()}
             >
               <Paperclip size={15} />
               {readingFiles ? '读取附件…' : '添加附件'}
             </button>
+            <dialog
+              className="reply-attachment-dialog"
+              aria-label="添加回复附件"
+              ref={materialDialog}
+            >
+              <header>
+                <strong>添加附件</strong>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="关闭附件选择"
+                  onClick={() => materialDialog.current?.close()}
+                >
+                  <X size={16} />
+                </button>
+              </header>
+              <button
+                type="button"
+                className="btn subtle"
+                onClick={() => {
+                  materialDialog.current?.close();
+                  fileInput.current?.click();
+                }}
+              >
+                从电脑上传
+              </button>
+              <h3>素材库</h3>
+              {choicesLoading ? (
+                <p>正在检查可用素材…</p>
+              ) : !choices.length ? (
+                <p>当前没有可添加的素材附件。</p>
+              ) : (
+                <ul>
+                  {choices.map((choice) => (
+                    <li key={choice.id}>
+                      <span>
+                        {choice.name}
+                        <small>
+                          {choice.kind === 'video'
+                            ? '视频原片'
+                            : choice.model +
+                              (choice.configuration ? ' · ' + choice.configuration : '')}{' '}
+                          · {sizeLabel(choice.size)}
+                        </small>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn subtle"
+                        aria-label={'添加 ' + choice.name}
+                        disabled={readingFiles}
+                        onClick={() => void addMaterial(choice)}
+                      >
+                        添加
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {choicePage.total > choicePage.pageSize && (
+                <nav aria-label="素材分页" className="mail-material-evidence-actions">
+                  <button
+                    type="button"
+                    className="btn subtle"
+                    disabled={choicesLoading || readingFiles || choicePage.page === 1}
+                    onClick={() => void loadAttachmentOptions(choicePage.page - 1)}
+                  >
+                    上一页
+                  </button>
+                  <span>
+                    第 {choicePage.page} / {Math.ceil(choicePage.total / choicePage.pageSize)} 页
+                  </span>
+                  <button
+                    type="button"
+                    className="btn subtle"
+                    disabled={
+                      choicesLoading ||
+                      readingFiles ||
+                      choicePage.page * choicePage.pageSize >= choicePage.total
+                    }
+                    onClick={() => void loadAttachmentOptions(choicePage.page + 1)}
+                  >
+                    下一页
+                  </button>
+                </nav>
+              )}
+              {choicesError && <p role="alert">{choicesError}</p>}
+            </dialog>
             <input
               ref={fileInput}
               className="mail-file-input"

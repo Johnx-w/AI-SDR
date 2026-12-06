@@ -1,7 +1,12 @@
+import { quoteRevisionPage } from './supplier-quote-revisions.mjs';
+import { mapQuoteRegion, quoteTemplate } from './quote-mapping.mjs';
+import { supplierPictureId, supplierQuoteTargets } from './supplier-quote-review.mjs';
+import { sourceRows } from './supplier-workbooks.mjs';
+import { legacyWorkbookType } from './legacy-workbooks.mjs';
 import { sendStoredFile } from './file-response.mjs';
 import { listFaq, changeFaq } from './material-faq.mjs';
 import { listReplyFiles } from './reply-files.mjs';
-import { regionImage } from './parameter-extraction.mjs';
+import { pdfPageImage, regionImage, withPdf } from './parameter-extraction.mjs';
 import { randomUUID } from 'node:crypto';
 import { MaterialLibrary } from './materials.mjs';
 import { materialType, types } from './material-formats.mjs';
@@ -120,6 +125,18 @@ export async function handleMaterials({
 }) {
   const method = request.method,
     endpoint = url.pathname.slice('/api/v1/materials'.length);
+  if (endpoint === '/quote-template' && method === 'GET') {
+    const bytes = await quoteTemplate();
+    response.writeHead(200, {
+      'Content-Type': workbookType,
+      'Content-Disposition':
+        "attachment; filename=quote-template.xlsx; filename*=UTF-8''" +
+        encodeURIComponent('供应商报价模板.xlsx'),
+      'Content-Length': bytes.length,
+      'Cache-Control': 'private, no-store',
+    });
+    return response.end(bytes);
+  }
   if (endpoint === '/faq') {
     if (method === 'GET')
       return json(response, 200, listFaq(knowledge.db, Object.fromEntries(url.searchParams)));
@@ -205,7 +222,7 @@ export async function handleMaterials({
     throw fail(405, '图片操作不支持此方法');
   }
   const match =
-    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure))?)?)?$/.exec(
+    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page|source-rows|quote-mapping|quote-targets|quote-revision))?)?)?$/.exec(
       path,
     );
   const [, id, op, docId, rows] = match || [];
@@ -231,7 +248,10 @@ export async function handleMaterials({
   if (method === 'POST' && (!path || (op === 'versions' && !docId))) {
     const name = q.name || '',
       type = materialType(name);
-    if (!type) throw fail(400, '不支持该文件类型');
+    if (!type) {
+      if (/\.doc$/iu.test(name)) throw fail(400, '请在 Word 中另存为 .docx，再上传原件');
+      throw fail(400, '不支持该文件类型');
+    }
     const key = request.headers['idempotency-key'];
     if (parts !== (request.headers['content-range'] !== undefined))
       throw fail(400, '素材分段请求无效');
@@ -250,6 +270,7 @@ export async function handleMaterials({
         name,
         mode: q.mode,
         workbookMappings,
+        supplier: q.supplier,
         site: q.site || '',
         category: q.category || '',
         version: q.version === undefined ? undefined : Number(q.version),
@@ -264,8 +285,9 @@ export async function handleMaterials({
       return data;
     };
     if (
+      type !== types.mp4 &&
       (isPagedMaterial(type) ||
-        [workbookType, types.md].includes(type) ||
+        [workbookType, legacyWorkbookType, types.md].includes(type) ||
         ['model_parameters', 'rich_layout_recognition', quoteMode].includes(q.mode)) &&
       q.mode !== 'asset_only' &&
       respondAsync
@@ -286,13 +308,22 @@ export async function handleMaterials({
     if (!Number.isSafeInteger(revision) || revision >= version) throw fail(400, '请选择历史版本');
     const prior = library.detail(id, revision).product;
     const product = knowledge.save(
-      { ...prior, version, status: 'draft', approvedBy: '' },
+      {
+        ...prior,
+        version,
+        status: 'draft',
+        approvedBy: '',
+        quoteReviewSet: undefined,
+        quoteRevisionSet: undefined,
+      },
       { expectedVersion: version },
     );
     onChange?.();
     return json(response, 200, { id, version: product.version });
   }
   if (id && op === 'extract' && docId && method === 'POST') {
+    if (knowledge.documents.list(id).some((d) => d.id === docId && d.contentType === types.mp4))
+      throw fail(400, 'MP4 仅保存原件，无需解析。');
     if (q.reparse === '1') {
       const { product, documents } = library.detail(id);
       if (
@@ -301,7 +332,24 @@ export async function handleMaterials({
       )
         throw fail(409, '只能重新解析当前在用版本。');
     }
+    const current = library.get(id);
+    const document = knowledge.documents.list(id).find((d) => d.id === docId);
+    const supplierRevision =
+      current.documentIds?.[0] === docId &&
+      (current.quoteRevisionSet || document?.extraction?.quoteRegions) &&
+      [workbookType, legacyWorkbookType].includes(document?.contentType) &&
+      (q.reparse === '1' || current.quoteRevisionSet);
     const extract = async (onPage) => {
+      if (supplierRevision) {
+        const expected = q.version === undefined ? current.version : Number(q.version);
+        const saved = await library.parseQuoteRevision(id, docId, expected, {
+          env: getEnv(),
+          fetchImpl,
+          onPage,
+        });
+        onChange?.();
+        return { ok: true, version: saved.version };
+      }
       await knowledge.documents.extract(id, docId, {
         env: getEnv(),
         fetchImpl,
@@ -315,19 +363,87 @@ export async function handleMaterials({
     if (respondAsync) return json(response, 202, processMaterial(jobs, extract));
     return json(response, 200, await extract());
   }
+  if (id && op === 'document' && docId && rows === 'quote-mapping' && method === 'POST') {
+    const value = await mapQuoteRegion(library, id, docId, await readJson(request, 16 * 1024));
+    if (value.version) onChange?.();
+    return json(response, 200, value);
+  }
+  if (id && op === 'document' && docId && rows === 'source-rows' && method === 'GET')
+    return json(
+      response,
+      200,
+      sourceRows(knowledge.documents.workbookBytes(id, docId), q.sheet, q.start, q.focus),
+    );
   if (id && op === 'document' && docId && method === 'GET') {
+    if (rows === 'quote-revision') {
+      const product = library.atVersion(id, q.revision);
+      if (!product.documentIds?.includes(docId)) throw fail(404, '该版本没有此报价原件');
+      return json(response, 200, quoteRevisionPage(knowledge.db, product, { id: docId }, q));
+    }
+    if (rows === 'quote-targets') {
+      const product = library.get(id);
+      if (!product.documentIds?.includes(docId)) throw fail(404, '报价原件不存在');
+      return json(response, 200, supplierQuoteTargets(knowledge.db, product, docId, q));
+    }
+    if (rows === 'review-image') {
+      const picture = knowledge.db
+        .prepare(
+          'SELECT a.jpeg FROM product_review_images a JOIN product_documents d ON d.id=a.document_id WHERE d.product_id=? AND d.id=? AND a.id=?',
+        )
+        .get(id, docId, q.key ?? '');
+      if (!picture) throw fail(404, '原文配图不存在');
+      response.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return response.end(Buffer.from(picture.jpeg));
+    }
+    if (rows === 'pdf-page') {
+      const page = Number(q.page);
+      const file = knowledge.documents.get(id, docId);
+      if (file.contentType !== types.pdf || !Number.isSafeInteger(page) || page < 1)
+        throw fail(404, 'PDF 原页不存在');
+      const pixels = await withPdf(file.bytes, async (document) => {
+        if (page > document.getPageCount()) throw fail(404, 'PDF 原页不存在');
+        const original = document.getPage(page - 1);
+        try {
+          return await pdfPageImage(original);
+        } finally {
+          original.close();
+        }
+      });
+      response.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return response.end(pixels);
+    }
     if (rows === 'figure') {
       const figure = knowledge.db
         .prepare(
           'SELECT f.jpeg FROM product_quote_figures f JOIN product_documents d ON d.id=f.document_id WHERE d.product_id=? AND f.document_id=? AND f.idx=?',
         )
         .get(id, docId, q.index ?? -1);
-      if (!figure) throw fail(404, '系列参考图不存在');
+      let bytes = figure?.jpeg;
+      if (!bytes) {
+        const image = knowledge.db
+          .prepare(
+            `SELECT json_extract(f.value,'$.reviewKey') key
+          FROM product_documents d, json_each(d.extraction,'$.figures') f
+          WHERE d.product_id=? AND d.id=? AND json_extract(f.value,'$.sha') IS NOT NULL
+          AND json_extract(f.value,'$.index')=CAST(? AS INTEGER)`,
+          )
+          .get(id, docId, q.index ?? -1);
+        if (!image) throw fail(404, '原表图片不存在');
+        bytes = knowledge.documents.photos.image(id, docId, supplierPictureId(docId, image.key));
+      }
       response.writeHead(200, {
         'Content-Type': 'image/jpeg',
         'Cache-Control': 'private, no-store',
       });
-      return response.end(Buffer.from(figure.jpeg));
+      return response.end(Buffer.from(bytes));
     }
     if (rows === 'region') {
       const doc = knowledge.documents.get(id, docId);

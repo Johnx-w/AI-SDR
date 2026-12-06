@@ -1,5 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeAttachments, normalizeReplyContent } from './mail-content.mjs';
+import {
+  materialDraftAttachment,
+  materialDraftError,
+  materialDraftOptions,
+  materialDraftOption,
+  materialReplyQuery,
+  materialReview,
+  reviewDraftFacts,
+  supplierDraftContext,
+} from './mail-draft-materials.mjs';
+import { declinesPhotos } from './workbook-photos.mjs';
 import { renderMailboxSignature } from '../src/domain/mail-signature.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -45,6 +56,7 @@ export class MailReplies {
     conversations,
     recordCommunication,
     guardReply,
+    materialKnowledge,
     onSettled,
     prepareOutbound,
     getScope,
@@ -56,6 +68,7 @@ export class MailReplies {
       conversations,
       recordCommunication,
       guardReply,
+      materialKnowledge,
       onSettled,
       prepareOutbound,
       getScope,
@@ -202,7 +215,133 @@ export class MailReplies {
     return row?.data ? JSON.parse(row.data) : null;
   }
 
-  saveDraft(id, input = {}, provenance) {
+  reviewMaterials(detail, draft) {
+    let mailbox;
+    try {
+      mailbox = this.boundMailbox(detail.conversation);
+    } catch (error) {
+      if (error.status !== 409 && error.status !== 404) throw error;
+    }
+    const knowledge = this.materialKnowledge?.();
+    const query = materialReplyQuery(detail, draft.replyToMessageId);
+    const now = this.now();
+    const facts = reviewDraftFacts(knowledge, mailbox, draft.provenance, query, now);
+    const materials = materialReview(knowledge, mailbox, draft, query, now);
+    const review =
+      materials || facts.stale.length
+        ? {
+            ...materials,
+            items: [...(materials?.items || []), ...facts.stale],
+            canRegenerate: !!draft.materials?.supplier || facts.stale.length > 0,
+          }
+        : undefined;
+    return { review, facts };
+  }
+
+  publicDraft(id, draft = this.draft(id)) {
+    if (!draft?.materials && !draft?.provenance?.sources?.length) return draft;
+    const { materials, ...visible } = draft;
+    const { review, facts } = this.reviewMaterials(this.conversations.detail(id), draft);
+    if (!review) return visible;
+    const restricted = new Set(
+      review.items.filter((item) => item.restricted).map((item) => item.id),
+    );
+    return {
+      ...visible,
+      ...(draft.provenance && { provenance: { ...draft.provenance, sources: facts.sources } }),
+      materialReview: review,
+      attachments: draft.attachments.map((file) =>
+        restricted.has(file.id)
+          ? {
+              id: file.id,
+              name: '受限素材附件',
+              size: file.size,
+              contentType: 'application/octet-stream',
+              contentBase64: '',
+              restricted: true,
+            }
+          : file,
+      ),
+    };
+  }
+
+  materialOptionsContext(id, messageId) {
+    const detail = this.conversations.detail(id);
+    const draft = this.draft(id);
+    if (draft && draft.replyToMessageId !== messageId)
+      throw materialDraftError('当前草稿对应另一封来信，请先处理现有草稿');
+    const context = this.context(detail, messageId);
+    const box = this.boundMailbox(detail.conversation);
+    const knowledge = this.materialKnowledge?.();
+    const query = context.canReply ? materialReplyQuery(detail, context.replyToMessageId) : '';
+    if (!knowledge || !query) return [knowledge, box, null, draft, query];
+    const quoteId = draft?.materials?.explicitId;
+    const base = supplierDraftContext(knowledge, box, query, this.now());
+    const ctx =
+      quoteId && base.ambiguous && base.items.some((item) => item.id === quoteId && item.selectable)
+        ? supplierDraftContext(knowledge, box, query, this.now(), [], quoteId)
+        : base;
+    return [knowledge, box, ctx, draft, query];
+  }
+
+  materialOptions(id, messageId, { page = '1', q = '' } = {}) {
+    if (!/^[1-9]\d{0,3}$/u.test(page) || typeof q !== 'string' || q.length > 200)
+      throw fail(400, '素材搜索或页码有误');
+    return materialDraftOptions(...this.materialOptionsContext(id, messageId), {
+      page: Number(page),
+      search: q.trim(),
+    });
+  }
+
+  addMaterial(id, input) {
+    const { sourceId, expectedRevision, choiceId, productId, documentId } = validInput(input);
+    const draft = this.draft(id);
+    if (
+      !revision(expectedRevision) ||
+      expectedRevision !== (draft?.revision || 0) ||
+      typeof sourceId !== 'string' ||
+      !sourceId ||
+      typeof choiceId !== 'string' ||
+      !/^material_[a-f0-9]{40}$/u.test(choiceId || '')
+    )
+      throw materialDraftError('附件或草稿版本已变化，请重新打开附件选择');
+    const choice = materialDraftOption(...this.materialOptionsContext(id, sourceId), {
+      choiceId,
+      productId,
+      documentId,
+    });
+    if (!choice) throw materialDraftError('该素材不再适用、无法外发或超过附件限额');
+    const attachment = materialDraftAttachment(this.materialKnowledge(), choice);
+    const saved = this.saveDraft(
+      id,
+      {
+        bodyText: '',
+        ...draft,
+        replyToMessageId: sourceId,
+        expectedRevision,
+        attachments: [...(draft?.attachments || []), attachment],
+      },
+      undefined,
+      {
+        ...draft?.materials,
+        attachments: [...(draft?.materials?.attachments || []), choice],
+      },
+    );
+    return this.publicDraft(id, saved);
+  }
+
+  guardMaterials(detail, draft) {
+    if (
+      draft.attachments.some((file) => file.contentType.startsWith('image/')) &&
+      declinesPhotos(materialReplyQuery(detail, draft.replyToMessageId))
+    )
+      throw materialDraftError('客户要求不附图片，请先移除草稿图片');
+    const { review } = this.reviewMaterials(detail, draft);
+    if (review?.items.some((item) => item.status === 'stale' && item.used))
+      throw materialDraftError('草稿引用的资料需复核，请重起草或移除不再适用的素材附件');
+  }
+
+  saveDraft(id, input = {}, provenance, materials) {
     this.ensureOpen();
     validInput(input);
     const detail = this.conversations.detail(id);
@@ -213,7 +352,50 @@ export class MailReplies {
       throw fail(409, '回信草稿已变化，请重新读取后保存');
     const context = this.context(detail, sourceId(input) || previous?.replyToMessageId);
     const content = normalizeReplyContent(input, { allowEmpty: true });
-    const attachments = normalizeAttachments(input.attachments || []);
+    const sameSource = previous && previous.replyToMessageId === context.replyToMessageId;
+    if (previous?.materials?.supplier && !sameSource)
+      throw materialDraftError('请先处理当前来信的报价草稿，再切换回复的邮件');
+    let files = input.attachments || [];
+    if (!materials && Array.isArray(files)) {
+      const visible =
+        sameSource &&
+        files.some((file) => typeof file?.id === 'string' && file.id.startsWith('material_'))
+          ? this.publicDraft(id, previous)
+          : null;
+      const prior = new Set(previous?.materials?.attachments?.map(({ id }) => id));
+      files = files.map((file) => {
+        if (typeof file?.id !== 'string' || !file.id.startsWith('material_')) return file;
+        const stored =
+          sameSource && prior.has(file.id) && previous.attachments.find((a) => a.id === file.id);
+        if (!stored) throw materialDraftError('请从当前会话的素材附件选择器添加');
+        const view = visible.attachments.find((a) => a.id === file.id);
+        if (view.restricted) {
+          if (file.contentBase64 !== '' && file.contentBase64 !== stored.contentBase64)
+            throw materialDraftError('素材附件已变化，请重新打开草稿');
+        } else if (digest(normalizeAttachments([file])[0]) !== digest(stored)) {
+          throw materialDraftError('素材附件内容发生变化，请移除后重新选择');
+        }
+        return stored;
+      });
+      if (
+        files.some(
+          (file) => typeof file?.contentType === 'string' && file.contentType.startsWith('image/'),
+        ) &&
+        declinesPhotos(materialReplyQuery(detail, context.replyToMessageId))
+      )
+        throw materialDraftError('客户要求不附图片，请移除图片后保存');
+      if (sameSource && previous.materials) {
+        const present = new Set(files.map((file) => file?.id));
+        materials = {
+          ...previous.materials,
+          attachments: previous.materials.attachments.filter((entry) => present.has(entry.id)),
+        };
+      }
+    }
+    const attachments = normalizeAttachments(files);
+    if (new Set(attachments.map((a) => a.id)).size !== attachments.length)
+      throw fail(400, '此附件已在当前草稿中');
+    if (!materials?.attachments?.length && !materials?.supplier) materials = undefined;
     const draft = {
       conversationId: id,
       replyToMessageId: context.replyToMessageId,
@@ -222,6 +404,7 @@ export class MailReplies {
       subject: context.subject,
       ...content,
       attachments,
+      ...(materials && { materials }),
       ...(provenance
         ? { provenance }
         : previous?.provenance && previous.replyToMessageId === context.replyToMessageId
@@ -263,7 +446,10 @@ export class MailReplies {
 
   publicReply(operation) {
     const { payload, payloadHash, ...reply } = operation;
-    return reply;
+    if (!reply.provenance?.sources?.length) return reply;
+    const detail = this.conversations.detail(operation.conversationId);
+    const { facts } = this.reviewMaterials(detail, reply);
+    return { ...reply, provenance: { ...reply.provenance, sources: facts.sources } };
   }
 
   detailExtras(id) {
@@ -283,7 +469,7 @@ export class MailReplies {
       };
     }
     return {
-      draft,
+      draft: this.publicDraft(id, draft),
       replies: this.operations(id).map((operation) => this.publicReply(operation)),
       replyContext,
     };

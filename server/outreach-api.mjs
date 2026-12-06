@@ -128,7 +128,7 @@ export async function handleOutreach({
   if (path === '/reception' && method === 'GET')
     return service.reception.list(Object.fromEntries(url.searchParams));
   const conversation = path.match(
-    /^\/conversations\/([\w-]+)(?:\/(read|draft|reply|ownership|regenerate|generate-draft|workflow|notes|photo-check))?$/,
+    /^\/conversations\/([\w-]+)(?:\/(read|draft|reply|ownership|regenerate|generate-draft|workflow|notes|photo-check|material-attachments))?$/,
   );
   if (conversation) {
     const [, id, action] = conversation;
@@ -191,11 +191,25 @@ export async function handleOutreach({
         );
       return { ok: true };
     }
-    if (action === 'draft' && method === 'GET') return { draft: service.replies.draft(id) };
+    if (action === 'material-attachments' && method === 'GET')
+      return service.replies.materialOptions(id, url.searchParams.get('sourceId'), {
+        page: url.searchParams.get('page') ?? undefined,
+        q: url.searchParams.get('q') ?? undefined,
+      });
+    if (action === 'material-attachments' && method === 'POST') {
+      const input = await readJson(request);
+      return { draft: service.transaction(() => service.replies.addMaterial(id, input)) };
+    }
+    if (action === 'draft' && method === 'GET') return { draft: service.replies.publicDraft(id) };
     if (action === 'generate-draft' && method === 'POST')
       return generateMailDraft(service, id, await readJson(request), draftModel);
     if (action === 'draft' && method === 'PUT')
-      return { draft: service.replies.saveDraft(id, await readJson(request)) };
+      return {
+        draft: service.replies.publicDraft(
+          id,
+          service.replies.saveDraft(id, await readJson(request)),
+        ),
+      };
     if (action === 'draft' && method === 'DELETE') {
       service.reception.discardDraft(id, await readJson(request));
       return { draft: null };

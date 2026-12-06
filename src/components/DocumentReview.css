@@ -1,0 +1,169 @@
+.material-document-review {
+  display: grid;
+  grid-template-columns: minmax(215px, 0.8fr) minmax(0, 1.2fr);
+  gap: 16px;
+  align-items: start;
+}
+.material-document-review > section {
+  min-width: 0;
+  scroll-margin-top: 12px;
+}
+.material-document-review h2 {
+  font-size: 16px;
+}
+.material-document-review h3 {
+  font-size: 14px;
+}
+.material-review-filters,
+.material-review-step,
+.material-review-actions,
+.material-review-evidence {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.material-review-filters {
+  justify-content: space-between;
+}
+.material-review-step button,
+.material-review-evidence button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+}
+.material-review-results {
+  max-height: min(37vh, 300px);
+  overflow: auto;
+  margin: 10px 0;
+}
+.material-document-review .material-review-results button {
+  display: block;
+  width: 100%;
+  margin-block: 4px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.material-review-results button small {
+  display: block;
+  margin-top: 2px;
+}
+.material-review-results button[aria-pressed='true'],
+.material-review-evidence button[aria-pressed='true'] {
+  border-color: var(--blue);
+  background: #edf3ff;
+}
+.material-review-form {
+  display: grid;
+  gap: 10px;
+  background: var(--soft);
+  padding: 12px;
+  border-radius: 8px;
+}
+.material-review-form label {
+  display: grid;
+  gap: 3px;
+}
+.material-review-form input:not([type='checkbox']) {
+  width: 100%;
+  min-width: 0;
+}
+.material-review-form .material-review-permission {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.material-review-source {
+  position: sticky;
+  top: 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+.material-review-source header a {
+  overflow-wrap: anywhere;
+}
+.material-review-source .material-review-evidence {
+  margin: 8px 0;
+}
+.material-review-preview {
+  max-height: min(68vh, 760px);
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.material-review-image-frame {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
+.material-review-image-frame img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+}
+.material-review-marking {
+  cursor: crosshair;
+}
+.material-review-heading {
+  font-weight: 600;
+}
+.material-review-highlight {
+  position: absolute;
+  border: 2px solid #a56410;
+  background-color: #fbb53640;
+  pointer-events: none;
+}
+.material-review-word {
+  padding: 8px 4px;
+  overflow-wrap: anywhere;
+}
+.material-review-word p,
+.material-review-word table {
+  margin: 0 0 12px;
+}
+.material-review-word p {
+  white-space: pre-wrap;
+}
+.material-review-word table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.material-review-word th,
+.material-review-word td {
+  border: 1px solid var(--line);
+  padding: 6px;
+  vertical-align: top;
+}
+.material-review-word figure {
+  margin: 0 0 12px;
+}
+.material-review-word [data-located='true'] {
+  background-color: #fff0c6;
+  outline: 1px solid #a56410;
+  outline-offset: -1px;
+}
+.material-review-warnings {
+  margin-top: 12px;
+}
+.material-document-review .material-review-mobile {
+  display: none;
+}
+@media (max-width: 800px) {
+  .material-document-review {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .material-review-source {
+    position: static;
+  }
+  .material-review-word th {
+    min-width: 3.6rem;
+    overflow-wrap: normal;
+  }
+  .material-document-review .material-review-mobile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+}

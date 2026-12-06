@@ -36,11 +36,13 @@ test('正式素材接口在服务重启后保留问答、分类与原件，分�
     });
   const fixtures = [
     ['产品目录.pdf', 'material-mixed-catalog.pdf'],
-    ['安装演示.mp4', 'material-spec-demo.mp4'],
+    ['安装说明.txt', null],
   ];
   const files = [];
   for (const [name, path] of fixtures) {
-    const bytes = readFileSync(new URL('./fixtures/' + path, import.meta.url));
+    const bytes = path
+      ? readFileSync(new URL('./fixtures/' + path, import.meta.url))
+      : Buffer.from('安装说明原件');
     const result = await fetch(base + '?' + new URLSearchParams({ name, mode: 'asset_only' }), {
       method: 'POST',
       headers: { 'idempotency-key': randomUUID() },
@@ -61,7 +63,7 @@ test('正式素材接口在服务重启后保留问答、分类与原件，分�
     attachments: refs.map(({ productId, documentId }) => ({ productId, documentId })),
   });
   const a = seed('如何获取资料？', files),
-    b = seed('请发送视频', [files[1]]),
+    b = seed('请发送安装说明', [files[1]]),
     c = seed('如何联系？', []);
   for (const r of [a, b, c]) assert.equal((await json('/faq', 'POST', r)).status, 200);
   await app.shutdown();
@@ -118,7 +120,7 @@ test('正式素材接口在服务重启后保留问答、分类与原件，分�
   assert.equal(second.items.length, 2);
   assert.equal(second.total, 22);
   assert.equal(
-    (await (await fetch(base + '/faq?q=' + encodeURIComponent('安装演示.mp4'))).json()).items[0].id,
+    (await (await fetch(base + '/faq?q=' + encodeURIComponent('安装说明.txt'))).json()).items[0].id,
     b.id,
   );
   assert.equal(

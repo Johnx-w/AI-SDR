@@ -1,5 +1,5 @@
 import {
-  composeMailDraft,
+  composeReviewedDraft,
   guardAssistedDraft,
   mailDraftBasis,
   signedMailDraft,
@@ -314,6 +314,7 @@ export class MailReception {
       ...basis,
       stamp: hash([
         basis.stamp,
+        basis.materialStamp,
         box.replyMode,
         box.replyEnabledAt,
         box.owner,
@@ -334,7 +335,11 @@ export class MailReception {
     };
   }
   guardReply({ id, source, draft, origin, key }) {
-    const thread = this.s.conversations.detail(id).conversation;
+    const detail = this.s.conversations.detail(id);
+    const thread = detail.conversation;
+    this.s.replies.guardMaterials(detail, draft);
+    if (origin === 'automatic' && draft.materials?.attachments?.length)
+      throw fail('手动选择的素材附件需人工审核发送');
     if (draft.attachments?.length)
       this.s.guardPhotos?.(this.s.replies.boundMailbox(thread), draft, this.s.now());
     if (
@@ -465,7 +470,12 @@ export class MailReception {
       regenerate
     ) {
       const before = this.s.replies.draftRow(row.thread_id)?.revision || 0;
-      const result = await composeMailDraft(this.s, basis, model);
+      const { result, materials } = await composeReviewedDraft(
+        this.s,
+        basis,
+        model,
+        regenerate ? draft : null,
+      );
       const stillCurrent = () => {
         if (this.s.closed || this.s.isMaintaining() || this.row(source)?.state !== row.state)
           return false;
@@ -486,6 +496,7 @@ export class MailReception {
         !result.needsManager &&
         !result.photoNote &&
         !result.attachments?.length &&
+        !materials?.supplier &&
         result.sources.every((source) => basis.answer.sources?.includes(source)) &&
         (await verifyGrounding(model, basis, result));
       if (!stillCurrent()) return;
@@ -509,12 +520,14 @@ export class MailReception {
           automatic,
           reason:
             result.photoNote ||
+            materials?.reason ||
             (result.needsManager
               ? '资料未覆盖全部问题，需与上级确认后跟进'
               : automatic || !basis.eligible
                 ? basis.reason
                 : '请业务员审核模型草稿后发送'),
         },
+        materials,
       );
     }
     if (
