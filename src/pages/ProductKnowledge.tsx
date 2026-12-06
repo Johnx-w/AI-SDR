@@ -33,6 +33,7 @@ import {
   acceptMaterials,
   fileSize,
   materialFormats,
+  materialApi,
   materialsRequest,
   sendJson,
   messageOf,
@@ -95,6 +96,7 @@ export function ProductKnowledgePage() {
     [error, setError] = useState(''),
     [loading, setLoading] = useState(true),
     [tick, setTick] = useState(0);
+  const [supplier, setSupplier] = useState('');
   const [parseMode, setParseMode] = useState<ParseMode>('rich_layout_recognition');
   const [importing, setImporting] = useState(false),
     [busy, setBusy] = useState(false),
@@ -171,7 +173,7 @@ export function ProductKnowledgePage() {
     let added = 0,
       reused = 0;
     const problems: string[] = [];
-    const books = files.filter((f) => /\.xlsx$/iu.test(f.name));
+    const books = files.filter((f) => /\.xlsx?$/iu.test(f.name));
     const grouped = parseMode === 'model_parameters' && books.length === 1;
     const ordered = grouped ? [books[0], ...files.filter((f) => f !== books[0])] : files;
     let sourceBook: MaterialDetail | null = null;
@@ -200,7 +202,7 @@ export function ProductKnowledgePage() {
         }
         const r = await uploadMaterial(
           f,
-          { site: site === 'unassigned' ? '' : site, mode: parseMode },
+          { site: site === 'unassigned' ? '' : site, mode: parseMode, supplier },
           crypto.randomUUID(),
           (n, total) => setProgress(label + ' · 正在解析第 ' + n + ' / ' + total + ' 页'),
         );
@@ -213,6 +215,7 @@ export function ProductKnowledgePage() {
         problems.push(f.name + ' · ' + messageOf(e));
       }
     }
+    setSupplier('');
     setReport(
       [
         '已导入 ' +
@@ -806,6 +809,21 @@ export function ProductKnowledgePage() {
                 </button>
               </header>
               <MaterialParseMode value={parseMode} onChange={setParseMode} />
+              {parseMode !== 'asset_only' && parseMode !== 'model_parameters' && (
+                <>
+                  <label className="kb-parse-mode">
+                    Excel 供应商（选填）
+                    <input
+                      value={supplier}
+                      onChange={(e) => setSupplier(e.target.value)}
+                      maxLength={120}
+                    />
+                  </label>
+                  <a className="kb-text" href={materialApi + '/quote-template'} download>
+                    下载供应商报价模板（.xlsx）
+                  </a>
+                </>
+              )}
               {dropped.length > 0 && (
                 <>
                   <p>{dropped.map((f) => f.name).join('、')}</p>

@@ -1,3 +1,6 @@
+import { mapQuoteRegion, quoteTemplate } from './quote-mapping.mjs';
+import { sourceRows } from './supplier-workbooks.mjs';
+import { legacyWorkbookType } from './legacy-workbooks.mjs';
 import { sendStoredFile } from './file-response.mjs';
 import { listFaq, changeFaq } from './material-faq.mjs';
 import { listReplyFiles } from './reply-files.mjs';
@@ -120,6 +123,18 @@ export async function handleMaterials({
 }) {
   const method = request.method,
     endpoint = url.pathname.slice('/api/v1/materials'.length);
+  if (endpoint === '/quote-template' && method === 'GET') {
+    const bytes = await quoteTemplate();
+    response.writeHead(200, {
+      'Content-Type': workbookType,
+      'Content-Disposition':
+        "attachment; filename=quote-template.xlsx; filename*=UTF-8''" +
+        encodeURIComponent('供应商报价模板.xlsx'),
+      'Content-Length': bytes.length,
+      'Cache-Control': 'private, no-store',
+    });
+    return response.end(bytes);
+  }
   if (endpoint === '/faq') {
     if (method === 'GET')
       return json(response, 200, listFaq(knowledge.db, Object.fromEntries(url.searchParams)));
@@ -205,7 +220,7 @@ export async function handleMaterials({
     throw fail(405, '图片操作不支持此方法');
   }
   const match =
-    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page))?)?)?$/.exec(
+    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page|source-rows|quote-mapping))?)?)?$/.exec(
       path,
     );
   const [, id, op, docId, rows] = match || [];
@@ -253,6 +268,7 @@ export async function handleMaterials({
         name,
         mode: q.mode,
         workbookMappings,
+        supplier: q.supplier,
         site: q.site || '',
         category: q.category || '',
         version: q.version === undefined ? undefined : Number(q.version),
@@ -269,7 +285,7 @@ export async function handleMaterials({
     if (
       type !== types.mp4 &&
       (isPagedMaterial(type) ||
-        [workbookType, types.md].includes(type) ||
+        [workbookType, legacyWorkbookType, types.md].includes(type) ||
         ['model_parameters', 'rich_layout_recognition', quoteMode].includes(q.mode)) &&
       q.mode !== 'asset_only' &&
       respondAsync
@@ -321,6 +337,17 @@ export async function handleMaterials({
     if (respondAsync) return json(response, 202, processMaterial(jobs, extract));
     return json(response, 200, await extract());
   }
+  if (id && op === 'document' && docId && rows === 'quote-mapping' && method === 'POST') {
+    const value = await mapQuoteRegion(library, id, docId, await readJson(request, 16 * 1024));
+    if (value.version) onChange?.();
+    return json(response, 200, value);
+  }
+  if (id && op === 'document' && docId && rows === 'source-rows' && method === 'GET')
+    return json(
+      response,
+      200,
+      sourceRows(knowledge.documents.workbookBytes(id, docId), q.sheet, q.start, q.focus),
+    );
   if (id && op === 'document' && docId && method === 'GET') {
     if (rows === 'review-image') {
       const picture = knowledge.db

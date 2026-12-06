@@ -1,3 +1,6 @@
+export const fixedCatalogSha256 =
+  '3e487b6ab273320260798410732d49749898c04b696b0f733ad932a2c4a8eac4';
+
 const key = (value) =>
   String(value ?? '')
     .trim()

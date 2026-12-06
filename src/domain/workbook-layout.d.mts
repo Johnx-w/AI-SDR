@@ -1,3 +1,4 @@
+export const fixedCatalogSha256: string;
 export type Layout = {
   kind: 'quote' | 'knowledge' | 'table';
   headers: string[];

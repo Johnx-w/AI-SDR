@@ -398,6 +398,8 @@ export function answerMailQuestion(
           const edit = edits.find((e) => e.sheet === row.sheet && e.ref === cell.ref);
           return edit ? { ...cell, original: cell.value, value: edit.value } : cell;
         });
+        const quote = cells[0]?.quote;
+        if (quote && (quote.mappingStatus !== 'confirmed' || quote.issues.length)) continue;
         const label = cells[0].value;
         const exact = named(lookup, label);
         const applicable = asks.filter((a) => exact || (a.topic && label.includes(a.topic)));
