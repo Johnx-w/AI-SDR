@@ -29,6 +29,7 @@ function choice(row, mailbox) {
 }
 
 export function materialVideoChoice(knowledge, mailbox, productId, documentId) {
+  if (!mailbox || typeof productId !== 'string' || typeof documentId !== 'string') return null;
   return choice(
     knowledge.db
       .prepare(available + ' AND p.id=? AND d.id=?')
@@ -38,6 +39,7 @@ export function materialVideoChoice(knowledge, mailbox, productId, documentId) {
 }
 
 export function materialVideoChoices(knowledge, mailbox) {
+  if (!mailbox) return [];
   return knowledge.db
     .prepare(available + " ORDER BY json_extract(p.data,'$.updatedAt') DESC,p.id")
     .all(types.mp4, MAX_REPLY_ATTACHMENT_BYTES)

@@ -3,6 +3,9 @@ import { hasModelHeader, tableParameters } from './model-parameters.mjs';
 
 // Keep the source as text. Link destinations are metadata, never requested by the parser.
 const links = /(!?)\[([^\]\n]*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^)\n]*["'])?\s*\)/gu;
+const referenceLinks = /(!?)\[([^\]\n]+)\]\[([^\]\n]*)\]/gu;
+const definition = /^ {0,3}\[([^\]\n]+)\]:[ \t]*(?:<([^>\n]+)>|([^ \t]+))/u;
+const referenceKey = (value) => value.trim().replace(/\s+/gu, ' ').toLowerCase();
 const external = (path) => /^(?:[a-z][a-z0-9+.-]*:|[/\\])/iu.test(path);
 const inline = /^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/iu;
 const sourceText = (line) =>
@@ -36,6 +39,19 @@ export function textReview(bytes, markdown) {
   if (Buffer.byteLength(text) > 4 * 1024 * 1024) throw tooLarge();
   const lines = text.split(/\r\n?|\n/u, 100001);
   if (lines.length > 100000) throw tooLarge();
+  const references = new Map();
+  if (markdown) {
+    let open = '';
+    for (const line of lines) {
+      const mark = fenceMark.exec(line)?.[1];
+      if (mark && !open) open = mark;
+      else if (open && mark?.startsWith(open) && line.trim() === mark) open = '';
+      if (open || mark) continue;
+      const found = definition.exec(line);
+      if (found && !references.has(referenceKey(found[1])))
+        references.set(referenceKey(found[1]), found[2] ?? found[3]);
+    }
+  }
   const blocks = [],
     recognition = [],
     parameters = [],
@@ -102,17 +118,23 @@ export function textReview(bytes, markdown) {
       links.lastIndex = 0;
     }
     if (!syntax) continue;
-    for (const [index, match] of [...line.matchAll(links)].entries()) {
-      const path = match[3] ?? match[4];
+    const destinations = [
+      ...[...line.matchAll(links)].map((match) => ({ match, path: match[3] ?? match[4] })),
+      ...[...line.matchAll(referenceLinks)].map((match) => ({
+        match,
+        path: references.get(referenceKey(match[3] || match[2])),
+      })),
+    ].sort((a, b) => a.match.index - b.match.index);
+    for (const [index, { match, path }] of destinations.entries()) {
       const image = !!match[1];
-      if (!image && !external(path)) continue;
+      if (!image && (!path || !external(path))) continue;
       const source = ref + (image ? ' · 图片 ' : ' · 外链 ') + (index + 1);
       const encoded = image && inline.exec(path)?.[1];
       const inlineBytes =
         encoded && encoded.length <= 1024 * 1024 ? Buffer.from(encoded, 'base64') : undefined;
       const entry = {
         ref: source,
-        path: encoded ? '内嵌图片' : path,
+        path: encoded ? '内嵌图片' : (path ?? '图片引用未定义'),
         name: uploadedName(path),
         caption: match[2],
         image,

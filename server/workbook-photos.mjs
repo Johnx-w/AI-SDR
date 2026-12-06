@@ -526,7 +526,7 @@ export function scopedPhotoDocs(knowledge, box, now, query = '') {
     .flatMap((p) => p.documentIds || []);
   return knowledge.db
     .prepare(
-      "SELECT d.id FROM json_each(?) j JOIN product_documents d ON d.id=j.value WHERE json_extract(d.metadata,'$.contentType')!='video/mp4' ORDER BY j.key",
+      "SELECT d.id FROM json_each(?) j JOIN product_documents d ON d.id=j.value WHERE json_extract(d.metadata,'$.contentType') IS NOT 'video/mp4' ORDER BY j.key",
     )
     .all(JSON.stringify(ids))
     .map(({ id }) => id);

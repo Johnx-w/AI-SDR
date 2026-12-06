@@ -30,7 +30,7 @@ export function listReplyFiles(db, input) {
   ];
   const files = `SELECT p.id,json_extract(p.data,'$.name') name,json_extract(d.metadata,'$.name') filename,
  json_extract(p.data,'$.status') status,json_extract(p.data,'$.effectiveDate') effectiveDate,json_extract(p.data,'$.version') version,json_extract(p.data,'$.updatedAt') updatedAt
- FROM product_knowledge p JOIN product_documents d ON d.id=COALESCE(json_extract(p.data,'$.documentIds[0]'),(SELECT id FROM product_documents WHERE product_id=p.id ORDER BY rowid DESC LIMIT 1)) WHERE json_extract(d.metadata,'$.contentType')!='video/mp4'`;
+ FROM product_knowledge p JOIN product_documents d ON d.id=COALESCE(json_extract(p.data,'$.documentIds[0]'),(SELECT id FROM product_documents WHERE product_id=p.id ORDER BY rowid DESC LIMIT 1)) WHERE json_extract(d.metadata,'$.contentType') IS NOT 'video/mp4'`;
   const faqs =
     "SELECT id,question name,'FAQ' filename,'published' status,NULL effectiveDate,version,updatedAt FROM material_faq";
   const union =

@@ -122,6 +122,9 @@
 .material-review-word table {
   margin: 0 0 12px;
 }
+.material-review-word p {
+  white-space: pre-wrap;
+}
 .material-review-word table {
   border-collapse: collapse;
   width: 100%;

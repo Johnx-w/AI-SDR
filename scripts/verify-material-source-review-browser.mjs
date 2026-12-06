@@ -343,6 +343,25 @@ try {
     assert.ok(answer(boxes[0], item, [file.id]).sources[0].evidence[0].ref);
     assert.deepEqual(answer(boxes[1], item, []).sources, []);
     assert.deepEqual(answer(boxes[0], item + 'X', [file.id]).sources, []);
+    if (item === 'IM-47H') {
+      await source.getByRole('button', { name: '标注原图区域' }).click();
+      const originalImage = source.getByRole('img', { name });
+      await originalImage.click({ position: { x: 180, y: 52 } });
+      await originalImage.click({ position: { x: 260, y: 92 } });
+      await source.getByLabel('标注内容').selectOption('image');
+      await source.getByLabel('完整型号', { exact: true }).fill(item);
+      await source.getByRole('button', { name: '确认标注' }).click();
+      await page.getByText('已保存确认', { exact: true }).waitFor();
+      const marked = await (await page.request.get(api + '/' + file.id)).json();
+      assert.deepEqual(
+        marked.confirmedImages.map((image) => [
+          image.item,
+          image.allowAttachment,
+          image.evidence[0].box.length,
+        ]),
+        [[item, false, 4]],
+      );
+    }
     await button('返回素材库').click();
   }
   await open('track-markdown.md');
