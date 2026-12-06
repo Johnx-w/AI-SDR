@@ -6,6 +6,7 @@ import {
   materialDraftOptions,
   materialReplyQuery,
   materialReview,
+  reviewDraftFacts,
   supplierDraftContext,
 } from './mail-draft-materials.mjs';
 import { declinesPhotos } from './workbook-photos.mjs';
@@ -214,32 +215,40 @@ export class MailReplies {
   }
 
   reviewMaterials(detail, draft) {
-    if (!draft?.materials) return undefined;
     let mailbox;
     try {
       mailbox = this.boundMailbox(detail.conversation);
     } catch (error) {
       if (error.status !== 409 && error.status !== 404) throw error;
     }
-    return materialReview(
-      this.materialKnowledge?.(),
-      mailbox,
-      draft,
-      materialReplyQuery(detail, draft.replyToMessageId),
-      this.now(),
-    );
+    const knowledge = this.materialKnowledge?.();
+    const query = materialReplyQuery(detail, draft.replyToMessageId);
+    const now = this.now();
+    const facts = reviewDraftFacts(knowledge, mailbox, draft.provenance, query, now);
+    const materials = materialReview(knowledge, mailbox, draft, query, now);
+    const review =
+      materials || facts.stale.length
+        ? {
+            ...materials,
+            items: [...(materials?.items || []), ...facts.stale],
+            canRegenerate: !!draft.materials?.supplier || facts.stale.length > 0,
+          }
+        : undefined;
+    return { review, facts };
   }
 
   publicDraft(id, draft = this.draft(id)) {
-    if (!draft?.materials) return draft;
+    if (!draft?.materials && !draft?.provenance?.sources?.length) return draft;
     const { materials, ...visible } = draft;
-    const review = this.reviewMaterials(this.conversations.detail(id), draft);
+    const { review, facts } = this.reviewMaterials(this.conversations.detail(id), draft);
+    if (!review) return visible;
     const restricted = new Set(
       review.items.filter((item) => item.restricted).map((item) => item.id),
     );
     return {
       ...visible,
-      materialReview: { ...review, canRegenerate: !!materials.supplier },
+      ...(draft.provenance && { provenance: { ...draft.provenance, sources: facts.sources } }),
+      materialReview: review,
       attachments: draft.attachments.map((file) =>
         restricted.has(file.id)
           ? {
@@ -313,12 +322,8 @@ export class MailReplies {
       declinesPhotos(materialReplyQuery(detail, draft.replyToMessageId))
     )
       throw materialDraftError('客户要求不附图片，请先移除草稿图片');
-    const review = this.reviewMaterials(detail, draft);
-    const used = [
-      ...(draft.materials?.items || []),
-      ...(draft.materials?.attachments || []),
-    ].filter((item) => item.status === 'used');
-    if (review?.items.some((item) => item.status === 'stale' && used.some((p) => p.id === item.id)))
+    const { review } = this.reviewMaterials(detail, draft);
+    if (review?.items.some((item) => item.status === 'stale' && item.used))
       throw materialDraftError('草稿引用的资料需复核，请重起草或移除不再适用的素材附件');
   }
 
@@ -427,7 +432,10 @@ export class MailReplies {
 
   publicReply(operation) {
     const { payload, payloadHash, ...reply } = operation;
-    return reply;
+    if (!reply.provenance?.sources?.length) return reply;
+    const detail = this.conversations.detail(operation.conversationId);
+    const { facts } = this.reviewMaterials(detail, reply);
+    return { ...reply, provenance: { ...reply.provenance, sources: facts.sources } };
   }
 
   detailExtras(id) {

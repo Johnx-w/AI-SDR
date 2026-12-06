@@ -75,7 +75,7 @@ export interface MailReplyAttachment {
 
 export interface MailMaterialEvidence {
   id: string;
-  kind: 'quote' | 'picture' | 'video';
+  kind: 'quote' | 'picture' | 'video' | 'fact';
   status: 'candidate' | 'used' | 'blocked' | 'stale';
   used?: boolean;
   selectable?: boolean;

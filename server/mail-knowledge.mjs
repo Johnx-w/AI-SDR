@@ -561,7 +561,10 @@ export function answerMailQuestion(
     const value = (field) => nonempty.find((cell) => cell.field === field)?.value || '';
     const body = [
       [value('币种'), value('参考价格')].join(' ') + ' / ' + value('单位'),
-      value('起订量') && (zh ? '起订量 ' : 'MOQ ') + value('起订量') + ' ' + value('单位'),
+      value('起订量') &&
+        (zh ? '起订量 ' : 'MOQ ') +
+          value('起订量') +
+          (/^\d+(?:\.\d+)?$/u.test(value('起订量')) ? ' ' + value('单位') : ''),
       value('适用条件'),
     ]
       .filter(Boolean)

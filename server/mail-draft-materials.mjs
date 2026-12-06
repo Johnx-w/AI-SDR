@@ -3,15 +3,19 @@ import { customerReplyText } from './communication-rounds.mjs';
 import { replyAttachmentFilter } from './mail-knowledge.mjs';
 import { MAX_REPLY_ATTACHMENTS, MAX_REPLY_ATTACHMENT_BYTES } from './mail-content.mjs';
 import { materialVideoChoice, materialVideoChoices } from './material-video.mjs';
-import { mentionsModel } from './model-parameters.mjs';
 import { effectiveSupplierQuote } from './supplier-quote-revisions.mjs';
 import {
   quoteMatchesModel,
+  quoteMentionsModel,
   quoteTermsStatus,
   supplierQuotePictures,
   supplierQuoteRows,
 } from './supplier-quote-review.mjs';
-import { mentionsOtherSite, siteAllowsProduct } from '../src/domain/mail-site.mjs';
+import {
+  mentionsOtherSite,
+  otherSitesInText,
+  siteAllowsProduct,
+} from '../src/domain/mail-site.mjs';
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const norm = (value = '') => value.normalize('NFKC').trim().toLowerCase();
@@ -78,7 +82,7 @@ function quoteItemsFor(knowledge, box, query, now) {
           reason: row.issues.join('；') || '报价待审核',
         }));
       const matched = [...rows, ...blockedRows, ...pending].filter(({ row }) =>
-        mentionsModel(query, row.model),
+        quoteMentionsModel(query, row.model),
       );
       const labels = new Map(
         [...new Set(matched.map((item) => item.documentId))].map((id) => [id, metadata.get(id)]),
@@ -228,7 +232,7 @@ export function supplierDraftContext(knowledge, box, query, now, sources = [], e
   );
   const applicable = quotes.filter((item) => item.status === 'candidate');
   const models = new Set(
-    quotes.filter((item) => mentionsModel(query, item.model)).map((item) => norm(item.model)),
+    quotes.filter((item) => quoteMentionsModel(query, item.model)).map((item) => norm(item.model)),
   );
   const hasRequest = priceRequest.test(query);
   const legacyPrice = sources.some(
@@ -401,6 +405,72 @@ function redact(item, reason) {
     restricted: true,
     used: item.used,
   };
+}
+
+export function reviewDraftFacts(knowledge, box, provenance, query, now) {
+  const sources = provenance?.sources || [];
+  const isFact = (source) =>
+    source.productId &&
+    source.documentId &&
+    !source.attachmentOnly &&
+    /\.(?:pdf|docx|txt|md|markdown|jpe?g|png|webp|gif|bmp|tiff?)$/iu.test(source.file || '');
+  if (!sources.some(isFact)) return { sources, stale: [] };
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(now);
+  const sites = box ? otherSitesInText(query, box) : [];
+  const products = new Map(
+    (knowledge && box ? knowledge.replyProducts(box, day) : [])
+      .filter(
+        (product) =>
+          !sites.length || sites.some((website) => siteAllowsProduct(product, { website }, true)),
+      )
+      .map((product) => [product.id, product]),
+  );
+  const stale = [];
+  const visible = sources.filter((source) => {
+    if (!isFact(source)) return true;
+    const product = products.get(source.productId);
+    const authorized = product?.documentIds?.includes(source.documentId);
+    const current =
+      authorized &&
+      (source.parameter
+        ? product.parameterSet &&
+          knowledge.documents
+            .parameterRecords(product.parameterSet)
+            .some(
+              (entry) =>
+                entry.key === source.key &&
+                entry.documentId === source.documentId &&
+                ['item', 'field', 'value', 'conditions', 'ref', 'quote'].every(
+                  (field) => entry[field] === source[field],
+                ) &&
+                hash(entry.evidence || []) === hash(source.evidence || []),
+            )
+        : product.sourceFacts?.some(
+            (fact) =>
+              fact.documentId === source.documentId &&
+              fact.location === source.ref &&
+              fact.text === source.value,
+          ));
+    if (current) return true;
+    stale.push(
+      redact(
+        {
+          id: reference(
+            'fact_',
+            source.productId,
+            source.documentId,
+            source.key || source.ref,
+            source.value,
+          ),
+          kind: 'fact',
+          used: true,
+        },
+        authorized ? '已审核事实或其原文已变化' : reasonRemoved,
+      ),
+    );
+    return false;
+  });
+  return { sources: visible, stale };
 }
 
 export function materialReview(knowledge, box, draft, query, now) {

@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { supplierQuoteSource } from './supplier-workbooks.mjs';
-import { mentionsModel } from './model-parameters.mjs';
 import {
   loadQuoteRevision,
   sealQuoteRevision,
@@ -174,10 +173,35 @@ export function supplierQuoteRows(db, product, documentId, { query, keys } = {})
   );
 }
 
+const escapeQuotePattern = (value) => value.replace(/[.*+?^$\x7b\x7d()|[\]\\]/gu, '\\$&');
+const quoteToken = '[a-z0-9_/\\-‐‑–]';
+const inapplicablePrefix =
+  /(?:不适用|不需要|不接受|不要|没有|不是|排除|\b(?:no|not|without|except|excluding)\b)\s*(?:(?:the|a|an)\s+)?$/iu;
+
+export function quoteMentionsModel(query, value) {
+  if (!value) return false;
+  const term = new RegExp(
+    '(?<!' +
+      quoteToken +
+      ')' +
+      escapeQuotePattern(value.normalize('NFKC')) +
+      '(?!' +
+      quoteToken +
+      ')',
+    'giu',
+  );
+  const text = query.normalize('NFKC');
+  const mentions = [...text.matchAll(term)];
+  return (
+    mentions.length > 0 &&
+    mentions.every(({ index }) => !inapplicablePrefix.test(text.slice(0, index)))
+  );
+}
+
 export function quoteMatchesModel(row, query) {
   return (
-    mentionsModel(query, row.model) &&
-    (!row.configuration || mentionsModel(query, row.configuration))
+    quoteMentionsModel(query, row.model) &&
+    (!row.configuration || quoteMentionsModel(query, row.configuration))
   );
 }
 
@@ -185,17 +209,7 @@ export function quoteTermsStatus(row, query) {
   const minimum = row.cells.find((cell) => cell.field === '起订量')?.value;
   const terms = row.cells.find((cell) => cell.field === '适用条件')?.value;
   const text = query.normalize('NFKC').toLowerCase();
-  const required = terms?.normalize('NFKC').toLowerCase();
-  if (required && !mentionsModel(text, required)) return 'unknown';
-  if (
-    required &&
-    new RegExp(
-      '(?:不适用|不需要|不要|没有|不是|\\b(?:no|not|without)\\b)\\s*' +
-        required.replace(/[.*+?^$\x7b\x7d()|[\]\\]/gu, '\\$&'),
-      'iu',
-    ).test(text)
-  )
-    return 'excluded';
+  if (terms && !quoteMentionsModel(text, terms)) return 'unknown';
   if (!minimum) return 'match';
   const parsed = /^(\d+(?:\.\d+)?)\s*(.*)$/u.exec(minimum.normalize('NFKC'));
   const unit = parsed?.[2] || row.cells.find((cell) => cell.field === '单位')?.value || '';
@@ -218,8 +232,18 @@ export function quoteTermsStatus(row, query) {
     'giu',
   );
   const matches = [...text.matchAll(quantity)].filter(({ index, 0: value }) => {
-    const prefix = text.slice(Math.max(0, index - 32), index);
-    const suffix = text.slice(index + value.length, index + value.length + 24);
+    const prefix = text
+      .slice(0, index)
+      .split(/[.!?。；;！？\n]/u)
+      .at(-1);
+    const suffix = text.slice(index + value.length, index + value.length + 32);
+    const negatedOrder =
+      /(?:少于|低于|不足|不到|小于|未达|不满|不超过|最多|不能|无法|不订|不买|不会|达不到|没有|\b(?:under|below|at most|(?:fewer|less) than|up to|cannot|can\s*not|can['’]t|couldn['’]t|won['’]t|not|no)\b)/iu;
+    if (
+      negatedOrder.test(prefix) ||
+      /^\s*(?:以下|以内|为上限|订不了|不够|or (?:less|fewer)\b)/iu.test(suffix)
+    )
+      return false;
     return (
       !/(?:起订量|最少订数|\bmoq|\bminimum(?: order)?)\s*(?:为|是|[:=])?\s*$/iu.test(prefix) &&
       !/^\s*(?:起订|起(?!码)|的起订量|(?:is (?:the )?)?(?:moq|minimum order)\b)/iu.test(suffix) &&

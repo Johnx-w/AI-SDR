@@ -100,6 +100,79 @@ test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮�
   assert.throws(() => h.approve(draft), { status: 409 });
   assert.equal(h.sends.length, 0);
 });
+test('同一原线程重开时核对已审核 Word 参数，换值和取消勾选均阻止发送', async (t) => {
+  const k = new ProductKnowledge();
+  const h = harness(t, 'manual');
+  t.after(() => k.close());
+  const box = h.s.mailboxes.get('own');
+  const lib = new MaterialLibrary(k, [box]);
+  const { id, documentId } = await lib.upload({
+    name: 'case-reference-only.docx',
+    mode: 'model_parameters',
+    key: 'approved-draft-source',
+    fetchImpl: () => {
+      throw Error('offline');
+    },
+    bytes: readFileSync(new URL('./fixtures/document-review-catalog.docx', import.meta.url)),
+  });
+  const [record] = lib.detail(id).documents[0].extraction.parameters;
+  const confirm = (change = {}) =>
+    lib.edit(id, {
+      version: lib.get(id).version,
+      approvedBy: 'QA',
+      documentItem: { documentId, key: record.key, ...change },
+    });
+  confirm();
+  h.s.materialKnowledge = () => k;
+  h.s.answerQuestion = (...args) => answerMailQuestion(k, ...args);
+  h.incoming({ subject: 'Track width', bodyText: 'How wide is WD-47?' });
+  await h.sync();
+  const thread = h.thread().id;
+  const sourceId = h.s.conversations.detail(thread).messages[0].id;
+  const model = {
+    name: 'local-test',
+    generate: async (messages) =>
+      JSON.stringify(
+        JSON.parse(messages.at(-1).content).evidence?.length
+          ? { coverage: 'answered', body: 'WD-47 is 37 mm wide.', sourceIndexes: [0] }
+          : { coverage: 'unanswered', sourceIndexes: [] },
+      ),
+  };
+  const input = { sourceId, expectedRevision: 0 };
+  const { draft: noSelection } = await generateMailDraft(h.s, thread, input, model);
+  assert.doesNotMatch(JSON.stringify(noSelection), /case-reference-only|37 mm/u);
+  h.s.replies.deleteDraft(thread, { expectedRevision: noSelection.revision });
+  box.knowledgeProductIds = [id];
+  const { draft } = await generateMailDraft(h.s, thread, input, model);
+  assert.match(draft.bodyText, /37 mm/u);
+  assert.equal(draft.provenance.sources[0].documentId, documentId);
+  assert.equal(draft.provenance.sources[0].ref, record.ref);
+  function assertRestricted() {
+    const opened = h.s.replies.detailExtras(thread).draft;
+    assert.equal(opened.bodyText, draft.bodyText);
+    assert.deepEqual(opened.attachments, draft.attachments);
+    assert.deepEqual(opened.provenance.sources, []);
+    assert.ok(
+      opened.materialReview.items.some(
+        (item) => item.kind === 'fact' && item.used && item.restricted && item.status === 'stale',
+      ),
+    );
+    const evidence = JSON.stringify([opened.provenance, opened.materialReview]);
+    assert.doesNotMatch(evidence, /case-reference-only|37 mm|Word 正文/u);
+    assert.ok(!evidence.includes(documentId));
+    assert.throws(() => h.approve(draft), { status: 409 });
+  }
+  box.knowledgeProductIds = [];
+  assertRestricted();
+  box.knowledgeProductIds = [id];
+  assert.equal(h.s.replies.detailExtras(thread).draft.provenance.sources[0].value, '37 mm');
+  confirm({ value: '38 mm' });
+  assertRestricted();
+  confirm({ remove: true });
+  assertRestricted();
+  assert.deepEqual(h.sends, []);
+});
+
 test('原线程选择 MP4 原件后重开读回附件，校验草稿修订、外发许可和总大小', async (t) => {
   const k = new ProductKnowledge(),
     h = harness(t, 'manual');

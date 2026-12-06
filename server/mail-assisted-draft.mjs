@@ -133,7 +133,7 @@ function draftState(s, id, revision, source, replace = false) {
     (draft &&
       (draft.replyToMessageId !== source ||
         (replace
-          ? !draft.materials?.supplier
+          ? !s.replies.publicDraft(id, draft).materialReview?.canRegenerate
           : draft.bodyText?.trim() ||
             draft.attachments?.length ||
             /<img\b/i.test(draft.bodyHtml || ''))))
