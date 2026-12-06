@@ -181,26 +181,58 @@ export function quoteMatchesModel(row, query) {
   );
 }
 
-export function quoteMatchesTerms(row, query) {
+export function quoteTermsStatus(row, query) {
   const minimum = row.cells.find((cell) => cell.field === '起订量')?.value;
   const terms = row.cells.find((cell) => cell.field === '适用条件')?.value;
-  if (terms && !query.toLowerCase().includes(terms.toLowerCase())) return false;
-  if (!minimum) return true;
-  const parsed = /^(\d+(?:\.\d+)?)\s*(.*)$/u.exec(minimum);
+  const text = query.normalize('NFKC').toLowerCase();
+  const required = terms?.normalize('NFKC').toLowerCase();
+  if (required && !mentionsModel(text, required)) return 'unknown';
+  if (
+    required &&
+    new RegExp(
+      '(?:不适用|不需要|不要|没有|不是|\\b(?:no|not|without)\\b)\\s*' +
+        required.replace(/[.*+?^$\x7b\x7d()|[\]\\]/gu, '\\$&'),
+      'iu',
+    ).test(text)
+  )
+    return 'excluded';
+  if (!minimum) return 'match';
+  const parsed = /^(\d+(?:\.\d+)?)\s*(.*)$/u.exec(minimum.normalize('NFKC'));
   const unit = parsed?.[2] || row.cells.find((cell) => cell.field === '单位')?.value || '';
+  if (!parsed || !unit) return 'unknown';
   const aliases = {
     件: '件|pcs?|pieces?',
     pc: '件|pcs?|pieces?',
     pcs: '件|pcs?|pieces?',
+    piece: '件|pcs?|pieces?',
+    pieces: '件|pcs?|pieces?',
     套: '套|sets?',
     set: '套|sets?',
-    盒: '盒|boxes?',
+    盒: '盒|box(?:es)?',
+    box: '盒|box(?:es)?',
     箱: '箱|cartons?',
   };
-  const words = aliases[unit.toLowerCase()] || unit.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  const re = new RegExp('(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s*(?:' + words + ')(?![a-z])', 'giu');
-  const quantities = [...query.matchAll(re)].map((match) => Number(match[1]));
-  return !!parsed && !!unit && quantities.length === 1 && quantities[0] >= Number(parsed[1]);
+  const words = aliases[unit.toLowerCase()] || unit.replace(/[.*+?^$\x7b\x7d()|[\]\\]/gu, '\\$&');
+  const quantity = new RegExp(
+    '(?<![a-z0-9.,_\\-–~])([1-9]\\d*(?:,\\d{3})*(?:\\.\\d+)?)\\s*(?:' + words + ')(?![a-z0-9])',
+    'giu',
+  );
+  const matches = [...text.matchAll(quantity)].filter(({ index, 0: value }) => {
+    const prefix = text.slice(Math.max(0, index - 32), index);
+    const suffix = text.slice(index + value.length, index + value.length + 24);
+    return (
+      !/(?:起订量|最少订数|\bmoq|\bminimum(?: order)?)\s*(?:为|是|[:=])?\s*$/iu.test(prefix) &&
+      !/^\s*(?:起订|起(?!码)|的起订量|(?:is (?:the )?)?(?:moq|minimum order)\b)/iu.test(suffix) &&
+      !/\d\s*(?:[-–~至到]|or)\s*$/iu.test(prefix)
+    );
+  });
+  const quantities = [...new Set(matches.map((match) => Number(match[1].replaceAll(',', ''))))];
+  if (quantities.length !== 1) return 'unknown';
+  return quantities[0] >= Number(parsed[1]) ? 'match' : 'excluded';
+}
+
+export function quoteMatchesTerms(row, query) {
+  return quoteTermsStatus(row, query) === 'match';
 }
 
 export function supplierQuotePictures(db, product, documentId, rows, { historical = false } = {}) {

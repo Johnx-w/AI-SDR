@@ -185,7 +185,13 @@ export function answerMailQuestion(
   mailbox,
   input,
   now = Date.now(),
-  { subject = '', forDraft = false, searchWords = [], sourceScope = 'all' } = {},
+  {
+    subject = '',
+    forDraft = false,
+    searchWords = [],
+    sourceScope = 'all',
+    skipSupplierQuotes = false,
+  } = {},
 ) {
   const question = String(input || '')
     .trim()
@@ -382,7 +388,7 @@ export function answerMailQuestion(
         sources: [source],
       });
     }
-    if (asks.some((ask) => ask.field.test('参考价格'))) {
+    if (!skipSupplierQuotes && asks.some((ask) => ask.field.test('参考价格'))) {
       const supplier = effectiveSupplierQuote(knowledge.db, product, {
         query: lookup,
         pictures: false,

@@ -334,7 +334,9 @@ export class MailReception {
     };
   }
   guardReply({ id, source, draft, origin, key }) {
-    const thread = this.s.conversations.detail(id).conversation;
+    const detail = this.s.conversations.detail(id);
+    const thread = detail.conversation;
+    this.s.replies.guardMaterials(detail, draft);
     if (draft.attachments?.length)
       this.s.guardPhotos?.(this.s.replies.boundMailbox(thread), draft, this.s.now());
     if (
