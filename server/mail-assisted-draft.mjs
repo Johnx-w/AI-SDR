@@ -523,6 +523,7 @@ export async function generateMailDraft(service, id, input, model) {
       throw fail(409, '来信、资料或草稿已变化，请重新打开会话');
     const reason =
       result.photoNote ||
+      materials?.reason ||
       (result.needsManager
         ? '资料未覆盖全部问题，需与上级确认后跟进'
         : result.sources.length

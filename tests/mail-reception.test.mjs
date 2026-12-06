@@ -81,6 +81,7 @@ test('陌生供应商 Excel 的已审单价、单位和同行图片进入本邮�
   };
   const { draft } = await generateMailDraft(h.s, thread, { sourceId, expectedRevision: 0 }, model);
   assert.equal(draft.provenance.automatic, false);
+  assert.equal(draft.provenance.reason, '标准报价已按本邮箱资料核实');
   assert.match(draft.bodyText, /USD 3\.125 per PC/);
   assert.doesNotMatch(draft.bodyText, /0\.13/);
   assert.equal(
