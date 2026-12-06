@@ -10,6 +10,7 @@ import { workbookPage } from '../server/product-workbooks.mjs';
 import { mapQuoteRegion, quoteTemplate } from '../server/quote-mapping.mjs';
 import { sourceRows } from '../server/supplier-workbooks.mjs';
 import { answerMailQuestion } from '../server/mail-knowledge.mjs';
+import { effectiveSupplierQuote, quoteRevisionPage } from '../server/supplier-quote-revisions.mjs';
 
 const mode = 'quote_catalog',
   box = { website: 'https://honeybadgerblinds.com', brandName: 'Honey Badger Blinds' };
@@ -624,3 +625,135 @@ test(
     }
   },
 );
+
+test('换版待审时原价可回看，只有无冲突的旧审核价继续用于邮件', async (t) => {
+  const { k, lib, upload } = setup(t);
+  async function original(rows) {
+    const book = new ExcelJS.Workbook();
+    const sheet = book.addWorksheet('供方');
+    sheet.addRows([['完整型号', '配置', '对客参考价', '币种', '计价单位'], ...rows]);
+    return Buffer.from(await book.xlsx.writeBuffer());
+  }
+  const standard = ['WT-007', '标准款', '2.75', 'USD', '件'];
+  const changed = ['WT-007-H', '加强款', '3.40', 'USD', '套'];
+  const retired = ['WT-010', '备选款', '7.20', 'USD', '件'];
+  const first = await original([standard, changed, retired]);
+  const second = await original([
+    ['WT-007-H', '加强款', '3.90', 'USD', '盒'],
+    ['WT-007', '标准款', '2.750', 'USD', '件'],
+  ]);
+  const { id, documentId } = await upload('第一版.xlsx', first, { supplier: '供应商 S' });
+  const map = async (documentId) => {
+    const [region] = lib.detail(id).documents[0].extraction.quoteRegions;
+    const mapping = { version: lib.get(id).version, region: region.id, mapping: region.mapping };
+    const { token } = await mapQuoteRegion(lib, id, documentId, mapping);
+    return mapQuoteRegion(lib, id, documentId, { ...mapping, token });
+  };
+  await map(documentId);
+  const change = (documentId, quoteReview) =>
+    lib.edit(id, { version: lib.get(id).version, quoteReview: { documentId, ...quoteReview } });
+  const ask = (ids, question) =>
+    answerMailQuestion(k, { ...box, knowledgeProductIds: ids }, question);
+  change(documentId, {
+    action: 'edit',
+    key: '["供方",2]',
+    ref: 'C2',
+    value: '2.80',
+    kind: 'adjustment',
+  });
+  change(documentId, {
+    action: 'approve',
+    keys: ['["供方",2]', '["供方",3]', '["供方",4]'],
+    reviewer: 'QA',
+  });
+  const old = lib.get(id).version;
+  const next = await upload('第二版.xlsx', second, { id, version: old });
+  assert.match(ask([id], 'WT-007 标准款报价？').body, /USD 2\.80 \/ 件/u);
+  assert.doesNotMatch(ask([id], 'WT-007-H 加强款报价？').body, /3\.40|3\.90/u);
+  assert.doesNotMatch(ask([], 'WT-007 标准款报价？').body, /2\.80/u);
+  assert.deepEqual(k.documents.get(id, documentId).bytes, first);
+  assert.deepEqual(k.documents.get(id, next.documentId).bytes, second);
+  assert.equal(
+    workbookPage(k.db, id, documentId, { sheet: '供方', revision: old }).rows[0].review.cells.find(
+      (cell) => cell.field === '参考价格',
+    ).value,
+    '2.80',
+  );
+  const compare = () => {
+    const { product, documents } = lib.detail(id);
+    return quoteRevisionPage(k.db, product, documents[0]).entries;
+  };
+  assert.equal(compare().find(({ old }) => old.value.model === 'WT-007').kind, 'mapping');
+  assert.match(ask([id], 'WT-010 备选款报价？').body, /7\.20/u);
+  await map(next.documentId);
+  const [carry, update, absent] = ['WT-007', 'WT-007-H', 'WT-010'].map((model) =>
+    compare().find(({ old }) => old.value.model === model),
+  );
+  assert.deepEqual([carry.kind, update.kind, absent.kind], ['carry', 'changed', 'missing']);
+  assert.deepEqual(
+    [
+      carry.old.value.values.find(({ field }) => field === '参考价格').raw,
+      carry.old.value.values.find(({ field }) => field === '参考价格').value,
+      carry.candidates[0].values.find(({ field }) => field === '参考价格').raw,
+    ],
+    ['2.75', '2.80', '2.750'],
+  );
+  const version = lib.get(id).version;
+  const duplicate = await upload('更名的第一版.xlsx', first, { id, version });
+  assert.equal(duplicate.reused, true);
+  assert.equal(duplicate.documentId, documentId);
+  assert.equal(lib.get(id).version, version);
+  assert.equal(lib.get(id).documentIds[0], next.documentId);
+  change(next.documentId, { action: 'carry', keys: [carry.id], reviewer: 'QA' });
+  assert.throws(
+    () =>
+      lib.edit(id, {
+        version,
+        quoteReview: {
+          documentId: next.documentId,
+          action: 'history',
+          keys: [absent.id],
+          reviewer: 'QA',
+          reason: '新版已核',
+        },
+      }),
+    { status: 409 },
+  );
+  assert.throws(
+    () =>
+      change(next.documentId, {
+        action: 'approve',
+        keys: ['["供方",2]'],
+        reviewer: 'QA',
+      }),
+    { status: 400 },
+  );
+  change(next.documentId, {
+    action: 'approve',
+    keys: ['["供方",2]'],
+    reviewer: 'QA',
+    reason: '供应商已改为盒装',
+  });
+  change(next.documentId, {
+    action: 'history',
+    keys: [absent.id],
+    reviewer: 'QA',
+    reason: '已完整核对新版范围',
+  });
+  assert.match(ask([id], 'WT-007 标准款报价？').body, /USD 2\.80 \/ 件/u);
+  assert.match(ask([id], 'WT-007-H 加强款报价？').body, /USD 3\.90 \/ 盒/u);
+  assert.doesNotMatch(ask([id], 'WT-010 备选款报价？').body, /7\.20/u);
+  const effective = effectiveSupplierQuote(k.db, lib.get(id));
+  assert.deepEqual(
+    effective.rows.map(({ row, documentId }) => [row.model, documentId]),
+    [
+      ['WT-007-H', next.documentId],
+      ['WT-007', next.documentId],
+    ],
+  );
+  assert.equal(compare().find(({ id }) => id === update.id).decision.reason, '供应商已改为盒装');
+  const current = lib.get(id);
+  await lib.parseQuoteRevision(id, next.documentId, current.version);
+  assert.equal(lib.get(id).version, current.version);
+  assert.deepEqual(k.documents.get(id, next.documentId).bytes, second);
+});

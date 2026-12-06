@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto';
 import { supplierQuoteSource } from './supplier-workbooks.mjs';
 import { mentionsModel } from './model-parameters.mjs';
+import {
+  loadQuoteRevision,
+  sealQuoteRevision,
+  revisionReviewEntries,
+  recordRevisionDecision,
+  revisionDecisionTargets,
+  rowEvidence,
+  pictureEvidence,
+} from './supplier-quote-revisions.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -143,15 +152,23 @@ export function supplierQuoteRow(documentId, sheet, number, cells, product = {},
   };
 }
 
-export function supplierQuoteRows(db, product, documentId, { query } = {}) {
+export function supplierQuoteRows(db, product, documentId, { query, keys } = {}) {
+  if (keys && !keys.length) return [];
   const state = loadSupplierQuoteState(db, product, documentId);
   const rows = db
     .prepare(
       `SELECT sheet,row_number,data FROM product_workbook_rows
     WHERE document_id=? AND json_type(data,'$[0].quote')='object'
-    AND (? IS NULL OR instr(lower(?),lower(label))>0) ORDER BY sheet,row_number`,
+    AND (? IS NULL OR instr(lower(?),lower(label))>0)
+    ${keys ? "AND (sheet,row_number) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))" : ''}
+    ORDER BY sheet,row_number`,
     )
-    .all(documentId, query ?? null, query ?? null);
+    .all(
+      documentId,
+      query ?? null,
+      query ?? null,
+      ...(keys ? [JSON.stringify(keys.filter((key) => key.startsWith('[')))] : []),
+    );
   return rows.map(({ sheet, row_number: number, data }) =>
     supplierQuoteRow(documentId, sheet, number, JSON.parse(data), product, state),
   );
@@ -193,9 +210,18 @@ export function supplierQuotePictures(db, product, documentId, rows, { historica
     FROM product_documents WHERE id=?`,
     )
     .get(documentId);
-  const figures = JSON.parse(document?.figures || '[]');
-  if (!figures.length) return [];
   const state = loadSupplierQuoteState(db, product, documentId);
+  const current = JSON.parse(document?.figures || '[]');
+  const figures = historical
+    ? [
+        ...new Map(
+          [...current, ...Object.values(state.pictures).flatMap(({ figure }) => figure || [])].map(
+            (figure) => [figure.reviewKey, figure],
+          ),
+        ).values(),
+      ]
+    : current;
+  if (!figures.length) return [];
   if (!rows && !historical) {
     const keys = new Set(
       Object.values(state.pictures).flatMap(({ bindings }) => bindings.map(({ key }) => key)),
@@ -325,7 +351,92 @@ export function changeSupplierQuote(library, product, doc, input) {
   if (action !== 'edit' && (!reviewer || reviewer.length > 100))
     throw fail(400, '请填写审核人姓名');
   let cellEdits = product.cellEdits || [];
-  if (action === 'edit') {
+  const revision = loadQuoteRevision(db, product);
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  const requireReason = () => {
+    if (!reason || reason.length > 500) throw fail(400, '请填写换版确认原因（最多 500 字）。');
+  };
+  const record = (id, change, choice, selected, note = reason) =>
+    recordRevisionDecision(revision, id, change, {
+      choice,
+      reason: note,
+      reviewer,
+      at,
+      ...(selected && { selected }),
+    });
+  if (action === 'carry' || action === 'history') {
+    if (action === 'history') requireReason();
+    for (const { id, entry, change } of revisionDecisionTargets(
+      db,
+      product,
+      revision,
+      input.keys,
+      action === 'carry' ? 'carry' : 'missing',
+    )) {
+      if (action === 'history') {
+        record(id, change, 'history');
+        continue;
+      }
+      const [key] = change.keys;
+      if (entry.row) {
+        const next = rowsByKey.get(key);
+        if (!next || state.rows[key] || next.cells.some((cell) => cell.edit))
+          throw fail(409, '当前报价已有校对，请从原表核对后确认。');
+        for (const cell of entry.row.cells.filter((cell) => cell.edit)) {
+          const target = next.cells.find(({ field }) => field === cell.field);
+          if (!target) throw fail(409, '报价字段已变化，请重新核对。');
+          cellEdits = [
+            ...cellEdits,
+            {
+              ...cell.edit,
+              documentId: doc.id,
+              sheet: next.rowSheet,
+              ref: target.ref,
+              raw: target.raw,
+              candidate: target.candidate,
+              sourceRef: target.originalRef,
+              sourceText: target.raw,
+              changedAt: at,
+            },
+          ];
+        }
+        const stored = db
+          .prepare(
+            'SELECT data FROM product_workbook_rows WHERE document_id=? AND sheet=? AND row_number=?',
+          )
+          .get(doc.id, next.rowSheet, next.number);
+        const row = supplierQuoteRow(doc.id, next.rowSheet, next.number, JSON.parse(stored.data), {
+          cellEdits,
+        });
+        if (row.issues.length) throw fail(409, '报价字段已变化，请重新核对。');
+        state.rows[key] = { fingerprint: row.fingerprint, row, reviewer, at };
+        record(id, change, 'carry', rowEvidence(row), '原表金额、币种、单位及适用条件一致');
+      } else {
+        const current = doc.extraction.figures.find((figure) => figure.reviewKey === key);
+        if (!current || state.pictures[key]) throw fail(409, '当前配图已有校对，请重新核对。');
+        reviewPicture(
+          doc,
+          state,
+          rowsByKey,
+          {
+            key,
+            purpose: entry.picture.purpose,
+            keys: current.candidates.map((target) => target.key),
+            allowAttachment: entry.picture.allowAttachment,
+          },
+          reviewer,
+          at,
+        );
+        record(
+          id,
+          change,
+          'carry',
+          pictureEvidence({ ...current, ...state.pictures[key] }),
+          '图片字节和适用范围一致',
+        );
+      }
+    }
+  } else if (action === 'edit') {
     const { key, ref, kind, sourceRef } = input;
     const row = rowsByKey.get(key);
     const cell = row?.cells.find((cell) => cell.ref === ref);
@@ -387,23 +498,46 @@ export function changeSupplierQuote(library, product, doc, input) {
       new Set(keys).size !== keys.length
     )
       throw fail(400, '请选择需审核的报价行');
+    const differences = revisionReviewEntries(revision, 'row', keys);
+    if (differences.some(([, change]) => !change.decision) && action === 'approve') requireReason();
     for (const key of keys) {
       const row = rowsByKey.get(key);
       if (!row || (action === 'approve' && row.issues.length))
         throw fail(400, '报价仍有待核对的字段，请先处理后再审核');
       if (action === 'withdraw') delete state.rows[key];
       else state.rows[key] = { fingerprint: row.fingerprint, row, reviewer, at };
+      for (const [id, change] of differences.filter(([, change]) => change.keys.includes(key)))
+        record(
+          id,
+          change,
+          action === 'approve' ? 'confirmed' : 'withdrawn',
+          rowEvidence(row),
+          reason || '撤回条目审核',
+        );
     }
   } else if (action === 'picture') {
+    const differences = revisionReviewEntries(revision, 'picture', [input.key]);
+    if (differences.some(([, change]) => !change.decision)) requireReason();
     reviewPicture(doc, state, rowsByKey, input, reviewer, at);
+    for (const [id, change] of differences) {
+      const selected = state.pictures[input.key];
+      record(
+        id,
+        change,
+        input.purpose === 'pending' || input.purpose === 'reference' ? 'withdrawn' : 'confirmed',
+        pictureEvidence({ ...selected.figure, ...selected }),
+        reason || '更新配图审核',
+      );
+    }
   } else throw fail(400, '请选择报价审核操作');
   const quoteReviewSet = sealSupplierQuoteState(db, doc.id, state);
-  const next = { ...product, cellEdits, quoteReviewSet };
+  const quoteRevisionSet = sealQuoteRevision(db, product, revision);
+  const next = { ...product, cellEdits, quoteReviewSet, quoteRevisionSet };
   const { eligible } = supplierQuoteSummary(db, next, doc);
   return library.k.save(
     {
       ...next,
-      status: eligible ? 'approved' : 'draft',
+      status: eligible || (revision && product.status === 'approved') ? 'approved' : 'draft',
       approvedBy: reviewer || product.approvedBy,
     },
     { expectedVersion: product.version, reviewedDocumentItems: true },
@@ -454,7 +588,14 @@ function reviewPicture(doc, state, rows, { key, purpose, keys, allowAttachment }
     )
   )
     throw fail(409, '此报价行已有已审核主图，请先处理原主图');
-  state.pictures[key] = { purpose, bindings, allowAttachment: !!allowAttachment, reviewer, at };
+  state.pictures[key] = {
+    purpose,
+    bindings,
+    allowAttachment: !!allowAttachment,
+    reviewer,
+    at,
+    figure,
+  };
 }
 
 export function quotePicturesForRow(pictures, key) {

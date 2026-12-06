@@ -1,12 +1,15 @@
 import { confirmDocumentItem, reviewImage } from './document-review.mjs';
 import {
   changeSupplierQuote,
+  reconcileSupplierQuoteState,
+  loadSupplierQuoteState,
+  supplierQuoteRow,
   supplierQuotePictures,
   supplierQuoteSummary,
 } from './supplier-quote-review.mjs';
 import { hasSupplierQuote } from './supplier-workbooks.mjs';
 import { legacyWorkbookType } from './legacy-workbooks.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mailSite, siteAllowsProduct } from '../src/domain/mail-site.mjs';
 import { isPagedMaterial, pagedMaterialTypes } from '../src/domain/material-upload.mjs';
 import { parameterMode, linkParameter } from './model-parameters.mjs';
@@ -17,6 +20,13 @@ import { materialMode } from './deepseek-materials.mjs';
 import { quoteMode, carryQuoteEdits } from './quote-catalog.mjs';
 import { materialType, types, validateFile } from './material-formats.mjs';
 import { textReview } from './material-text-review.mjs';
+import {
+  beginQuoteRevision,
+  loadQuoteRevision,
+  sealQuoteRevision,
+  refreshQuoteRevision,
+  quoteRevisionStatus,
+} from './supplier-quote-revisions.mjs';
 
 const fail = (status, msg) => Object.assign(new Error(msg), { status });
 const collectionOrders = new Map([
@@ -226,6 +236,7 @@ export class MaterialLibrary {
     return {
       product: p,
       ...(supplierQuote && { quoteReview: supplierQuoteSummary(this.db, p, supplierQuote) }),
+      ...(p.quoteRevisionSet && { quoteRevision: quoteRevisionStatus(this.db, p) }),
       ...(linked[0]?.contentType === types.mp4 && {
         externalOriginalAllowed:
           p === current &&
@@ -333,6 +344,25 @@ export class MaterialLibrary {
       .update(bytes)
       .digest('hex');
     const file = { name, contentType, bytes, mode: chosen, workbookMappings, supplier };
+    if (
+      id &&
+      excel &&
+      !['asset_only', parameterMode].includes(chosen) &&
+      (priorDocument?.extraction?.quoteRegions ||
+        (priorDocument?.parseMode === quoteMode && formats[priorDocument.contentType] === 'Excel'))
+    ) {
+      return this.uploadQuoteRevision({
+        file: { ...file, mode: quoteMode },
+        priorDocument,
+        id,
+        version: Number(version),
+        key,
+        fingerprint,
+        env,
+        fetchImpl,
+        onPage,
+      });
+    }
     const suggestedQuoteMappings =
       excel && supplier ? this.suggestedQuoteMappings(supplier, site, priorDocument) : [];
     const findRequest = this.db.prepare(
@@ -444,6 +474,8 @@ export class MaterialLibrary {
             ...product,
             documentIds,
             parameterSet: undefined,
+            quoteReviewSet: undefined,
+            quoteRevisionSet: undefined,
             status: 'draft',
             cellEdits: [
               ...(product.cellEdits || []).filter((e) => documentIds.includes(e.documentId)),
@@ -484,6 +516,216 @@ export class MaterialLibrary {
       warning = e.message;
     }
     return { ...result, warning };
+  }
+  async uploadQuoteRevision({ file, priorDocument, id, version, key, fingerprint, ...options }) {
+    const oldSupplier = priorDocument.supplier || '';
+    if (file.supplier.toLowerCase() !== oldSupplier.toLowerCase())
+      throw fail(400, '不同供应商的报价请分别导入为独立素材。');
+    const result = transaction(this.db, () => {
+      const prior = this.db
+        .prepare('SELECT * FROM material_upload_requests WHERE request_key=?')
+        .get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) throw fail(409, '此操作编号已用于其他文件');
+        return { id, documentId: prior.document_id, reused: true };
+      }
+      const product = this.get(id);
+      if (product.version !== version || product.status === 'archived')
+        throw fail(409, '资料状态已变化，请刷新');
+      const digest = createHash('sha256').update(file.bytes).digest('hex');
+      const duplicate = this.k.documents.list(id).find((d) => d.sha256 === digest);
+      const document = duplicate || this.k.documents.store(id, file);
+      this.db
+        .prepare('INSERT INTO material_upload_requests VALUES(?,?,?,?)')
+        .run(key, fingerprint, id, document.id);
+      if (duplicate) return { id, documentId: document.id, reused: true };
+      const next = {
+        ...product,
+        documentIds: [document.id, ...product.documentIds.slice(1)],
+        parameterSet: undefined,
+        quoteReviewSet: undefined,
+        cellEdits: (product.cellEdits || []).filter((edit) => edit.documentId !== priorDocument.id),
+        sourceFacts: (product.sourceFacts || []).filter(
+          (fact) => fact.documentId !== priorDocument.id,
+        ),
+      };
+      const revision = beginQuoteRevision(this.db, product);
+      const quoteRevisionSet = sealQuoteRevision(this.db, next, revision);
+      const saved = this.k.save({ ...next, quoteRevisionSet }, { reviewedDocumentItems: true });
+      return { id, documentId: document.id, version: saved.version, reused: false };
+    });
+    if (result.reused) return { ...result, warning: '此原件内容已存在，沿用已有版本和审核记录。' };
+    try {
+      const suggestions = oldSupplier
+        ? this.suggestedQuoteMappings(oldSupplier, '', priorDocument)
+        : [];
+      await this.parseQuoteRevision(id, result.documentId, result.version, {
+        ...options,
+        suggestedQuoteMappings: suggestions,
+      });
+    } catch (error) {
+      if (error.status === 409) throw error;
+      return { ...result, warning: error.message };
+    }
+    return result;
+  }
+  async parseQuoteRevision(
+    id,
+    documentId,
+    version,
+    { env, fetchImpl, onPage, suggestedQuoteMappings } = {},
+  ) {
+    const token = randomUUID();
+    const pending = this.db.prepare(
+      'SELECT token FROM supplier_quote_parse_attempts WHERE product_id=?',
+    );
+    const current = () => {
+      const p = this.get(id);
+      if (p.version !== version || p.documentIds?.[0] !== documentId || p.status === 'archived')
+        throw fail(409, '资料版本已变化，请重新打开当前原件。');
+      return p;
+    };
+    const { product, file } = transaction(this.db, () => {
+      const product = current();
+      const file = this.k.documents.get(id, documentId);
+      if (
+        formats[file.contentType] !== 'Excel' ||
+        (!file.extraction?.quoteRegions && !loadQuoteRevision(this.db, product))
+      )
+        throw fail(400, '请选择当前供应商 Excel 原件。');
+      this.db
+        .prepare('INSERT OR REPLACE INTO supplier_quote_parse_attempts VALUES(?,?)')
+        .run(id, token);
+      return { product, file };
+    });
+    const existing = file.extraction?.quoteRegions;
+    let prepared;
+    try {
+      prepared = await this.k.documents.prepareReplacement(file, {
+        material: true,
+        mode: quoteMode,
+        env,
+        fetchImpl,
+        onPage,
+        suggestedQuoteMappings,
+        knownQuoteMappings: existing,
+      });
+    } catch (error) {
+      transaction(this.db, () => {
+        current();
+        if (pending.get(id)?.token !== token) throw fail(409, '已有更新的解析请求。');
+        const revision =
+          loadQuoteRevision(this.db, product) || beginQuoteRevision(this.db, product);
+        const message =
+          file.contentType === legacyWorkbookType
+            ? '无法转换旧版 Excel。请在 Excel 中另存为 .xlsx 后重新上传。'
+            : '无法解析当前 Excel 原件，请核对文件后重试。';
+        if (!existing) this.k.documents.saveExtractionFailure(documentId, message, quoteMode);
+        const quoteRevisionSet = sealQuoteRevision(this.db, product, {
+          ...revision,
+          phase: 'failed',
+          message,
+        });
+        this.k.save({ ...product, quoteRevisionSet }, { reviewedDocumentItems: true });
+        this.db.prepare('DELETE FROM supplier_quote_parse_attempts WHERE product_id=?').run(id);
+      });
+      throw fail(
+        error.status || 422,
+        file.contentType === legacyWorkbookType
+          ? '无法转换旧版 Excel。请在 Excel 中另存为 .xlsx 后重新上传。'
+          : '无法解析当前 Excel 原件，请核对文件后重试。',
+      );
+    }
+    return transaction(this.db, () => {
+      current();
+      if (pending.get(id)?.token !== token) throw fail(409, '已有更新的解析请求。');
+      this.db.prepare('DELETE FROM supplier_quote_parse_attempts WHERE product_id=?').run(id);
+      const old = loadQuoteRevision(this.db, product);
+      const fallback = beginQuoteRevision(this.db, product);
+      const revision = old || fallback;
+      if (existing) {
+        // Confirmed mappings and edits are retained for a deterministic reparse of the same source.
+        const { extractedAt: _before, ...before } = file.extraction;
+        const { extractedAt: _after, ...after } = prepared.extraction;
+        const stored = this.db
+          .prepare(
+            'SELECT sheet,row_number,label,data FROM product_workbook_rows WHERE document_id=? ORDER BY sheet,row_number',
+          )
+          .all(documentId)
+          .map(({ sheet, row_number, label, data }) => [sheet, row_number, label, data]);
+        const incoming = [...prepared.rows].sort(
+          (a, b) => Buffer.from(a[0]).compare(Buffer.from(b[0])) || a[1] - b[1],
+        );
+        if (
+          JSON.stringify(before) === JSON.stringify(after) &&
+          JSON.stringify(stored) === JSON.stringify(incoming)
+        ) {
+          if (old?.phase === 'failed') {
+            const quoteRevisionSet = sealQuoteRevision(this.db, product, {
+              ...old,
+              message: '',
+              phase: 'ready',
+            });
+            return this.k.save({ ...product, quoteRevisionSet }, { reviewedDocumentItems: true });
+          }
+          return product;
+        }
+      }
+      const next = { ...product };
+      if (existing) {
+        const stored = this.db.prepare(
+          'SELECT data FROM product_workbook_rows WHERE document_id=? AND sheet=? AND row_number=?',
+        );
+        const incoming = new Map(
+          prepared.rows.map(([sheet, number, , data]) => [JSON.stringify([sheet, number]), data]),
+        );
+        const affected = [];
+        next.cellEdits = (product.cellEdits || []).filter((edit) => {
+          if (edit.documentId !== documentId) return true;
+          const number = Number(edit.ref.match(/\d+$/u)?.[0]);
+          const before = stored.get(documentId, edit.sheet, number)?.data;
+          const after = incoming.get(JSON.stringify([edit.sheet, number]));
+          if (before === after) return true;
+          if (
+            before &&
+            after &&
+            supplierQuoteRow(documentId, edit.sheet, number, JSON.parse(before), product)
+              .fingerprint ===
+              supplierQuoteRow(documentId, edit.sheet, number, JSON.parse(after), product)
+                .fingerprint
+          )
+            return true;
+          const original = before && JSON.parse(before);
+          const field = original?.find((cell) => cell.ref === edit.ref)?.field;
+          const candidate = after && JSON.parse(after).find((cell) => cell.field === field);
+          affected.push({
+            ...edit,
+            field,
+            model: original?.[0].value,
+            file: file.name,
+            version: product.version,
+            newRef: candidate?.sourceRef,
+            newValue: candidate?.raw ?? candidate?.value,
+          });
+          return false;
+        });
+        if (affected.length) revision.rechecks = [...(revision.rechecks || []), ...affected];
+      }
+      this.k.documents.saveExtraction(documentId, prepared, true);
+      if (existing) next.quoteReviewSet = reconcileSupplierQuoteState(this.db, next, documentId);
+      const refreshed = refreshQuoteRevision(
+        this.db,
+        next,
+        { id: documentId, extraction: prepared.extraction },
+        revision,
+      );
+      next.quoteRevisionSet = sealQuoteRevision(this.db, next, {
+        ...refreshed,
+        message: '',
+        ...(existing && { attemptType: 'reparse' }),
+      });
+      return this.k.save(next, { reviewedDocumentItems: true });
+    });
   }
   suggestedQuoteMappings(supplier, site, prior) {
     if (prior?.supplier?.toLowerCase() === supplier.toLowerCase() && prior.extraction?.quoteRegions)
@@ -723,7 +965,12 @@ export class MaterialLibrary {
       .find((doc) => doc.id === p.documentIds?.[0] && doc.extraction?.quoteRegions);
     if (supplierQuote && value.status === 'approved')
       throw fail(400, '请在图文清单中分别审核报价及配图');
-    if (supplierQuote && value.status === 'draft') updates.quoteReviewSet = undefined;
+    if ((supplierQuote || p.quoteRevisionSet) && value.status === 'draft') {
+      updates.quoteReviewSet = undefined;
+      updates.quoteRevisionSet = undefined;
+    }
+    if (p.quoteRevisionSet && value.status === 'approved')
+      throw fail(400, '请先从换版对照核实报价及配图。');
     if (supplierQuote && Object.hasOwn(value, 'cellEdits')) {
       const linked = (edits) =>
         (edits || []).filter((edit) => edit.documentId === supplierQuote.id);

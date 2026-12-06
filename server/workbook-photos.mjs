@@ -3,12 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { mentionsModel } from './model-parameters.mjs';
 import { otherSitesInText, siteAllowsProduct } from '../src/domain/mail-site.mjs';
-import {
-  quoteMatchesModel,
-  supplierPictureSheet,
-  supplierQuotePictures,
-  supplierQuoteRows,
-} from './supplier-quote-review.mjs';
+import { quoteMatchesModel, supplierPictureSheet } from './supplier-quote-review.mjs';
+
+import { effectiveSupplierQuote } from './supplier-quote-revisions.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const conflict = () => fail(409, '图片、型号或资料版本已变化，请刷新后重新核对');
@@ -425,37 +422,39 @@ export class WorkbookPhotos {
   supplierOptions(documents, query) {
     const docs = this.db
       .prepare(
-        `SELECT d.id, p.data FROM product_documents d
+        `SELECT p.data FROM json_each(?) scope JOIN product_documents d ON d.id=scope.value
       JOIN product_knowledge p ON p.id=d.product_id
-      WHERE d.id IN (SELECT value FROM json_each(?)) AND json_type(d.extraction,'$.quoteRegions')='array'
-        AND json_extract(p.data,'$.documentIds[0]')=d.id AND json_extract(p.data,'$.status')='approved'`,
+      WHERE json_extract(p.data,'$.documentIds[0]')=d.id
+        AND (json_type(d.extraction,'$.quoteRegions')='array' OR json_type(p.data,'$.quoteRevisionSet')='text')
+        AND json_extract(p.data,'$.status')='approved'`,
       )
       .all(JSON.stringify(documents));
-    const matches = docs.flatMap(({ id, data }) => {
+    const matches = new Map();
+    for (const { data } of docs) {
       const product = JSON.parse(data);
-      const rows = supplierQuoteRows(this.db, product, id, { query }).filter((row) =>
-        quoteMatchesModel(row, query),
-      );
-      const pictures = supplierQuotePictures(this.db, product, id, rows);
-      return rows.map((row) => ({
-        documentId: id,
-        sheet: supplierPictureSheet,
-        item: row.model,
-        photos: pictures
-          .filter(
-            (picture) =>
-              picture.purpose === 'main' &&
-              picture.allowAttachment &&
-              picture.bindings.some((b) => b.key === row.key),
-          )
-          .map((picture) => ({ id: picture.assetId, slot: '主图', item: row.model })),
-      }));
-    });
-    return matches.map((option) => ({
+      const { pictures } = effectiveSupplierQuote(this.db, product, { rows: false });
+      for (const { documentId, picture } of pictures) {
+        if (picture.purpose !== 'main' || !picture.allowAttachment) continue;
+        for (const binding of picture.bindings.filter((target) =>
+          quoteMatchesModel(target, query),
+        )) {
+          const id = JSON.stringify([documentId, binding.key]);
+          const option = matches.get(id) || {
+            documentId,
+            sheet: supplierPictureSheet,
+            item: binding.model,
+            photos: [],
+          };
+          option.photos.push({ id: picture.assetId, slot: '主图', item: binding.model });
+          matches.set(id, option);
+        }
+      }
+    }
+    const options = [...matches.values()];
+    const groups = Map.groupBy(options, (option) => option.item.toLowerCase());
+    return options.map((option) => ({
       ...option,
-      ambiguous: matches.some(
-        (other) => other !== option && other.item.toLowerCase() === option.item.toLowerCase(),
-      ),
+      ambiguous: groups.get(option.item.toLowerCase()).length > 1 || option.photos.length !== 1,
     }));
   }
   reviewedOptions(documents, query) {
@@ -579,14 +578,16 @@ export class WorkbookPhotos {
       .prepare(
         `SELECT p.data FROM product_documents d
       JOIN product_knowledge p ON p.id=d.product_id WHERE d.id=?
-      AND json_extract(p.data,'$.documentIds[0]')=d.id AND json_extract(p.data,'$.status')='approved'`,
+        AND json_extract(p.data,'$.status')='approved'`,
       )
       .get(documentId);
     if (!saved) return false;
-    const product = JSON.parse(saved.data);
-    const rows = supplierQuoteRows(this.db, product, documentId);
-    return supplierQuotePictures(this.db, product, documentId, rows).some(
-      (picture) => picture.assetId === id && picture.allowAttachment && picture.bindings.length,
+    return effectiveSupplierQuote(this.db, JSON.parse(saved.data), { rows: false }).pictures.some(
+      (entry) =>
+        entry.documentId === documentId &&
+        entry.picture.assetId === id &&
+        entry.picture.allowAttachment &&
+        entry.picture.bindings.length,
     );
   }
   legacyImageCurrent(documentId, sheet, item) {
@@ -607,11 +608,19 @@ export function scopedPhotoDocs(knowledge, box, now, query = '') {
     .filter(
       (p) => !sites.length || sites.some((website) => siteAllowsProduct(p, { website }, true)),
     )
-    .flatMap((p) => p.documentIds || []);
+    .flatMap((p) => [
+      ...(p.documentIds || []),
+      ...(p.quoteRevisionSet
+        ? effectiveSupplierQuote(knowledge.db, p, { rows: false }).pictures.map(
+            (entry) => entry.documentId,
+          )
+        : []),
+    ]);
+  const unique = [...new Set(ids)];
   return knowledge.db
     .prepare(
       "SELECT d.id FROM json_each(?) j JOIN product_documents d ON d.id=j.value WHERE json_extract(d.metadata,'$.contentType') IS NOT 'video/mp4' ORDER BY j.key",
     )
-    .all(JSON.stringify(ids))
+    .all(JSON.stringify(unique))
     .map(({ id }) => id);
 }

@@ -1,11 +1,8 @@
+import { effectiveSupplierQuote } from './supplier-quote-revisions.mjs';
 import { mailboxFaqs } from './material-faq.mjs';
 import { declinesPhotos } from './workbook-photos.mjs';
 import { mentionsModel, parameterAnswer } from './model-parameters.mjs';
-import {
-  quoteMatchesModel,
-  quoteMatchesTerms,
-  supplierQuoteRows,
-} from './supplier-quote-review.mjs';
+import { quoteMatchesModel, quoteMatchesTerms } from './supplier-quote-review.mjs';
 import {
   mentionsOtherSite,
   otherSitesInText,
@@ -385,21 +382,29 @@ export function answerMailQuestion(
         sources: [source],
       });
     }
+    if (asks.some((ask) => ask.field.test('参考价格'))) {
+      const supplier = effectiveSupplierQuote(knowledge.db, product, {
+        query: lookup,
+        pictures: false,
+      });
+      if (supplier.rows.length || supplier.blockedRows.length) hasWorkbook = true;
+      supplierQuotes.push(
+        ...supplier.rows
+          .filter(({ row }) => quoteMatchesModel(row, lookup) && quoteMatchesTerms(row, lookup))
+          .map(({ row, version, documentId, file }) => ({
+            row,
+            product,
+            version,
+            documentId,
+            file,
+          })),
+      );
+    }
     for (const doc of documents.filter(
       (d) => product.documentIds?.includes(d.id) && d.extraction?.sheets,
     )) {
       hasWorkbook = true;
-      if (doc.extraction.quoteRegions) {
-        if (doc.id === product.documentIds[0] && asks.some((ask) => ask.field.test('参考价格'))) {
-          const rows = supplierQuoteRows(knowledge.db, product, doc.id, { query: lookup });
-          supplierQuotes.push(
-            ...rows
-              .filter((row) => quoteMatchesModel(row, lookup) && quoteMatchesTerms(row, lookup))
-              .map((row) => ({ row, product, doc })),
-          );
-        }
-        continue;
-      }
+      if (doc.extraction.quoteRegions) continue;
       const topics = [...asks.filter((a) => a.topic).map((a) => a.topic), ...searchWords];
       const edits = (product.cellEdits || []).filter((edit) => edit.documentId === doc.id);
       const editedRows = edits.map((edit) => Number(edit.ref.match(/\d+$/u)[0]));
@@ -529,7 +534,7 @@ export function answerMailQuestion(
   }
   for (const group of Map.groupBy(supplierQuotes, ({ row }) => row.model.toLowerCase()).values()) {
     if (group.length !== 1 || !group[0].row.eligible) continue;
-    const { row, product, doc } = group[0];
+    const { row, product, version, documentId, file } = group[0];
     const nonempty = row.cells.filter(
       (cell) =>
         cell.value &&
@@ -537,9 +542,9 @@ export function answerMailQuestion(
     );
     const sources = [row.cells[0], ...nonempty].map((cell) => ({
       productId: product.id,
-      version: product.version,
-      documentId: doc.id,
-      file: doc.name,
+      version,
+      documentId,
+      file,
       sheet: row.sheet,
       ref: cell.sourceRef,
       field: cell.field,
